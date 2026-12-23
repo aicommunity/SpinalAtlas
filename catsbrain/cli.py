@@ -1,4 +1,4 @@
-"""Команды: catsbrain manifest | atlas | edit <позиция> | eval <проверка>."""
+"""Команды: catsbrain manifest | atlas | edit <позиция> | run <config> | eval <проверка>."""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ import sys
 import cv2
 import numpy as np
 
-from . import atlas, io, level, lyakhov2025, neurons, segment
+from . import atlas, evalreg, io, level, lyakhov2025, neurons, segment
 
 
 def _table(rows: list[tuple], head: tuple) -> str:
@@ -123,7 +123,7 @@ def eval_atlas(cfg: dict, run) -> dict:
     return out
 
 
-EVALS = {"stage0": eval_stage0, "atlas": eval_atlas, "lyakhov2025": lyakhov2025.evaluate}
+EVALS = {"stage0": eval_stage0, "atlas": eval_atlas, "lyakhov2025": lyakhov2025.evaluate, "register": evalreg.evaluate}
 
 
 def cmd_eval(args) -> int:
@@ -151,6 +151,11 @@ def cmd_edit(args):
     edit.open_window(args.position)
 
 
+def cmd_run(args):
+    from . import pipeline
+    pipeline.run(args.config)
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(prog="catsbrain")
@@ -160,6 +165,9 @@ def main() -> None:
     d = sub.add_parser("edit", help="обвести пластины позиции атласа в napari, например L4_M")
     d.add_argument("position")
     d.set_defaults(f=cmd_edit)
+    c = sub.add_parser("run", help="обработать срез и построить отчёт, например configs/labmyelin.yaml")
+    c.add_argument("config")
+    c.set_defaults(f=cmd_run)
     e = sub.add_parser("eval", help="запустить проверку")
     e.add_argument("name", choices=list(EVALS))
     e.set_defaults(f=cmd_eval)

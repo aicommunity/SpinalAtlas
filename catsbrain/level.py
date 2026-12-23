@@ -94,3 +94,40 @@ def self_check(feats: dict[str, dict], metric: str) -> dict:
     np.fill_diagonal(d, np.inf)
     e = np.abs(seg[d.argmin(1)] - seg)
     return {"same_segment": float((e == 0).mean()), "within_1": float((e <= 1).mean())}
+
+
+SHAPE_METRICS = ("iou_shape", "hu")  # есть и у срезов без площади всего среза
+
+
+def scores(query: dict, ref: list[dict], metrics: tuple[str, ...]) -> np.ndarray:
+    """Среднее расстояние до каждой позиции; каждая мера делится на свою медиану по атласу."""
+    d = [distance([query], ref, m)[0] for m in metrics]
+    return np.mean([v / np.median(v) for v in d], axis=0)
+
+
+def probabilities(score: np.ndarray, temperature: float) -> np.ndarray:
+    p = np.exp(-(score - score.min()) / temperature)
+    return p / p.sum()
+
+
+def calibrate(queries: list[dict], truth: list[str], ref: dict[str, dict], metrics: tuple[str, ...]) -> dict:
+    """Температура, при которой верный сегмент наиболее правдоподобен. Проверка: по одному срезу вне подбора."""
+    segs = np.array([i.split("_")[0] for i in ref])
+    s = [scores(q, list(ref.values()), metrics) for q in queries]
+    grid = np.geomspace(0.01, 1, 60)
+    ll = np.array([[np.log(probabilities(v, t)[segs == k].sum() + 1e-12) for v, k in zip(s, truth)] for t in grid])
+    held, near = [], []
+    for i in range(len(s)):
+        t = grid[np.delete(ll, i, 1).sum(1).argmax()]
+        p = probabilities(s[i], t)
+        n = np.array([SEGMENTS.index(k) for k in segs])
+        held.append(float(p[segs == truth[i]].sum()))
+        near.append(float(p[np.abs(n - SEGMENTS.index(truth[i])) <= 1].sum()))
+    return {"temperature": float(grid[ll.sum(1).argmax()]), "held_out_true_segment": held, "held_out_within_1": near}
+
+
+def by_segment(p: np.ndarray, ids: list[str]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for i, v in zip(ids, p):
+        out[i.split("_")[0]] = out.get(i.split("_")[0], 0.0) + float(v)
+    return out

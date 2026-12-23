@@ -1,0 +1,130 @@
+"""Отчёт HTML одним файлом: картинки встроены, интернет не нужен."""
+from __future__ import annotations
+
+import base64
+from html import escape
+
+import cv2
+import numpy as np
+
+from . import regions
+
+COLORS = {"I": "#4c9be8", "II": "#9fd0f5", "III": "#2f7f6f", "IV": "#8fd3b6", "V": "#d9c94f", "VI": "#e8a13a", "VII": "#d8d2c4",
+          "VIII": "#c98bb9", "IX": "#c0392b", "X": "#7d6bb3", "CN": "#8c5a2b", "IML": "#5f7d3a", "IMM": "#3a5f7d", "?": "#888888"}
+FULL = {"CN": "ядро Кларка", "IML": "промежуточно-латеральное ядро", "IMM": "промежуточно-медиальное ядро", "?": "в атласе не подписано"}
+PART = {"R": "ростральная часть", "M": "средняя часть", "C": "каудальная часть"}
+
+
+def _bgr(h: str):
+    return tuple(int(h[i:i + 2], 16) for i in (5, 3, 1))
+
+
+def _img(a: np.ndarray, alt: str) -> str:
+    ok, b = cv2.imencode(".jpg", a, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    return f'<img alt="{escape(alt)}" src="data:image/jpeg;base64,{base64.b64encode(b).decode()}">'
+
+
+def _draw(v, p, z, color, w):
+    for g in getattr(p, "geoms", [p]):
+        if g.geom_type == "Polygon":
+            cv2.polylines(v, [np.round(np.array(g.exterior.coords) * z).astype(np.int32)], True, color, w, cv2.LINE_AA)
+
+
+def _names(v, regs, z):
+    for r in regs:
+        g = max(getattr(r["polygon"], "geoms", [r["polygon"]]), key=lambda q: q.area)
+        c = g.representative_point()
+        size = cv2.getTextSize(r["name"], 0, 0.5, 1)[0]
+        at = (int(c.x * z - size[0] / 2), int(c.y * z + size[1] / 2))
+        cv2.putText(v, r["name"], at, 0, 0.5, (255, 255, 255), 4, cv2.LINE_AA)
+        cv2.putText(v, r["name"], at, 0, 0.5, (0, 0, 0), 1, cv2.LINE_AA)
+
+
+def pos_name(i: str) -> str:
+    s, p = i.split("_")
+    return f"{s}, {PART[p]}"
+
+
+def build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, at) -> str:
+    z = 1100 / img.shape[1]
+    base = cv2.resize(img, None, fx=z, fy=z, interpolation=cv2.INTER_AREA)
+    size = base.shape[1::-1]
+    up = lambda m: cv2.resize(m, size, interpolation=cv2.INTER_NEAREST)
+    ys, xs = np.where(up(s["gm"]) > 0)
+    crop = np.s_[max(0, ys.min() - 15):ys.max() + 15, max(0, xs.min() - 15):xs.max() + 15]
+
+    contour = base.copy()
+    for m, c in ((s["cord"], (40, 40, 220)), (s["gm"], (60, 170, 0))):
+        cs, _ = cv2.findContours(up(m), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        cv2.drawContours(contour, cs, -1, c, 2, cv2.LINE_AA)
+    a, c = np.radians(res["tilt_deg"]), np.array(res["canal_px"]) * z
+    d = np.array([-np.sin(a), np.cos(a)]) * 2000
+    cv2.line(contour, tuple(np.round(c - d).astype(int)), tuple(np.round(c + d).astype(int)), (220, 140, 0), 1, cv2.LINE_AA)
+    cv2.drawMarker(contour, tuple(np.round(c).astype(int)), (220, 60, 0), cv2.MARKER_CROSS, 22, 2)
+
+    color = np.zeros((*lab.shape, 3), np.uint8)
+    for i, n in enumerate(names):
+        color[lab == i] = _bgr(COLORS[n])
+    color, inside, unsure = up(color), up(s["gm"]) > 0, up(((agree < cfg["min_agreement"]) & (s["gm"] > 0)).astype(np.uint8)) > 0
+    best = base.copy()
+    best[inside] = (0.45 * best + 0.55 * color)[inside].astype(np.uint8)
+    yy, xx = np.indices(unsure.shape)
+    best[unsure & ((xx + yy) % 8 < 3)] = (70, 70, 70)
+    for r in maps[traced[0]]:
+        _draw(best, r["polygon"], z, (20, 20, 20), 1)
+    _names(best, maps[traced[0]], z)
+
+    variants = []
+    for i in traced:
+        v = base.copy()
+        for r in maps[i]:
+            _draw(v, r["polygon"], z, (30, 30, 200), 2)
+        _names(v, maps[i], z)
+        variants.append(v[crop])
+
+    pct = lambda v: f"{100 * v:.0f} %"
+    L = res["level"]
+    if L["refused"]:
+        verdict = f"Уровень уверенно не определён. Вероятнее других {L['best_segment']}, но на него и соседние сегменты приходится только {pct(L['mass_within_1'])}."
+    else:
+        verdict = (f"Предварительный уровень — {L['best_segment']} плюс-минус сегмент. Модель даёт этому {pct(L['mass_within_1'])}, "
+                   f"но на проверочных срезах такие оценки оправдывались слабее, см. ограничения.")
+    top = sorted(L["segments"].items(), key=lambda x: -x[1])[:6]
+    seg_rows = "".join(f"<tr><td>{k}<td>{pct(v)}<td>{pct(L['shape_only'][k])}" for k, v in top)
+    cand = ""
+    for i, v in zip(traced, variants):
+        q = [reg[f"{i}_{sd}"] for sd in ("left", "right")]
+        cand += (f"<figure>{_img(v, pos_name(i))}<figcaption><b>{pos_name(i)}</b>: вероятность {pct(L['positions'][i])}, вес на карте {pct(res['weights'][i])}. "
+                 f"Совпадение контуров (Dice) {min(x['contour_dice'] for x in q):.2f}, изгиб сверх аффинного: медиана {100 * max(x['bend_median'] for x in q):.1f} %, "
+                 f"наибольший {100 * max(x['bend_max'] for x in q):.0f} % ширины половины бабочки.</figcaption></figure>")
+    reg_rows = "".join(f"<tr><td><i style='background:{COLORS[r['name']]}'></i>{r['name']}{' — ' + FULL[r['name']] if r['name'] in FULL else ''}<td>{100 * r['area']:.1f} %<td>{pct(r['sure'])}" for r in res["regions"])
+    drafts = sorted({r["status"] for i in traced for r in maps[i]})
+    cal = L["calibration"]
+    notes = ["Внешний контур, бабочка и канал найдены на снимке. Все внутренние границы перенесены из атласа по форме контура, на самом снимке они не подтверждены.",
+             f"Обводка пластин в атласе: {'; '.join(drafts)}.",
+             "Масштаб снимка неизвестен, поэтому размеры в микрометрах не приводятся." if not cfg["um_per_px"] else f"Масштаб: {cfg['um_per_px']} мкм/пиксель.",
+             f"Вероятности уровня откалиброваны всего на 7 срезах L1–L7 одного животного (Рексед, 1954). При проверке по одному верный сегмент получал в среднем {pct(np.mean(cal['held_out_true_segment']))}, вместе с соседними {pct(np.mean(cal['held_out_within_1']))}. Для других отделов калибровки нет.",
+             f"Поправка на долю серого вещества использует допущение о разбросе между животными ({cfg['level']['fraction_log_sd']}), он не измерен.",
+             "Атлас построен по одной кошке. Уверенная часть карты — это согласие вариантов уровня между собой, а не доказанная точность границы."]
+    if res["higher_but_not_traced"]:
+        notes.insert(1, "Вероятнее некоторых показанных вариантов, но без оцифрованных пластин: " + ", ".join(f"{pos_name(i)} ({pct(L['positions'][i])})" for i in res["higher_but_not_traced"]) + ".")
+    if any(r["virtual_border"] for i in traced for r in maps[i]):
+        notes.append("Часть границ рядом с ядром Кларка условная: в атласе они не проведены.")
+    if cfg.get("note"):
+        notes.append(cfg["note"])
+    html = f"""<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(cfg['id'])}: карта пластин</title>
+<style>body{{font:16px/1.5 "Segoe UI",sans-serif;color:#222;background:#fff;max-width:1120px;margin:0 auto;padding:24px 16px}}h1{{font-size:26px;margin:0 0 4px}}h2{{font-size:19px;margin:34px 0 8px}}
+.lead{{font-size:18px;margin:0 0 18px}}img{{width:100%;height:auto;display:block;border:1px solid #ddd}}figure{{margin:0}}figcaption{{font-size:14px;color:#444;margin-top:6px}}
+.three{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:5px 18px 5px 0;border-bottom:1px solid #e3e3e3}}
+th{{font-weight:600;font-size:14px}}td i{{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:1px solid #777}}li{{margin-bottom:6px}}</style>
+<h1>{escape(cfg['id'])}: уровень среза и карта пластин</h1>
+<p class="lead">{verdict} Варианты согласны между собой на {pct(res['sure_share'])} площади серого вещества.</p>
+<h2>Карта пластин и ядер</h2><figure>{_img(best[crop], 'Карта пластин')}<figcaption>Цвет — метка с наибольшим весом по {len(traced)} вариантам уровня. Штриховка — зоны, где за метку меньше {pct(cfg['min_agreement'])} веса. Тонкие линии и подписи — лучший вариант, {pos_name(traced[0])}.</figcaption></figure>
+<table><tr><th>Область<th>Доля серого вещества<th>Уверенная часть{reg_rows}</table>
+<h2>Что найдено на снимке</h2><figure>{_img(contour, 'Контуры')}<figcaption>Красный — внешний контур, зелёный — серое вещество, синий — канал и срединная линия. Серое вещество занимает {100 * res['fraction']:.1f} % среза, наклон оси {res['tilt_deg']:.1f}°, симметрия половин {res['symmetry']:.2f}.</figcaption></figure>
+<h2>Уровень</h2><table><tr><th>Сегмент<th>Вероятность<th>Только по форме{seg_rows}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}.</p>
+<h2>Три варианта совмещения</h2><div class="three">{cand}</div>
+<h2>Ограничения</h2><ul>{''.join(f'<li>{escape(n)}' for n in notes)}</ul></html>"""
+    p = out / "report.html"
+    p.write_text(html, encoding="utf-8")
+    return str(p)
