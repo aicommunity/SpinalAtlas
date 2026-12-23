@@ -8,7 +8,7 @@ import sys
 import cv2
 import numpy as np
 
-from . import atlas, evalreg, harnie, io, level, lyakhov2025, neurons, segment
+from . import atlas, evalneu, evalreg, harnie, io, level, lyakhov2025, neurons, segment
 
 
 def _table(rows: list[tuple], head: tuple) -> str:
@@ -123,7 +123,7 @@ def eval_atlas(cfg: dict, run) -> dict:
     return out
 
 
-EVALS = {"stage0": eval_stage0, "atlas": eval_atlas, "lyakhov2025": lyakhov2025.evaluate, "register": evalreg.evaluate, "harnie": harnie.evaluate}
+EVALS = {"stage0": eval_stage0, "atlas": eval_atlas, "lyakhov2025": lyakhov2025.evaluate, "register": evalreg.evaluate, "harnie": harnie.evaluate, "neurons": evalneu.evaluate}
 
 
 def cmd_eval(args) -> int:
@@ -151,6 +151,11 @@ def cmd_edit(args):
     edit.open_window(args.position)
 
 
+def cmd_points(args):
+    from . import points
+    points.open_window(args.tile)
+
+
 def cmd_run(args):
     from . import pipeline
     pipeline.run(args.config)
@@ -165,6 +170,9 @@ def main() -> None:
     d = sub.add_parser("edit", help="обвести пластины позиции атласа в napari, например L4_M")
     d.add_argument("position")
     d.set_defaults(f=cmd_edit)
+    n = sub.add_parser("points", help="проверить разметку нейронов фрагмента, например D1")
+    n.add_argument("tile")
+    n.set_defaults(f=cmd_points)
     c = sub.add_parser("run", help="обработать срез и построить отчёт, например configs/labmyelin.yaml")
     c.add_argument("config")
     c.set_defaults(f=cmd_run)

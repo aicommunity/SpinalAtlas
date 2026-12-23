@@ -39,3 +39,94 @@ def count_dark(img: np.ndarray, area: np.ndarray, threshold: float, min_px: int 
     _, _, st, c = cv2.connectedComponentsWithStats((d > threshold).astype(np.uint8))
     c = np.round(c[1:]).astype(int)
     return int(((st[1:, 4] >= min_px) & area[c[:, 1], c[:, 0]]).sum())
+
+
+def darkness(img: np.ndarray) -> np.ndarray:
+    """Насколько пиксель темнее местного фона. Фон — высокая доля яркости в крупном окне, крупные клетки его не портят."""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    s = shrink(g, 0.1)
+    s = cv2.copyMakeBorder(s, 15, 15, 15, 15, cv2.BORDER_REFLECT)
+    bg = cv2.morphologyEx(cv2.medianBlur(s, 3), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+    bg = cv2.GaussianBlur(bg.astype(np.float32), (0, 0), 6)[15:-15, 15:-15]
+    return cv2.resize(bg, (g.shape[1], g.shape[0]), interpolation=cv2.INTER_CUBIC) - g
+
+
+def detect_hsv(img: np.ndarray, v_max: int, s_min: int, min_area: int) -> np.ndarray:
+    """Метод 2015 года: глобальные пороги HSV, каждая связная область — один нейрон. Тон не ограничен: окраска одна."""
+    h = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    m = ((h[..., 2] <= v_max) & (h[..., 1] >= s_min)).astype(np.uint8)
+    return _relabel(cv2.connectedComponents(m)[1], min_area)
+
+
+def contrast(img: np.ndarray, area: np.ndarray | None = None) -> float:
+    """Насколько самые тёмные клетки темнее фона. Делает порог сравнимым между снимками разной яркости и склейки."""
+    d = shrink(darkness(img), 0.25)
+    return float(np.percentile(d if area is None else d[shrink(area.astype(np.uint8), 0.25) > 0], 99.5))
+
+
+def detect_classic(img: np.ndarray, threshold: float, opening: int, split: float, min_radius: float, min_area: int, scale: float = 100.0) -> np.ndarray:
+    """threshold — доля контраста снимка scale; min_radius — наибольшая полутолщина клетки, тоньше только отростки.
+
+    Местный фон, удаление отростков, разделение слипшихся клеток водоразделом по карте расстояний."""
+    from skimage.morphology import reconstruction
+    from skimage.segmentation import watershed
+    d = cv2.GaussianBlur(darkness(img), (0, 0), 1.5)
+    m = (d > threshold * scale).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * opening + 1,) * 2))
+    dist = cv2.GaussianBlur(cv2.distanceTransform(m, cv2.DIST_L2, 5), (0, 0), 1.5)
+    # относительная глубина: у крупной клетки допустимы более глубокие вмятины
+    rel = np.log(np.maximum(dist, 0.5))
+    # вершины, возвышающиеся над седловиной не меньше чем на split
+    top = rel - reconstruction(rel - split, rel) >= split * 0.999
+    seeds = cv2.connectedComponents((top & (m > 0)).astype(np.uint8))[1]
+    return _relabel(drop_thin(watershed(-dist, seeds, mask=m > 0), min_radius), min_area)
+
+
+def drop_thin(lab: np.ndarray, min_radius: float) -> np.ndarray:
+    """Убирает объекты, которые нигде не толще 2*min_radius."""
+    if min_radius <= 0:
+        return lab
+    dist = cv2.distanceTransform((lab > 0).astype(np.uint8), cv2.DIST_L2, 5)
+    keep = np.zeros(lab.max() + 1, lab.dtype)
+    thick = lab[dist >= min_radius]
+    keep[thick] = thick
+    return keep[lab]
+
+
+def _relabel(lab: np.ndarray, min_area: int) -> np.ndarray:
+    n = np.bincount(lab.ravel())
+    keep = n >= min_area
+    keep[0] = False
+    return np.where(keep, np.cumsum(keep), 0)[lab].astype(np.int32)
+
+
+def centers(lab: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Центры (x, y) и площади объектов."""
+    n = np.bincount(lab.ravel())[1:]
+    y, x = np.indices(lab.shape)
+    return np.c_[np.bincount(lab.ravel(), x.ravel())[1:] / n, np.bincount(lab.ravel(), y.ravel())[1:] / n], n
+
+
+def match(lab: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float = 15.0) -> dict:
+    """Сопоставление один к одному. Точка принадлежит объекту, если лежит в нём или ближе tol к его центру.
+
+    Спорные точки не считаются: найденный на такой точке объект — не ошибка, не найденный — не пропуск.
+    """
+    from scipy.optimize import linear_sum_assignment
+    c, _ = centers(lab)
+    if not len(c) or not len(points):
+        return {"tp": 0, "fp": len(c), "fn": int(sure.sum())}
+    d = np.linalg.norm(c[:, None] - points[None], axis=2)
+    xy = np.clip(np.round(points).astype(int), 0, np.array(lab.shape[::-1]) - 1)
+    own = lab[xy[:, 1], xy[:, 0]]
+    ok = (d <= tol) | (own[None] == np.arange(1, len(c) + 1)[:, None])
+    cost = np.where(ok, d - 1e3 - 1e3 * sure[None], 0)
+    i, j = linear_sum_assignment(cost)
+    good = ok[i, j]
+    tp = int((good & sure[j]).sum())
+    return {"tp": tp, "fp": int(len(c) - good.sum()), "fn": int(sure.sum()) - tp}
+
+
+def score(rows: list[dict]) -> dict:
+    tp, fp, fn = (sum(r[k] for r in rows) for k in ("tp", "fp", "fn"))
+    return {"precision": tp / max(tp + fp, 1), "recall": tp / max(tp + fn, 1), "f1": 2 * tp / max(2 * tp + fp + fn, 1), "n": tp + fn}
