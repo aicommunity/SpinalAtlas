@@ -1,0 +1,89 @@
+"""Уровень среза: сравнение половины серого вещества с 84 позициями атласа.
+
+Все формы приводятся к одному кадру: канал в точке (CX, CY), срединная линия справа, дорсальная сторона сверху.
+"""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from .atlas import SEGMENTS
+
+W, H, CX, CY = 120, 150, 115, 75
+SCALE = {"cord": 60.0, "shape": 35.0}  # корень из площади половины среза / серого вещества в кадре, px
+SHIFTS = range(-12, 13, 2)
+Z = 8
+
+
+def _hu(top: np.ndarray, bottom: np.ndarray) -> np.ndarray:
+    out = []
+    for part in (top, bottom):
+        h = cv2.HuMoments(cv2.moments(part.astype(np.uint8), True)).ravel()
+        out.append(np.sign(h) * np.log10(np.abs(h) + 1e-30))
+    return np.array(out)
+
+
+def _to_frame(big: np.ndarray) -> np.ndarray:
+    """Уменьшение маски без смещения границы: пиксель занят, если занята хотя бы половина его площади."""
+    return cv2.resize(big.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) >= 0.5
+
+
+def _features(gm_area: float, cord_area: float, draw) -> dict:
+    """draw(масштаб) возвращает маску серого вещества в общем кадре, увеличенном в Z раз."""
+    big = {k: draw(Z * v / np.sqrt(cord_area if k == "cord" else gm_area)) for k, v in SCALE.items()}
+    return {"fraction": gm_area / cord_area,
+            "cord": _to_frame(big["cord"]), "shape": _to_frame(big["shape"]),
+            "hu": _hu(big["shape"][:Z * CY], big["shape"][Z * CY:])}
+
+
+def from_atlas(pos: dict) -> dict:
+    def draw(s):
+        m = np.zeros((H * Z, W * Z), np.uint8)
+        xy = np.array(pos["gray_matter"].exterior.coords)
+        cv2.fillPoly(m, [np.round(np.c_[CX * Z - s * xy[:, 0], CY * Z - s * xy[:, 1]]).astype(np.int32)], 1)
+        return m
+    return _features(pos["gray_matter"].area, pos["cord"].area, draw)
+
+
+def from_masks(gm: np.ndarray, cord: np.ndarray, canal: tuple[float, float], side: str) -> dict:
+    x, y = canal
+    if side == "right":
+        gm, cord, x = gm[:, ::-1], cord[:, ::-1], gm.shape[1] - 1 - x
+    mid = int(round(x))
+    half, whole = gm[:, :mid].copy(), cord[:, :mid]
+
+    def draw(s):
+        t = np.float32([[s, 0, CX * Z - s * mid], [0, s, CY * Z - s * y]])
+        return cv2.warpAffine(half, t, (W * Z, H * Z), flags=cv2.INTER_NEAREST)
+    return _features(float(half.sum()), float(whole.sum()), draw)
+
+
+def _iou_distance(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    fa = a.reshape(len(a), -1).astype(np.float32)
+    best = np.zeros((len(a), len(b)), np.float32)
+    for dy in SHIFTS:
+        fb = np.roll(b, dy, 1).reshape(len(b), -1).astype(np.float32)
+        inter = fa @ fb.T
+        best = np.maximum(best, inter / (fa.sum(1)[:, None] + fb.sum(1)[None] - inter))
+    return 1 - best
+
+
+def distance(a: list[dict], b: list[dict], metric: str) -> np.ndarray:
+    """metric: iou_cord (масштаб по срезу), iou_shape (только форма), hu (мера I1, как у Ляховецкого, 2025)."""
+    if metric.startswith("iou_"):
+        k = metric[4:]
+        return _iou_distance(np.stack([x[k] for x in a]), np.stack([x[k] for x in b]))
+    if metric == "hu":
+        ia, ib = (1 / np.stack([x["hu"] for x in q]) for q in (a, b))
+        return np.abs(ia[:, None] - ib[None]).sum(-1).mean(-1)
+    raise ValueError(f"неизвестная мера: {metric}")
+
+
+def self_check(feats: dict[str, dict], metric: str) -> dict:
+    """Попадает ли ближайшая чужая позиция в тот же или соседний сегмент. Одно животное, оценка завышена."""
+    ids = list(feats)
+    seg = np.array([SEGMENTS.index(i.split("_")[0]) for i in ids])
+    d = distance(list(feats.values()), list(feats.values()), metric)
+    np.fill_diagonal(d, np.inf)
+    e = np.abs(seg[d.argmin(1)] - seg)
+    return {"same_segment": float((e == 0).mean()), "within_1": float((e <= 1).mean())}

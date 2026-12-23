@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "catsbrain"
+version = "0.0.1"
+description = "Картирование поперечных срезов спинного мозга кошки"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "numpy", "scipy", "opencv-python-headless", "scikit-image", "SimpleITK",
+  "shapely", "pymupdf", "pyyaml",
+]
+
+[project.optional-dependencies]
+edit = ["napari[pyqt6]"]
+dev = ["pytest"]
+
+[project.scripts]
+catsbrain = "catsbrain.cli:main"
+
+[tool.setuptools]
+packages = ["catsbrain"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
