@@ -63,7 +63,7 @@ def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
     for k, q in sides.items():
         p = level.probabilities(level.scores(q, list(ref.values()), ("iou_shape",)), cal["temperature"])
         shape_only[k] = p
-        f = p * np.exp(-0.5 * (np.log(q["fraction"] / frac) / cfg["fraction_log_sd"]) ** 2)
+        f = p * level.fraction_likelihood([q["fraction"]], frac, cfg["fraction_log_sd"])[0]
         by_side[k] = f / f.sum()
     p = np.mean(list(by_side.values()), 0)
     seg = level.by_segment(p, ids)

@@ -131,3 +131,28 @@ def by_segment(p: np.ndarray, ids: list[str]) -> dict[str, float]:
     for i, v in zip(ids, p):
         out[i.split("_")[0]] = out.get(i.split("_")[0], 0.0) + float(v)
     return out
+
+
+def fraction_likelihood(query: np.ndarray, ref: np.ndarray, log_sd: float) -> np.ndarray:
+    """Мягкое ограничение по доле серого вещества: строки — срезы, столбцы — позиции атласа."""
+    return np.exp(-0.5 * (np.log(np.asarray(query, float)[:, None] / ref[None]) / log_sd) ** 2)
+
+
+def monotone_path(p: np.ndarray) -> np.ndarray:
+    """Самая вероятная последовательность позиций для срезов, идущих от ростральных к каудальным.
+
+    Единственное условие — позиция не возвращается назад; пропуски и повторы не штрафуются.
+    """
+    s = np.log(p + 1e-9)
+    n, m = s.shape
+    back = np.zeros((n, m), int)
+    cur = s[0].copy()
+    for i in range(1, n):
+        lead = np.maximum.accumulate(cur)
+        arg = np.where(cur == lead, np.arange(m), 0)
+        back[i] = np.maximum.accumulate(arg)
+        cur = lead + s[i]
+    out = [int(cur.argmax())]
+    for i in range(n - 1, 0, -1):
+        out.append(int(back[i, out[-1]]))
+    return np.array(out[::-1])

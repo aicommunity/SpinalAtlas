@@ -22,7 +22,12 @@ def _solid(path):
 
 
 def _section(solid, p, n, step=0.03) -> np.ndarray | None:
-    """Самый длинный замкнутый контур сечения плоскостью: точки в пространстве."""
+    """Самый длинный контур сечения плоскостью: точки в пространстве."""
+    loops = _loops(solid, p, n, step)
+    return max(loops, key=len) if loops else None
+
+
+def _loops(solid, p, n, step) -> list[np.ndarray]:
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
     from OCP.GCPnts import GCPnts_UniformAbscissa
@@ -39,17 +44,18 @@ def _section(solid, p, n, step=0.03) -> np.ndarray | None:
             q = [c.Value(u.Parameter(i + 1)) for i in range(u.NbPoints())] + [c.Value(c.LastParameter())]
             parts.append(np.array([(v.X(), v.Y(), v.Z()) for v in q]))
         e.Next()
-    if not parts:
-        return None
-    out = parts.pop(int(np.argmax([len(q) for q in parts])))
-    while parts:  # сшивка рёбер по ближайшим концам
-        d = [min(np.linalg.norm(q[0] - out[-1]), np.linalg.norm(q[-1] - out[-1])) for q in parts]
-        i = int(np.argmin(d))
-        if d[i] > 0.1:
-            break
-        q = parts.pop(i)
-        out = np.vstack([out, q if np.linalg.norm(q[0] - out[-1]) <= np.linalg.norm(q[-1] - out[-1]) else q[::-1]])
-    return out
+    loops = []
+    while parts:
+        out = parts.pop(int(np.argmax([len(q) for q in parts])))
+        while parts:  # сшивка рёбер по ближайшим концам
+            d = [min(np.linalg.norm(q[0] - out[-1]), np.linalg.norm(q[-1] - out[-1])) for q in parts]
+            i = int(np.argmin(d))
+            if d[i] > 0.1:
+                break
+            q = parts.pop(i)
+            out = np.vstack([out, q if np.linalg.norm(q[0] - out[-1]) <= np.linalg.norm(q[-1] - out[-1]) else q[::-1]])
+        loops.append(out)
+    return loops
 
 
 def _centroid(q: np.ndarray, o, u, v) -> np.ndarray:
@@ -100,6 +106,23 @@ def cached(step_file, cache) -> list[dict]:
             s |= {"turn": a, "symmetry": sym, "upright": np.array(g.exterior.coords).round(4).tolist()}
         p.write_text(json.dumps(sl), encoding="utf-8")
     return sl
+
+
+def cord_areas(step_file, cache, sl: list[dict], every: int) -> dict[int, float]:
+    """Площадь всего среза (внешний контур белого вещества) в плоскостях сечений серого, мм²."""
+    p = resolve(cache)
+    if not p.exists():
+        solid, out = _solid(step_file), {}
+        for i in range(0, len(sl), every):
+            c, n = np.array(sl[i]["center"]), np.array(sl[i]["axis"])
+            u = np.cross([0, 1.0, 0], n)
+            u /= np.linalg.norm(u)
+            v = np.cross(n, u)
+            a = [Polygon(np.c_[(q - c) @ u, (q - c) @ v]).buffer(0).area for q in _loops(solid, c, n, 0.1) if len(q) > 3 and np.linalg.norm(q[0] - q[-1]) < 0.2]
+            if a:
+                out[i] = round(float(max(a)), 4)
+        p.write_text(json.dumps(out), encoding="utf-8")
+    return {int(k): v for k, v in json.loads(p.read_text(encoding="utf-8")).items()}
 
 
 def upright(contour: np.ndarray, px: float = 40.0) -> tuple[Polygon, float, float]:
@@ -221,11 +244,20 @@ def evaluate(cfg: dict, run) -> dict:
     truth = np.array([atlas.SEGMENTS.index(lab[i]) for i in use])
     out = {"slices": len(sl), "used": len(use), "segments_found": len(end), "border_spread_median_slices": float(np.median(spread)), "border_spread_max_slices": float(max(spread))}
     rows = {}
-    for name, metrics in (("iou", ("iou_shape",)), ("hu", ("hu",)), ("iou_hu", ("iou_shape", "hu"))):
-        t = level.calibrate([level.from_polygon(p) for p in rex.values()], list(rex), ref, metrics)["temperature"]
-        ps = np.array([np.mean([level.probabilities(level.scores(h, feats, metrics), t) for h in q.values()], 0) for q in qs])
+    area = cord_areas(cfg["white_step"], cfg["white_cache"], sl, cfg["every"])
+    frac = np.array([Polygon(sl[i]["upright"]).area / area[i] for i in use])
+    out["fraction_range"] = f"{frac.min():.2f}-{frac.max():.2f}"
+    t = level.calibrate([level.from_polygon(p) for p in rex.values()], list(rex), ref, ("iou_shape",))["temperature"]
+    shape = np.array([np.mean([level.probabilities(level.scores(h, feats, ("iou_shape",)), t) for h in q.values()], 0) for q in qs])
+    prior = level.fraction_likelihood(frac, np.array([f["fraction"] for f in feats]), cfg["fraction_log_sd"])
+    both = shape * prior
+    both /= both.sum(1, keepdims=True)
+    only = prior / prior.sum(1, keepdims=True)
+    # номера сечений растут рострально, позиции атласа — каудально
+    path = lambda q: level.monotone_path(q[::-1])[::-1]
+    for name, ps, order in (("форма", shape, False), ("доля", only, False), ("форма+доля", both, False), ("форма+порядок", shape, True), ("форма+доля+порядок", both, True)):
         seg = np.stack([ps[:, idx == k].sum(1) for k in range(len(atlas.SEGMENTS))], 1)
-        best = seg.argmax(1)
+        best = idx[path(ps)] if order else seg.argmax(1)
         err = best - truth
         near = lambda c: np.array([seg[j, max(0, k - 1):k + 2].sum() for j, k in enumerate(c)])
         for g, names in GROUPS.items():
@@ -238,10 +270,10 @@ def evaluate(cfg: dict, run) -> dict:
         hi = claimed >= 0.8
         if hi.any():
             out[f"{name}_when_claimed_80"] = f"{(abs(err[hi]) <= 1).mean():.2f} (n={hi.sum()})"
-        rows[name] = [{"slice": i, "z": sl[i]["center"][2], "true": lab[i], "best": atlas.SEGMENTS[b], "p_true": float(seg[j, truth[j]]), "claimed_within1": float(claimed[j])}
+        rows[name] = [{"slice": i, "z": sl[i]["center"][2], "true": lab[i], "best": atlas.SEGMENTS[b], "fraction": float(frac[j]), "p_true": float(seg[j, truth[j]]), "claimed_within1": float(claimed[j])}
                       for j, (i, b) in enumerate(zip(use, best))]
     io.write_json(run / "slices.json", {"caudal_borders": end, **rows})
     for s in end:
-        m = [r["best"] for r in rows["iou"] if r["true"] == s]
+        m = [r["best"] for r in rows["форма+доля"] if r["true"] == s]
         out[f"ответы для {s}"] = " ".join(f"{k}×{m.count(k)}" for k in sorted(set(m), key=m.count, reverse=True)) or "—"
     return out
