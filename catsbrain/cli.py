@@ -123,7 +123,7 @@ def eval_atlas(cfg: dict, run) -> dict:
     return out
 
 
-EVALS = {"stage0": eval_stage0, "atlas": eval_atlas, "lyakhov2025": lyakhov2025.evaluate, "register": evalreg.evaluate, "harnie": harnie.evaluate, "neurons": evalneu.evaluate}
+EVALS = {"stage0": eval_stage0, "atlas": eval_atlas, "lyakhov2025": lyakhov2025.evaluate, "register": evalreg.evaluate, "harnie": harnie.evaluate, "neurons": evalneu.evaluate, "nets": evalneu.evaluate_nets}
 
 
 def cmd_eval(args) -> int:

@@ -5,11 +5,11 @@ import numpy as np
 
 from . import atlas, lamina
 
-HELP = """1. Слой «линии», режим Add path: точки вдоль пунктира
+HELP = """1. Слой «линии», Add polylines: точки вдоль пунктира
    через 50-100 px, двойной щелчок завершает линию.
    Замкнутое ядро: последняя точка рядом с первой.
 2. «Притянуть»: линии ложатся на пунктир.
-3. Выберите имя, слой «подписи», режим Add points:
+3. Выберите имя, слой «подписи», Add points:
    одна точка в каждую область.
    «?» — область в атласе не подписана.
 4. Слой «условные»: граница, которой в атласе нет.
@@ -70,11 +70,12 @@ def save(s: dict) -> list[str]:
     return lamina.save(s["id"], s["pos"], lines, labels, "обведено человеком", virtual)
 
 
-def open_window(pid: str) -> None:
+def build_window(pid: str, show: bool = True):
+    """Окно редактора со всеми кнопками. Возвращает окно, состояние и кнопки."""
     import napari
     from magicgui.widgets import ComboBox, Container, Label, PushButton
 
-    viewer = napari.Viewer(title=f"CatsBrain: {pid}")
+    viewer = napari.Viewer(title=f"CatsBrain: {pid}", show=show)
     s = setup(viewer, pid)
     name = ComboBox(label="имя", choices=[*lamina.LAMINAE, *lamina.NUCLEI, lamina.UNNAMED])
     msg = Label(value=HELP)
@@ -93,4 +94,11 @@ def open_window(pid: str) -> None:
     b[2].changed.connect(lambda *_: report(["Сохранено, но есть замечания:", *p] if (p := save(s)) else [], "Сохранено, проблем нет"))
     viewer.window.add_dock_widget(Container(widgets=[*b[:1], name, *b[1:], msg]), name="пластины", area="right")
     viewer.layers.selection.active = s["lines"]
+    return viewer, s, {"snap": b[0], "check": b[1], "save": b[2], "name": name}
+
+
+def open_window(pid: str) -> None:
+    import napari
+    keep = build_window(pid)  # ссылка нужна, пока окно открыто
     napari.run()
+    del keep

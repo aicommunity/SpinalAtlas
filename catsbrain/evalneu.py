@@ -113,3 +113,64 @@ def evaluate(cfg: dict, run) -> dict:
         out[f"{name} панорамы: нашлась пара ближе 25 px"] = f"{(d1 < 25).mean():.2f} и {(d2 < 25).mean():.2f}"
         out[f"{name} панорамы: расхождение"] = abs(a - b) / ((a + b) / 2)
     return out
+
+
+NETS = {"Cellpose-SAM": "cellpose", "StarDist": "stardist"}
+
+
+def evaluate_nets(cfg: dict, run) -> dict:
+    """Готовые маски сетей (tools/nets_infer.py) на тех же фрагментах и по тем же правилам, что и остальные методы."""
+    lab, n = labels(cfg["labels"]), cfg["size"]
+    zone = {k: t["zone"] for k, t in cfg["tiles"].items()}
+    img, other = io.imread(cfg["image"]), io.imread(cfg["second"])
+    r = neurons.register(neurons.shrink(other, 0.25), neurons.shrink(img, 0.25))
+    t = r["matrix"].copy()
+    t[:, 2] *= 4
+    va, vb = (neurons.valid_area(q, 40) for q in (other, img))
+    ab = cv2.warpAffine(va.astype(np.uint8), t, vb.shape[::-1], flags=cv2.INTER_NEAREST) > 0
+    ba = cv2.warpAffine(vb.astype(np.uint8), cv2.invertAffineTransform(t), va.shape[::-1], flags=cv2.INTER_NEAREST) > 0
+    out, table = {}, {}
+    for name, f in NETS.items():
+        masks = np.load(io.resolve(cfg["masks"]) / f"{f}_ps.npz")
+        res = {}
+        for key in masks.files:
+            m = masks[key].astype(np.int32)
+            for area in (1, 60, 120):
+                q = {}
+                for k, tile in cfg["tiles"].items():
+                    x, y = tile["xy"]
+                    a = m[max(0, y - 80):y + n + 80, max(0, x - 80):x + n + 80]
+                    a = neurons._relabel(a, area)[min(80, y):min(80, y) + n, min(80, x):min(80, x) + n]
+                    q[k] = neurons.match(neurons._relabel(a, max(1, area // 3)), *lab[k])
+                res[key, area] = q
+        zs = dict.fromkeys(zone[k] for k in cfg["tune"])
+        f1 = lambda q: float(np.mean([neurons.score([q[k] for k in cfg["tune"] if zone[k] == z])["f1"] for z in zs]))
+        best = max(res, key=lambda k: f1(res[k]))
+        q = res[best]
+        table[name] = {"chosen": f"{best[0]};min_area={best[1]}", "tiles": q}
+        test = [k for k in q if k not in cfg["tune"]]
+        s = neurons.score([q[k] for k in test])
+        out |= {f"{name} F1 (проверка)": s["f1"], f"{name} точность; полнота": f"{s['precision']:.2f}; {s['recall']:.2f} (n={s['n']})",
+                f"{name} F1 (подбор)": f1(q), f"{name} настройки": table[name]["chosen"]}
+        for z in dict.fromkeys(zone.values()):
+            v = neurons.score([q[k] for k in test if zone[k] == z])
+            if v["n"]:
+                out[f"{name} | {z}"] = f"F1 {v['f1']:.2f}, точность {v['precision']:.2f}, полнота {v['recall']:.2f} (n={v['n']})"
+        cnt = []
+        for file, area in ((f"{f}_ice.npz", va & ba), (f"{f}_ps.npz", vb & ab)):
+            c, size = neurons.centers(neurons._relabel(np.load(io.resolve(cfg["masks"]) / file)[best[0]].astype(np.int32), best[1]))
+            i = np.round(c).astype(int)
+            cnt.append(int(area[i[:, 1], i[:, 0]].sum()))
+        out[f"{name} панорамы: число"] = f"{cnt[0]} и {cnt[1]}"
+        out[f"{name} панорамы: расхождение"] = abs(cnt[0] - cnt[1]) / (sum(cnt) / 2)
+        m = masks[best[0]].astype(np.int32)
+        for k, tile in cfg["tiles"].items():
+            x, y = tile["xy"]
+            v, b = img[y:y + n, x:x + n].copy(), m[y:y + n, x:x + n]
+            edge = (b != np.roll(b, 1, 0)) | (b != np.roll(b, 1, 1))
+            v[edge] = (0, 230, 255)
+            for (px, py), sure in zip(*lab[k]):
+                cv2.circle(v, (int(px), int(py)), 4, (0, 200, 0) if sure else (255, 160, 0), -1)
+            io.imwrite(run / f"{f}_{k}.jpg", v)
+    io.write_json(run / "tiles.json", table)
+    return out

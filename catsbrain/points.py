@@ -34,10 +34,10 @@ def save(s: dict) -> int:
     return len(new)
 
 
-def open_window(tile: str) -> None:
+def build_window(tile: str, show: bool = True):
     import napari
     from magicgui.widgets import Container, Label, PushButton
-    viewer = napari.Viewer(title=f"CatsBrain: нейроны, {tile}")
+    viewer = napari.Viewer(title=f"CatsBrain: нейроны, {tile}", show=show)
     s = setup(viewer, tile)
     msg, b = Label(value=HELP), PushButton(text="Сохранить")
 
@@ -46,4 +46,12 @@ def open_window(tile: str) -> None:
 
     b.changed.connect(on_save)
     viewer.window.add_dock_widget(Container(widgets=[b, msg]), name="разметка", area="right")
+    viewer.layers.selection.active = s["layers"][1]
+    return viewer, s
+
+
+def open_window(tile: str) -> None:
+    import napari
+    keep = build_window(tile)
     napari.run()
+    del keep
