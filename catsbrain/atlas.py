@@ -121,14 +121,29 @@ def _to_outline(a: np.ndarray, gm: np.ndarray, mid: int) -> np.ndarray | None:
     # Контур — одна большая связная линия, штрихи пунктира и буквы — мелкие отдельные пятна
     n, lab, st, _ = cv2.connectedComponentsWithStats((a < 160).astype(np.uint8))
     free = 1 - np.isin(lab, [i for i in range(1, n) if max(st[i, 2], st[i, 3]) > 120]).astype(np.uint8)
-    free[:, mid - 8:] &= gm[:, mid - 8:]  # у срединной линии между контуром и осью остаётся щель
+    axis = cv2.morphologyEx(gm, cv2.MORPH_CLOSE, np.ones((15, 1), np.uint8))  # без разрывов на пунктире
+    free[:, mid - 8:] &= axis[:, mid - 8:]  # у срединной линии между контуром и осью остаётся щель
     n, lab, _, _ = cv2.connectedComponentsWithStats(free, connectivity=4)
     core = cv2.erode(gm, _disk(3))
     hit = np.bincount(lab[core > 0], minlength=n)
     hit[0] = 0
     full = _fill_largest(((lab == hit.argmax()) | (gm > 0)).astype(np.uint8))
     full = _fill_largest(cv2.morphologyEx(full, cv2.MORPH_OPEN, _disk(2)))
-    return full if full.sum() < 1.15 * gm.sum() else None
+    # Буква или штрих, касаясь контура, отрезает карман у края. Белое вещество на схеме белое, поэтому
+    # недостающее — это всё небелое рядом, кроме самой линии контура (4 px)
+    white = cv2.morphologyEx((a >= 242).astype(np.uint8), cv2.MORPH_OPEN, _disk(1))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(white)
+    blob = 1 - np.isin(lab, [i for i in range(1, n) if st[i, 4] > 60]).astype(np.uint8)
+    blob = (blob & cv2.dilate(full, _disk(80)))[:, :mid + 1]
+    blob = cv2.copyMakeBorder(blob, 0, 0, 0, 20, cv2.BORDER_REFLECT_101)  # край у срединной линии не съедать
+    blob = cv2.morphologyEx(cv2.erode(blob, _disk(4)), cv2.MORPH_OPEN, _disk(1))[:, :mid + 1]
+    # Мелкие добавки — наросты на стыках контура с линиями сетки, карманы крупнее
+    n, lab, st, _ = cv2.connectedComponentsWithStats(blob & (1 - full[:, :mid + 1]))
+    add = np.isin(lab, [i for i in range(1, n) if min(st[i, 2], st[i, 3]) >= 7 and st[i, 4] >= 60]).astype(np.uint8)
+    if add.any():
+        full[:, :mid + 1] |= add
+        full = _fill_largest(cv2.morphologyEx(full, cv2.MORPH_CLOSE, _disk(1)))
+    return full if full.sum() < 1.25 * gm.sum() else None
 
 
 def extract(p: Plate) -> dict:

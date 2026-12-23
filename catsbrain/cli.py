@@ -28,6 +28,9 @@ def cmd_atlas(_):
     for r in idx:
         if r["flags"]:
             print(" ", r["id"], ", ".join(r["flags"]))
+    from . import lamina
+    for pid, problems in lamina.rebuild().items():
+        print("  области", pid + ":", "; ".join(problems) or "проблем нет")
 
 
 def eval_stage0(cfg: dict, run) -> dict:

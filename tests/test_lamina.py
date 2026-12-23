@@ -33,6 +33,13 @@ def test_snap_prefers_dashes_to_solid_outline():
     assert np.abs(path[:, 0] - 100).max() <= 2
 
 
+def test_unnamed_sliver_joins_neighbour():
+    lines = [np.array([(0, 0.5), (1, 0.5)]), np.array([(0.5, 0.5), (0.55, 0.52), (0.6, 0.5)])]
+    regs, problems = lamina.regions(GRAY, lines, [("I", (0.5, 0.8)), ("II", (0.5, 0))])
+    assert problems == [] and [r["name"] for r in regs].count("?") == 0 and len(regs) == 2
+    assert sum(r["polygon"].area for r in regs) == pytest.approx(GRAY.area, rel=1e-4)
+
+
 def test_open_border_and_missing_name_are_reported():
     lines = [np.array([(0, 0.5), (0.6, 0.5)]), np.array([(0, 0), (1, 0)])]
     _, problems = lamina.regions(GRAY, lines, [("I", (0.5, 0.7)), ("II", (0.5, 0.2))])

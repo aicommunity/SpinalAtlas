@@ -23,6 +23,7 @@ UNNAMED = "?"
 NUCLEI = ["CN", "IML", "IMM", "CoN", "CCN", "CDN", "LCN", "SPN", "ON", "DGC"]
 JOIN_MM = 0.06  # конец линии ближе этого расстояния к контуру или другой линии считается примкнувшим
 MIN_FACE_MM2 = 5e-4
+SLIVER_MM2 = 2e-3  # осколок без подписи там, где линии сходятся; присоединяется к соседу
 
 
 def to_px(xy, pos: dict) -> np.ndarray:
@@ -97,6 +98,13 @@ def regions(gray: Polygon, lines: list[np.ndarray], labels: list[tuple[str, tupl
             problems.append(f"подпись {name} не попала ни в одну область")
         else:
             names.setdefault(k, set()).add(name)
+    for k in [k for k, f in enumerate(fs) if k not in names and f.area < SLIVER_MM2]:
+        near = max((j for j in range(len(fs)) if j != k and fs[j] is not None), key=lambda j: fs[j].buffer(1e-6).intersection(fs[k].exterior).length)
+        merged = unary_union([fs[near].buffer(1e-6), fs[k].buffer(1e-6)]).buffer(-1e-6)
+        if merged.geom_type == "Polygon":
+            fs[near], fs[k] = merged, None
+    names = {sum(f is not None for f in fs[:k]): v for k, v in names.items()}
+    fs = [f for f in fs if f is not None]
     for k, f in enumerate(fs):
         at = f.representative_point()
         if k not in names:
@@ -136,6 +144,17 @@ def save(pid: str, pos: dict, lines: list[np.ndarray], labels: list, status: str
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"type": "FeatureCollection", "features": feats}, ensure_ascii=False), encoding="utf-8")
     return problems
+
+
+def rebuild() -> dict[str, list[str]]:
+    """Собирает области заново по сохранённым правкам. Нужно после изменения контура A0."""
+    at = atlas.load("atlas")
+    out = {}
+    for p in sorted(resolve("atlas/edits").glob("*.json")):
+        e = load_edit(p.stem)
+        out[p.stem] = save(p.stem, at[p.stem], [np.array(q) for q in e["lines"]], [(n, tuple(xy)) for n, xy in e["labels"]],
+                           e["status"], [np.array(q) for q in e["virtual"]])
+    return out
 
 
 def page_image(pos: dict) -> np.ndarray:
