@@ -174,3 +174,56 @@ def evaluate_nets(cfg: dict, run) -> dict:
             io.imwrite(run / f"{f}_{k}.jpg", v)
     io.write_json(run / "tiles.json", table)
     return out
+
+
+def tile_scores(lab_full: np.ndarray, cfg: dict, lab: dict, keys) -> dict:
+    n, out = cfg["size"], {}
+    for k in keys:
+        x, y = cfg["tiles"][k]["xy"]
+        out[k] = neurons.match(neurons._relabel(lab_full[y:y + n, x:x + n], 20), *lab[k])
+    return out
+
+
+def evaluate_combined(cfg: dict, run) -> dict:
+    """Cellpose + StarDist. Настройки выбираются на подборочных фрагментах по среднему F1 зон."""
+    lab, n = labels(cfg["labels"]), cfg["size"]
+    zone = {k: t["zone"] for k, t in cfg["tiles"].items()}
+    img = io.imread(cfg["image"])
+    dark, scale = neurons.darkness(img), neurons.contrast(img, neurons.valid_area(img, 40))
+    load = lambda f: {k: v.astype(np.int32) for k, v in np.load(io.resolve(cfg["masks"]) / f).items()}
+    cp, sd = load("cellpose_ps.npz"), load("stardist_ps.npz")
+
+    def crops(m, k):
+        x, y = cfg["tiles"][k]["xy"]
+        w = np.s_[max(0, y - 120):y + n + 120, max(0, x - 120):x + n + 120]
+        return m[w], (y - w[0].start, x - w[1].start)
+
+    def scored(c, s, md, ov, keys):
+        out = {}
+        for k in keys:
+            (a, (dy, dx)), (b, _), (d, _) = crops(cp[c], k), crops(sd[s], k), crops(dark, k)
+            m, _ = neurons.combine(neurons._relabel(a, 60), neurons._relabel(b, 60), d, scale, md, ov)
+            out[k] = neurons.match(neurons._relabel(m[dy:dy + n, dx:dx + n], 20), *lab[k])
+        return out
+
+    def macro(q):
+        zs = dict.fromkeys(zone[k] for k in q)
+        return float(np.mean([neurons.score([q[k] for k in q if zone[k] == z])["f1"] for z in zs]))
+
+    grid = list(product(cp, sd, cfg["min_dark"], cfg["overlap"]))
+    best = max(grid, key=lambda g: macro(scored(*g, cfg["tune"])))
+    test = [k for k in cfg["tiles"] if k not in cfg["tune"]]
+    q = scored(*best, test)
+    s = neurons.score(list(q.values()))
+    out = {"настройки": " | ".join(map(str, best)), "F1 (подбор)": macro(scored(*best, cfg["tune"])), "F1 (проверка)": s["f1"],
+           "точность; полнота": f"{s['precision']:.2f}; {s['recall']:.2f} (n={s['n']})"}
+    for z in dict.fromkeys(zone[k] for k in test):
+        v = neurons.score([q[k] for k in test if zone[k] == z])
+        out[z] = f"F1 {v['f1']:.2f}, точность {v['precision']:.2f}, полнота {v['recall']:.2f} (n={v['n']})"
+        out[f"F1 {z}"] = v["f1"]
+    m, src = neurons.combine(neurons._relabel(cp[best[0]], 60), neurons._relabel(sd[best[1]], 60), dark, scale, *best[2:])
+    out["клеток на панораме"] = int(m.max())
+    out["из них добавил StarDist"] = int(src.sum())
+    np.savez_compressed(io.resolve(cfg["masks"]) / "combined_ps.npz", labels=m.astype(np.uint16), source=src)
+    io.write_json(run / "tiles.json", {"chosen": best, "tiles": q})
+    return out

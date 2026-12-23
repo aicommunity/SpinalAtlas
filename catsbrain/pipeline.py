@@ -63,7 +63,7 @@ def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
     for k, q in sides.items():
         p = level.probabilities(level.scores(q, list(ref.values()), ("iou_shape",)), cal["temperature"])
         shape_only[k] = p
-        f = p * level.fraction_likelihood([q["fraction"]], frac, cfg["fraction_log_sd"])[0]
+        f = p if np.isnan(q["fraction"]) else p * level.fraction_likelihood([q["fraction"]], frac, cfg["fraction_log_sd"])[0]
         by_side[k] = f / f.sum()
     p = np.mean(list(by_side.values()), 0)
     seg = level.by_segment(p, ids)
@@ -92,8 +92,11 @@ def consensus(maps: dict, weights: dict, shape, z: float) -> tuple[list[str], np
 
 def run(config: str):
     cfg = io.load_yaml(config)
+    if cfg["stain"] == "neun":
+        from . import pipeline_neun
+        return pipeline_neun.run(cfg)
     if cfg["stain"] != "myelin":
-        raise ValueError("пока поддерживается только миелиновая окраска")
+        raise ValueError(f"окраска не поддерживается: {cfg['stain']}")
     out = io.new_run(cfg["id"], cfg)
     img = io.imread(cfg["image"])
     s = segment.myelin(img)

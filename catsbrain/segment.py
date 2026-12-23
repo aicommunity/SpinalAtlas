@@ -51,3 +51,32 @@ def canal(img: np.ndarray, gm: np.ndarray) -> tuple[float, float] | None:
         if s > score:
             best, score = (float(c[i][0]), float(c[i][1])), s
     return best
+
+
+def neun(cells: np.ndarray, shape: tuple[int, int], width: int = 900) -> dict:
+    """Серое вещество на NeuN по расположению клеток: белое вещество от него по цвету почти не отличается.
+
+    cells — центры клеток (x, y) в пикселях снимка, shape — его размер. Каждая клетка охватывает круг с радиусом
+    около расстояния до соседей: в плотном дорсальном роге он мал, в вентральном велик. Одиночки отбрасываются.
+    """
+    from scipy.spatial import cKDTree
+    f = width / shape[1]
+    h, w = round(shape[0] * f), width
+    p = cells * f
+    d = cKDTree(p).query(p, 7)[0]
+    alone = d[:, 3] > 0.075 * width
+    r = np.clip(d[:, 6], 0.012 * width, 0.075 * width)
+    pad = 80
+    m = np.zeros((h + 2 * pad, w + 2 * pad), np.uint8)
+    for (x, y), q in zip(p[~alone], r[~alone]):
+        cv2.circle(m, (int(x) + pad, int(y) + pad), int(np.ceil(q)), 1, -1)
+    m = _largest(cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disk(10)))
+    m = 1 - _largest(1 - m)
+    # круги выступают за крайние клетки: снимаем местную половину радиуса
+    near = np.full(m.shape, 0, np.float32)
+    for (x, y), q in sorted(zip(map(tuple, p[~alone]), r[~alone]), key=lambda t: -t[1]):
+        cv2.circle(near, (int(x) + pad, int(y) + pad), int(np.ceil(q)), float(q), -1)
+    depth = cv2.distanceTransform(m, cv2.DIST_L2, 5)
+    m = ((m > 0) & (depth > 0.6 * cv2.GaussianBlur(near, (0, 0), 5))).astype(np.uint8)
+    m = _largest(cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disk(14)), cv2.MORPH_OPEN, _disk(6)))
+    return {"gm": m[pad:-pad, pad:-pad], "scale": f}

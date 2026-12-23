@@ -130,3 +130,31 @@ def match(lab: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float = 15
 def score(rows: list[dict]) -> dict:
     tp, fp, fn = (sum(r[k] for r in rows) for k in ("tp", "fp", "fn"))
     return {"precision": tp / max(tp + fp, 1), "recall": tp / max(tp + fn, 1), "f1": 2 * tp / max(2 * tp + fp + fn, 1), "n": tp + fn}
+
+
+def combine(main: np.ndarray, extra: np.ndarray, dark: np.ndarray, scale: float, min_dark: float, overlap: float) -> tuple[np.ndarray, np.ndarray]:
+    """Маски main, дополненные объектами extra там, где main ничего не нашёл. Возвращает маски и источник (0 — main, 1 — extra).
+
+    min_dark — отсев светлых объектов (доля контраста снимка): сеть иногда обводит просвет между клетками.
+    overlap — объект extra добавляется, если main занимает меньше этой доли его площади.
+    """
+    def keep_dark(lab):
+        n = np.bincount(lab.ravel())
+        mean = np.bincount(lab.ravel(), dark.ravel()) / np.maximum(n, 1)
+        ok = mean >= min_dark * scale
+        ok[0] = False
+        return np.where(ok[lab], lab, 0)
+
+    main, extra = keep_dark(main), keep_dark(extra)
+    n = np.bincount(extra.ravel())
+    taken = np.bincount(extra.ravel(), (main > 0).ravel()) / np.maximum(n, 1)
+    add = taken < overlap
+    add[0] = False
+    new = add[extra] & (main == 0)
+    top = int(main.max())
+    out = np.where(new, extra + top, main)
+    ids = np.unique(out)
+    ids = ids[ids > 0]
+    lut = np.zeros(int(out.max()) + 1, np.int32)
+    lut[ids] = np.arange(1, len(ids) + 1)
+    return lut[out], (ids > top).astype(int)

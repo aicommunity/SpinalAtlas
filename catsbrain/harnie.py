@@ -126,6 +126,10 @@ def cord_areas(step_file, cache, sl: list[dict], every: int) -> dict[int, float]
 
 
 def upright(contour: np.ndarray, px: float = 40.0) -> tuple[Polygon, float, float]:
+    return upright_full(contour, px)[:3]
+
+
+def upright_full(contour: np.ndarray, px: float = 40.0) -> tuple[Polygon, float, float, float, float]:
     """Поворачивает сечение осью симметрии вертикально; начало — середина спайки на оси. Возвращает симметрию и угол."""
     import cv2
     c = np.asarray(contour)
@@ -153,7 +157,7 @@ def upright(contour: np.ndarray, px: float = 40.0) -> tuple[Polygon, float, floa
     line = p.intersection(LineString([(0, y0 - 1), (0, y1 + 1)]))
     y = line.centroid.y if not line.is_empty else p.centroid.y
     from shapely.affinity import translate
-    return translate(p, 0, -y), sym, a
+    return translate(p, 0, -y), sym, a, dx, y
 
 
 def halves(p: Polygon) -> dict[str, Polygon]:
