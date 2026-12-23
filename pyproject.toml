@@ -15,6 +15,7 @@ dependencies = [
 [project.optional-dependencies]
 edit = ["napari[pyqt6]"]
 dev = ["pytest"]
+model3d = ["cadquery-ocp"]
 
 [project.scripts]
 catsbrain = "catsbrain.cli:main"

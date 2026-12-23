@@ -8,7 +8,7 @@ import sys
 import cv2
 import numpy as np
 
-from . import atlas, evalreg, io, level, lyakhov2025, neurons, segment
+from . import atlas, evalreg, harnie, io, level, lyakhov2025, neurons, segment
 
 
 def _table(rows: list[tuple], head: tuple) -> str:
@@ -123,7 +123,7 @@ def eval_atlas(cfg: dict, run) -> dict:
     return out
 
 
-EVALS = {"stage0": eval_stage0, "atlas": eval_atlas, "lyakhov2025": lyakhov2025.evaluate, "register": evalreg.evaluate}
+EVALS = {"stage0": eval_stage0, "atlas": eval_atlas, "lyakhov2025": lyakhov2025.evaluate, "register": evalreg.evaluate, "harnie": harnie.evaluate}
 
 
 def cmd_eval(args) -> int:
