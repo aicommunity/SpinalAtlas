@@ -1,4 +1,4 @@
-"""Команды: catsbrain manifest | atlas | eval stage0 | eval atlas."""
+"""Команды: catsbrain manifest | atlas | edit <позиция> | eval <проверка>."""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ import sys
 import cv2
 import numpy as np
 
-from . import atlas, io, level, neurons, segment
+from . import atlas, io, level, lyakhov2025, neurons, segment
 
 
 def _table(rows: list[tuple], head: tuple) -> str:
@@ -120,7 +120,7 @@ def eval_atlas(cfg: dict, run) -> dict:
     return out
 
 
-EVALS = {"stage0": eval_stage0, "atlas": eval_atlas}
+EVALS = {"stage0": eval_stage0, "atlas": eval_atlas, "lyakhov2025": lyakhov2025.evaluate}
 
 
 def cmd_eval(args) -> int:
@@ -143,12 +143,20 @@ def cmd_eval(args) -> int:
     return int(failed > 0)
 
 
+def cmd_edit(args):
+    from . import edit
+    edit.open_window(args.position)
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(prog="catsbrain")
     sub = ap.add_subparsers(required=True)
     sub.add_parser("manifest", help="пересобрать опись данных").set_defaults(f=cmd_manifest)
     sub.add_parser("atlas", help="извлечь контуры A0 из PDF атласа").set_defaults(f=cmd_atlas)
+    d = sub.add_parser("edit", help="обвести пластины позиции атласа в napari, например L4_M")
+    d.add_argument("position")
+    d.set_defaults(f=cmd_edit)
     e = sub.add_parser("eval", help="запустить проверку")
     e.add_argument("name", choices=list(EVALS))
     e.set_defaults(f=cmd_eval)

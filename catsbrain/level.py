@@ -36,13 +36,20 @@ def _features(gm_area: float, cord_area: float, draw) -> dict:
             "hu": _hu(big["shape"][:Z * CY], big["shape"][Z * CY:])}
 
 
-def from_atlas(pos: dict) -> dict:
+def from_polygon(gm, cord_area: float | None = None) -> dict:
+    """Без площади среза признаки с масштабом по срезу не имеют смысла и равны nan."""
     def draw(s):
         m = np.zeros((H * Z, W * Z), np.uint8)
-        xy = np.array(pos["gray_matter"].exterior.coords)
+        xy = np.array(gm.exterior.coords)
         cv2.fillPoly(m, [np.round(np.c_[CX * Z - s * xy[:, 0], CY * Z - s * xy[:, 1]]).astype(np.int32)], 1)
         return m
-    return _features(pos["gray_matter"].area, pos["cord"].area, draw)
+    if cord_area is None:
+        return _features(gm.area, gm.area, draw) | {"fraction": np.nan, "cord": np.full((H, W), np.nan)}
+    return _features(gm.area, cord_area, draw)
+
+
+def from_atlas(pos: dict) -> dict:
+    return from_polygon(pos["gray_matter"], pos["cord"].area)
 
 
 def from_masks(gm: np.ndarray, cord: np.ndarray, canal: tuple[float, float], side: str) -> dict:

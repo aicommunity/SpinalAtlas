@@ -116,6 +116,21 @@ def _cord(a: np.ndarray, gm: np.ndarray, mid: int) -> np.ndarray | None:
     return None
 
 
+def _to_outline(a: np.ndarray, gm: np.ndarray, mid: int) -> np.ndarray | None:
+    """Серое вещество до линии контура. Заливка кончается и у тонкого пунктира, подходящего к краю."""
+    # Контур — одна большая связная линия, штрихи пунктира и буквы — мелкие отдельные пятна
+    n, lab, st, _ = cv2.connectedComponentsWithStats((a < 160).astype(np.uint8))
+    free = 1 - np.isin(lab, [i for i in range(1, n) if max(st[i, 2], st[i, 3]) > 120]).astype(np.uint8)
+    free[:, mid - 8:] &= gm[:, mid - 8:]  # у срединной линии между контуром и осью остаётся щель
+    n, lab, _, _ = cv2.connectedComponentsWithStats(free, connectivity=4)
+    core = cv2.erode(gm, _disk(3))
+    hit = np.bincount(lab[core > 0], minlength=n)
+    hit[0] = 0
+    full = _fill_largest(((lab == hit.argmax()) | (gm > 0)).astype(np.uint8))
+    full = _fill_largest(cv2.morphologyEx(full, cv2.MORPH_OPEN, _disk(2)))
+    return full if full.sum() < 1.15 * gm.sum() else None
+
+
 def extract(p: Plate) -> dict:
     """Маски половины среза в пикселях схемы, канал и масштаб. Проблемы перечислены в flags."""
     a = p.image[Y0:Y1, X0:X1]
@@ -124,6 +139,11 @@ def extract(p: Plate) -> dict:
     g = cv2.morphologyEx(cv2.morphologyEx(g, cv2.MORPH_OPEN, _disk(2)), cv2.MORPH_CLOSE, _disk(7))
     gm = _fill_largest(g)
     mid = int(np.where(gm.any(0))[0].max()) + STROKE_PX
+    full = _to_outline(a, gm, mid)
+    if full is None:
+        flags.append("outline_open")  # контур разомкнут, осталась граница заливки
+    else:
+        gm = full
     cord = _cord(a, gm, mid)
     if cord is None:
         flags.append("cord_not_found")
