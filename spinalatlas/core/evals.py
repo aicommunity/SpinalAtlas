@@ -25,7 +25,7 @@ def table(rows: list[tuple], head: tuple) -> str:
 
 
 def stage0(cfg: dict, run) -> dict:
-    """Повторяет числа, на которых основан план."""
+    """Опорные числа лаборатории: срез section и две панорамы одного среза panoramas."""
     at = atlas.load()
     ref = {k: level.from_atlas(v) for k, v in at.items() if "cord" in v}
     ids = list(ref)
@@ -33,18 +33,18 @@ def stage0(cfg: dict, run) -> dict:
            "c3_fraction_min": min(ref[i]["fraction"] for i in ids if i.startswith("C3_")),
            "c3_fraction_max": max(ref[i]["fraction"] for i in ids if i.startswith("C3_"))}
 
-    img = io.imread(cfg["labmyelin"])
+    img = io.imread(cfg["section"])
     s = segment.myelin(img)
-    out["labmyelin_canal"] = s["canal"]
-    out["labmyelin_fraction"] = float(s["gm"].sum() / s["cord"].sum())
+    out["section_canal"] = s["canal"]
+    out["section_fraction"] = float(s["gm"].sum() / s["cord"].sum())
     sides = [level.from_masks(s["gm"], s["cord"], s["canal"], k) for k in ("left", "right")]
     for m in ("iou_cord", "iou_shape", "hu"):
         d = level.distance(sides, list(ref.values()), m)
         order = d.argsort(1)
         c3 = [ids.index(i) for i in ids if i.startswith("C3_")]
-        out[f"labmyelin_{m}_c3_to_best"] = [round(float(v), 2) for v in d[:, c3].min(1) / d.min(1)]
-        out[f"labmyelin_{m}_top6"] = [" ".join(ids[j] for j in o[:6]) for o in order]
-        out[f"labmyelin_{m}_best_c3_rank"] = min(1 + int(np.where(o == ids.index(c))[0][0]) for o in order for c in ids if c.startswith("C3_"))
+        out[f"section_{m}_c3_to_best"] = [round(float(v), 2) for v in d[:, c3].min(1) / d.min(1)]
+        out[f"section_{m}_top6"] = [" ".join(ids[j] for j in o[:6]) for o in order]
+        out[f"section_{m}_best_c3_rank"] = min(1 + int(np.where(o == ids.index(c))[0][0]) for o in order for c in ids if c.startswith("C3_"))
         out |= {f"atlas_{m}_{k}": v for k, v in level.self_check(ref, m).items()}
     view = cv2.resize(img, s["gm"].shape[::-1], interpolation=cv2.INTER_AREA)
     for mask, color in ((s["cord"], (0, 0, 255)), (s["gm"], (0, 200, 0))):
@@ -52,17 +52,17 @@ def stage0(cfg: dict, run) -> dict:
         cv2.drawContours(view, cs, -1, color, 2)
     if s["canal"]:
         cv2.drawMarker(view, tuple(int(round(v)) for v in s["canal"]), (255, 0, 0), cv2.MARKER_CROSS, 25, 2)
-    io.imwrite(run / "labmyelin_contours.png", view)
+    io.imwrite(run / "section_contours.png", view)
 
-    a, b = (neurons.shrink(io.imread(p), 0.25) for p in cfg["labneun"])
+    a, b = (neurons.shrink(io.imread(p), 0.25) for p in cfg["panoramas"])
     r = neurons.register(a, b)
-    out |= {f"labneun_{k}": r[k] for k in ("matches", "inliers", "scale", "rotation_deg")}
+    out |= {f"panoramas_{k}": r[k] for k in ("matches", "inliers", "scale", "rotation_deg")}
     va, vb = neurons.valid_area(a), neurons.valid_area(b)
     va2b = cv2.warpAffine(va.astype(np.uint8), r["matrix"], vb.shape[::-1], flags=cv2.INTER_NEAREST) > 0
     vb2a = cv2.warpAffine(vb.astype(np.uint8), cv2.invertAffineTransform(r["matrix"]), va.shape[::-1], flags=cv2.INTER_NEAREST) > 0
     for t in (20, 30, 40):
-        out[f"labneun_count_t{t}"] = [neurons.count_dark(a, va, t), neurons.count_dark(b, vb, t)]
-        out[f"labneun_count_common_t{t}"] = [neurons.count_dark(a, va & vb2a, t), neurons.count_dark(b, vb & va2b, t)]
+        out[f"panoramas_count_t{t}"] = [neurons.count_dark(a, va, t), neurons.count_dark(b, vb, t)]
+        out[f"panoramas_count_common_t{t}"] = [neurons.count_dark(a, va & vb2a, t), neurons.count_dark(b, vb & va2b, t)]
     return out
 
 
@@ -126,10 +126,10 @@ CHECKS = {
     "atlas": Check("Площади атласа", "Площади оцифрованных контуров против напечатанных в атласе", atlas_areas),
     "register": Check("Совмещение", "Известные деформации и перенос пластин между соседними позициями", evalreg.evaluate),
     "assign": Check("Нейроны по пластинам", "Пластина нейрона на панелях NeuN атласа при переносе с соседней позиции", assign.evaluate),
-    "stage0": Check("Опорные числа", "Уровень LabMyelin и повторяемость двух панорам LabNeuN", stage0, "снимки LabMyelin и LabNeuN"),
+    "stage0": Check("Опорные числа", "Уровень среза лаборатории и повторяемость двух панорам", stage0, "снимки лаборатории"),
     "lyakhov2025": Check("Опыт 2025 года", "Сегменты L1–L7 атласа Рекседа узнаются по атласу 2022 года", lyakhov2025.evaluate, "PDF статьи"),
     "harnie": Check("Уровень на другой кошке", "Сечения независимой 3D-модели C3–S2", harnie.evaluate, "модель Harnie 2026, 2,3 ГБ"),
-    "neurons": Check("Простые детекторы", "HSV и классический детектор на размеченных фрагментах", evalneu.evaluate, "снимки LabNeuN и разметка"),
+    "neurons": Check("Простые детекторы", "HSV и классический детектор на размеченных фрагментах", evalneu.evaluate, "снимки лаборатории и разметка"),
     "nets": Check("Нейросети", "Cellpose и StarDist на размеченных фрагментах", evalneu.evaluate_nets, "маски сетей и разметка"),
     "combined": Check("Объединённый детектор", "Cellpose, дополненный StarDist", evalneu.evaluate_combined, "маски сетей и разметка"),
 }

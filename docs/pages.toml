@@ -1,0 +1,19 @@
+[[groups]]
+title = ""
+pages = ["index.md"]
+
+[[groups]]
+title = "Пользователю"
+pages = ["user/install.md", "user/start.md", "user/sections.md", "user/atlas.md", "user/commands.md", "user/problems.md"]
+
+[[groups]]
+title = "Администратору"
+pages = ["admin/server.md", "admin/workers.md"]
+
+[[groups]]
+title = "Научная часть"
+pages = ["science/methods.md", "science/quality.md", "science/sources.md"]
+
+[[groups]]
+title = "Разработчику"
+pages = ["dev/architecture.md", "dev/decisions.md", "dev/tasks.md", "dev/lessons.md", "dev/formats.md", "dev/api.md", "dev/testing.md", "dev/release.md"]

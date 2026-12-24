@@ -1,0 +1,36 @@
+# Внешние файлы установщиков Windows x64. Каждый скачанный байт сверяется по контрольной сумме.
+[product]
+name = "SpinalAtlas"
+python_version = "3.13.18"
+python_abi = "cp313"
+architecture = "win-x64"
+
+[release]
+# Адрес выпуска появится после публикации; до неё Lite берёт свои файлы из себя, а остальное у издателей
+page = "https://pypi.org/project/spinalatlas/"
+part_limit_bytes = 536870912
+
+[python]
+version = "3.13.18"
+file = "cpython-3.13.18+20261201-x86_64-pc-windows-msvc-install_only.tar.gz"
+url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-x86_64-pc-windows-msvc-install_only.tar.gz"
+sha256 = "f8d22ea1ca7274e0f48910911c0082b5b0562b1dd254d1aafa56887a2b4eee10"
+size = 48616498
+profiles = ["common"]
+
+[vcredist]
+version = "14.44.35211.0"
+file = "vc_redist.x64.exe"
+url = "https://download.visualstudio.microsoft.com/download/pr/e9604e21-4b79-4096-a4b3-1b63d4b55b4d/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe"
+sha256 = "cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b"
+size = 25635768
+profiles = ["common"]
+
+# Те же имя, размер и сумма, что в spinalatlas/resources/models.json: сверяет test_build.py
+[cellpose]
+version = "cpsam_v2"
+file = "cpsam_v2"
+url = "https://huggingface.co/mouseland/cellpose-sam/resolve/main/cpsam_v2"
+sha256 = "0f1cc3f7ecdd8a037a57c6c48d9d8921391be4cbce3fa9f13c3e3a2e1253c667"
+size = 1233586851
+profiles = ["cpu", "cuda"]

@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "Если вы используете SpinalAtlas, сошлитесь на программу и на статью, из которой взят атлас."
+title: "SpinalAtlas: cat spinal cord atlas and section mapping"
+type: software
+version: 0.1.0
+license: MIT
+authors:
+  - family-names: Bakhshiev
+    given-names: Alexander
+references:
+  - type: article
+    title: "Neurochemical atlas of the cat spinal cord"
+    authors:
+      - family-names: Veshchitskii
+        given-names: Aleksandr
+      - family-names: Shkorbatova
+        given-names: Polina
+      - family-names: Merkulyeva
+        given-names: Natalia
+    journal: "Frontiers in Neuroanatomy"
+    year: 2022
+    volume: 16
+    start: 1034395
+    doi: 10.3389/fnana.2022.1034395

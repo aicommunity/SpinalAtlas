@@ -14,6 +14,7 @@ import httpx
 
 from ..core.paths import ENV
 from ..worker import process_tree
+from .launch import STOP
 from .lock import FileLock
 from .parts import SUPERVISED, setup_log
 from .settings import Settings
@@ -88,13 +89,16 @@ class Supervisor:
             if threading.current_thread() is threading.main_thread():
                 signal.signal(signal.SIGINT, lambda *_: self.stopping.set())
                 signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
+            flag = self.ws / STOP
+            flag.unlink(missing_ok=True)
             try:
                 self.step()
                 if ready:
                     threading.Thread(target=lambda: ready(self.healthy()), daemon=True).start()
-                while not self.stopping.wait(0.5):
+                while not self.stopping.wait(0.5) and not flag.exists():
                     self.step()
             finally:
                 # Сначала вычислитель: он ещё может вернуть задачу в очередь
                 for name in reversed(self.parts):
                     self._stop(name, 12)
+                flag.unlink(missing_ok=True)

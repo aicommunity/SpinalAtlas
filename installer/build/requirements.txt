@@ -1,0 +1,5 @@
+packaging>=24
+setuptools>=77
+wheel
+pillow>=11
+Markdown>=3.7

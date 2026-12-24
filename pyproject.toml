@@ -49,9 +49,10 @@ version = { attr = "spinalatlas.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["spinalatlas*"]
+namespaces = false  # папки данных попадают в пакет только через package-data
 
 [tool.setuptools.package-data]
-spinalatlas = ["resources/**/*", "web/**/*", "courses/**/*", "learn/ui/**/*", "service/templates/*"]
+spinalatlas = ["resources/**/*", "web/**/*", "courses/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

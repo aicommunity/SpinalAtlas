@@ -102,6 +102,29 @@ def up(host: Optional[str] = HOST, port: Optional[int] = PORT, browser: bool = t
         raise typer.Exit(1) from None
 
 
+@app.command("down")
+def down() -> None:
+    """Остановить систему, запущенную в этом рабочем пространстве."""
+    from ..core.paths import workspace
+    from ..service import launch
+    ws = workspace()
+    if not launch.running(ws):
+        typer.echo("система не запущена")
+        return
+    if not launch.down(ws):
+        typer.echo("система не остановилась за 45 секунд, журналы в state/logs", err=True)
+        raise typer.Exit(1)
+    typer.echo("система остановлена")
+
+
+@app.command("launch", hidden=True)
+def launch_command(role: str = typer.Argument(..., help="full или client.")) -> None:
+    """Запуск для значка в трее Windows."""
+    from ..core.paths import init_workspace
+    from ..service import launch
+    launch.client() if role == "client" else launch.full(init_workspace())
+
+
 @app.command("part", hidden=True)
 def part(name: str, host: Optional[str] = None, port: Optional[int] = None) -> None:
     """Одна часть системы. Запускается надзирателем."""
@@ -112,7 +135,8 @@ def part(name: str, host: Optional[str] = None, port: Optional[int] = None) -> N
 
 @app.command("worker")
 def worker(server: str = typer.Option(..., "--server", help="Адрес сервера, для которого считать, например http://сервер:8420."),
-           token: str = typer.Option(..., envvar="SPINALATLAS_WORKER_TOKEN", help="Токен вычислителя: выдаётся в разделе «Вычислители»."),
+           token: Optional[str] = typer.Option(None, envvar="SPINALATLAS_WORKER_TOKEN", help="Токен вычислителя: выдаётся в разделе «Вычислители»."),
+           token_file: Optional[Path] = typer.Option(None, "--token-file", exists=True, dir_okay=False, help="Файл со строкой SPINALATLAS_WORKER_TOKEN=…"),
            name: Optional[str] = typer.Option(None, help="Как показывать эту машину в списке."),
            cpu_slots: int = typer.Option(1, min=0, help="Сколько обычных задач считать сразу."),
            nets: bool = typer.Option(True, help="Брать задачи с нейросетями."),
@@ -121,6 +145,10 @@ def worker(server: str = typer.Option(..., "--server", help="Адрес серв
     from ..client.connections import normal_url
     from ..service import parts
     from ..service.lock import Busy
+    if token_file:
+        token = token_file.read_text(encoding="utf-8").strip().rpartition("=")[2]
+    if not token:
+        raise typer.BadParameter("нужен токен: --token или --token-file")
     from ..service.settings import Settings
     try:
         parts.worker(None, Settings(cpu_slots=cpu_slots, nets=nets), normal_url(server), token, name, not insecure)
@@ -144,6 +172,101 @@ def client(server: Optional[str] = typer.Option(None, "--server", help="Адре
         import webbrowser
         threading.Timer(1.5, webbrowser.open, (f"http://127.0.0.1:{port}",)).start()
     parts.serve(create_app(port), "127.0.0.1", port)
+
+
+# --- автозапуск ---
+service_app = typer.Typer(no_args_is_help=True, help="Автозапуск: служба systemd в Linux, задание планировщика в Windows.")
+app.add_typer(service_app, name="service")
+NAME = typer.Option("spinalatlas", "--name", help="Имя службы. Своё имя нужно, если копий несколько.")
+
+
+def _service(action):
+    from ..service.manager import ServiceError
+    try:
+        return action()
+    except ServiceError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1) from None
+
+
+@service_app.command("install")
+def service_install(name: str = NAME, host: Optional[str] = HOST, port: Optional[int] = PORT,
+                    worker_for: Optional[str] = typer.Option(None, "--worker-for", help="Поставить не систему, а вычислитель для этого сервера."),
+                    token: Optional[str] = typer.Option(None, envvar="SPINALATLAS_WORKER_TOKEN", help="Токен вычислителя."),
+                    cpu_slots: int = typer.Option(1, min=0, help="Для вычислителя: сколько обычных задач считать сразу."),
+                    system: bool = typer.Option(False, "--system", help="Запускать при включении компьютера. Нужны права администратора."),
+                    account: Optional[str] = typer.Option(None, "--account", help="Linux, вместе с --system: от чьего имени работать."),
+                    show: bool = typer.Option(False, "--show", help="Только показать описание службы, ничего не менять.")) -> None:
+    """Запускать SpinalAtlas автоматически."""
+    import sys
+
+    from ..service import manager, settings
+    scope = "system" if system else "user"
+    if system and sys.platform != "win32" and not account and not show:
+        raise typer.BadParameter("укажите --account: от чьего имени работать службе")
+    if worker_for:
+        from platformdirs import user_data_path
+
+        from ..client.connections import normal_url
+        if not token and not show:
+            token = typer.prompt("токен вычислителя", hide_input=True)
+        folder = user_data_path("SpinalAtlas", appauthor=False)
+        folder.mkdir(parents=True, exist_ok=True)
+        env = "" if show else str(_service(lambda: manager.worker_env(name, token)))
+        args = ["worker", "--server", normal_url(worker_for), "--cpu-slots", str(cpu_slots), *(["--token-file", env] if env and sys.platform == "win32" else [])]
+        s = manager.Service(name, "worker", str(folder), args, scope, account or "", env)
+    else:
+        ws, cfg = _settings(host=host, port=port)
+        if (host or port) and not show:
+            settings.save(ws, cfg)
+        s = manager.Service(name, "system", str(ws), ["-w", str(ws), "up"], scope, account or "")
+    if show:
+        typer.echo(manager.preview(s))
+        return
+    for note in _service(lambda: manager.install(s)):
+        typer.echo("внимание: " + note)
+    typer.echo(f"служба {name} установлена и запускается" + ("" if worker_for else f": {cfg.url}"))
+
+
+@service_app.command("uninstall")
+def service_uninstall(name: str = NAME, if_installed: bool = typer.Option(False, "--if-installed", hidden=True)) -> None:
+    """Остановить и убрать автозапуск. Данные остаются."""
+    from ..service import manager
+    if if_installed and name not in [s.name for s in manager.installed()]:
+        return
+    _service(lambda: manager.uninstall(manager.load(name)))
+    typer.echo(f"служба {name} удалена, данные сохранены")
+
+
+@service_app.command("start")
+def service_start(name: str = NAME, if_installed: bool = typer.Option(False, "--if-installed", hidden=True)) -> None:
+    """Запустить."""
+    from ..service import manager
+    if if_installed and name not in [s.name for s in manager.installed()]:
+        return
+    _service(lambda: manager.start(manager.load(name)))
+
+
+@service_app.command("stop")
+def service_stop(name: str = NAME) -> None:
+    """Остановить."""
+    from ..service import manager
+    _service(lambda: manager.stop(manager.load(name)))
+
+
+@service_app.command("restart")
+def service_restart(name: str = NAME) -> None:
+    """Перезапустить, например после обновления."""
+    from ..service import manager
+    _service(lambda: manager.restart(manager.load(name)))
+
+
+@service_app.command("status")
+def service_status() -> None:
+    """Показать установленные службы."""
+    from ..service import manager
+    _table([(s.name, "система" if s.role == "system" else "вычислитель", "работает" if _service(lambda s=s: manager.active(s)) else "остановлена", s.folder) for s in manager.installed()],
+           ("служба", "роль", "состояние", "папка"))
 
 
 # --- подключения ---

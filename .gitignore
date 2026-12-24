@@ -13,3 +13,9 @@ lab/runs/
 lab/images/
 lab/models/
 lab/state/
+/build/
+installer/windows/**/bin/
+installer/windows/**/obj/
+installer/windows/**/Generated/
+installer/tests/**/bin/
+installer/tests/**/obj/

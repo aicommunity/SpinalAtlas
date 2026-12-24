@@ -5,8 +5,6 @@ import logging
 import logging.handlers
 import os
 import signal
-import sys
-import threading
 from pathlib import Path
 
 from .lock import FileLock
@@ -37,22 +35,21 @@ def on_stop(callback) -> None:
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, handler)
     if os.environ.get(SUPERVISED):
-        def watch():
-            try:
-                while sys.stdin.buffer.read(1):
-                    pass
-            except (OSError, ValueError):
-                pass
-            callback()
-        threading.Thread(target=watch, daemon=True, name="parent-watch").start()
+        from .launch import on_closed_input
+        on_closed_input(callback)
 
 
-def serve(app, host: str, port: int, **kw) -> None:
+def serve(app, host: str, port: int, until_input: bool = False, **kw) -> None:
     import uvicorn
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_config=None, access_log=False, timeout_graceful_shutdown=5, **kw))
     server.install_signal_handlers = lambda: None  # type: ignore[attr-defined]
     server.capture_signals = _no_signals  # type: ignore[method-assign]
-    on_stop(lambda: setattr(server, "should_exit", True))
+    def stop():
+        server.should_exit = True
+    on_stop(stop)
+    if until_input:
+        from .launch import on_closed_input
+        on_closed_input(stop)
     server.run()
     if not server.started:
         raise SystemExit(f"порт {port} занят или недоступен")

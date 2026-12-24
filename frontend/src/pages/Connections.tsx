@@ -22,7 +22,7 @@ export function ConnectionsPage() {
         {s.name !== d.current && <Button kind="main" onClick={() => post(`/local/connections/${encodeURIComponent(s.name)}/select`).then(after, fail)}>{t('conn.use')}</Button>}
         <Button onClick={() => { if (confirm(t('conn.removeAsk', { name: s.name }))) del(`/local/connections/${encodeURIComponent(s.name)}`).then(after, fail); }}>{t('delete')}</Button></div></section>)}</div> : <p className="empty">{t('conn.none')}</p>}</Loaded>
     <form className="card" onSubmit={submit}><h2>{t('add')}</h2><div className="form-grid">
-      <Field label={t('conn.url')}><input value={f.url} required placeholder="http://192.0.2.10:8420" onChange={(e) => setF({ ...f, url: e.target.value })} /></Field>
+      <Field label={t('conn.url')}><input value={f.url} required placeholder="http://сервер:8420" onChange={(e) => setF({ ...f, url: e.target.value })} /></Field>
       <Field label={t('conn.name')}><input value={f.name} maxLength={80} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
       <Field label={t('conn.user')}><input value={f.user} autoComplete="username" onChange={(e) => setF({ ...f, user: e.target.value })} /></Field>
       <Field label={t('conn.password')} hint={t('conn.passwordHint')}><input type="password" autoComplete="current-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field></div>
