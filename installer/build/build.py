@@ -108,7 +108,7 @@ def main() -> int:
             shutil.move(part, out / part.name)
             files.append(out / part.name)
     sums = {f.name: sha256(f) for f in files}
-    (out / "SHA256SUMS.txt").write_text("".join(f"{h}  {n}\n" for n, h in sums.items()), encoding="utf-8")
+    (out / "SHA256SUMS.txt").write_text("".join(f"{h}  {n}\n" for n, h in sums.items()), encoding="utf-8", newline="\n")  # иначе sha256sum -c в Linux не найдёт файлы
     (out / "build-report.json").write_text(json.dumps({"version": version, "build_id": bid, "wheel": {"file": wheel.name, "sha256": sha256(wheel)},
         "locks": {q: sha256(locks.lock_path(q)) for q in locks.PROFILES}, "files": [{"name": f.name, "bytes": f.stat().st_size, "sha256": sums[f.name]} for f in files]}, indent=1), encoding="utf-8")
     shutil.copy2(wheel, out / wheel.name)
