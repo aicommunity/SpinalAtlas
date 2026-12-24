@@ -49,7 +49,7 @@ if ($Profile -ne 'client') {
     $h = @{ 'Content-Type' = 'application/json' }
     $end = (Get-Date).AddSeconds(60); do { Start-Sleep 1; $w = (Invoke-RestMethod "$($a.info.url)/api/v1/status").queue.workers } while (-not ($w | Where-Object online) -and (Get-Date) -lt $end)
     $j = Invoke-RestMethod "$($a.info.url)/api/v1/jobs" -Method Post -Headers $h -Body '{"items":[{"type":"system.selftest","params":{"seconds":2}}]}'
-    if (-not $NoRepair) { $running = Invoke-RestMethod "$($a.info.url)/api/v1/jobs" -Method Post -Headers $h -Body '{"items":[{"type":"system.selftest","params":{"seconds":120}}]}' }
+    if (-not $NoRepair) { $running = Invoke-RestMethod "$($a.info.url)/api/v1/jobs" -Method Post -Headers $h -Body '{"items":[{"type":"system.selftest","params":{"seconds":600}}]}' }
     $end = (Get-Date).AddSeconds(60); do { Start-Sleep 1; $s = (Invoke-RestMethod "$($a.info.url)/api/v1/jobs/$(@($j)[0].id)").state } while ($s -in 'queued', 'running' -and (Get-Date) -lt $end)
     Check ($s -eq 'done') 'задание выполнено'
 }
@@ -63,7 +63,7 @@ if (-not $NoRepair) {
     Check ($a.process.HasExited) 'прежняя копия остановлена'
     Check ($second.runtime_dir -ne $first.runtime_dir -and -not (Test-Path $first.runtime_dir)) 'папка прежней версии удалена'
     Check ($second.install_id -eq $first.install_id) 'это та же установка'
-    if ($Profile -ne 'client') { $a = Launch; Check ((Invoke-RestMethod "$($a.info.url)/api/v1/jobs/$(@($running)[0].id)").state -in 'queued', 'running') 'прерванное задание вернулось в очередь' }
+    if ($Profile -ne 'client') { $a = Launch; Check ((Invoke-RestMethod "$($a.info.url)/api/v1/jobs/$(@($running)[0].id)").state -in 'queued', 'running') 'прерванное задание вернулось в очередь'; [void](Invoke-RestMethod "$($a.info.url)/api/v1/jobs/$(@($running)[0].id)/cancel" -Method Post) }
 }
 if (-not $a.process.HasExited) { $a.process.StandardInput.Close(); Check ($a.process.WaitForExit(45000)) 'остановлено закрытием ввода' }
 if ($Keep) { Write-Output "оставлено в $root"; exit 0 }

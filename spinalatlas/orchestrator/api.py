@@ -45,6 +45,7 @@ class Register(BaseModel):
     info: dict[str, Any] = Field(default_factory=dict)
     remote: bool = False
     protocol: int = PROTOCOL
+    fresh: bool = False
 
 
 class Lease(BaseModel):
@@ -183,7 +184,7 @@ def create_app(workspace: Path) -> FastAPI:
         if body.protocol != PROTOCOL:
             raise HTTPException(426, f"версии не совпадают: у оркестратора {__version__}, обновите вычислитель")
         # Вычислитель с выданным токеном считается удалённым, что бы он о себе ни сообщил
-        q.register_worker(body.worker_id, body.name, body.host, body.caps, body.info, body.remote or token_id is not None, token_id)
+        q.register_worker(body.worker_id, body.name, body.host, body.caps, body.info, body.remote or token_id is not None, token_id, body.fresh)
         return {"version": __version__, "workspace_id": workspace_id(workspace)}
 
     def own(worker_id: str, token_id: str | None) -> None:

@@ -87,8 +87,13 @@ def nets(profile: str) -> str:
     tile = np.ascontiguousarray(img[h // 2 - 128:h // 2 + 128, w // 4 - 128:w // 4 + 128, ::-1])
     q = get("cells.segment").params(image="images/check.png")
     a = int(nets.stardist(tile, q.stardist_size, q.stardist_prob, nets.find_model("stardist")).max())
-    b = int(nets.cellpose(tile, q.cellpose_size, q.cellpose_prob, nets.find_model("cellpose")).max())
-    return f"{torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'процессор'}, StarDist {a}, Cellpose {b}"
+    weights = nets.find_model("cellpose")
+    if profile == "cpu":  # расчёт большой сети на процессоре занял бы минуты: проверяем, что она загружается
+        from cellpose import models
+        models.CellposeModel(gpu=False, pretrained_model=str(weights))
+        return f"процессор, StarDist {a}, Cellpose загружается"
+    b = int(nets.cellpose(tile, q.cellpose_size, q.cellpose_prob, weights).max())
+    return f"{torch.cuda.get_device_name(0)}, StarDist {a}, Cellpose {b}"
 
 
 def main() -> int:

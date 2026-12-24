@@ -178,12 +178,17 @@ class Queue:
         return [self.job(i) for i in ids]
 
     # --- вычислители ---
-    def register_worker(self, worker_id: str, name: str, host: str, caps: list[str], info: dict, remote: bool, token_id: str | None = None) -> None:
+    def register_worker(self, worker_id: str, name: str, host: str, caps: list[str], info: dict, remote: bool, token_id: str | None = None, fresh: bool = False) -> None:
+        """fresh — процесс вычислителя новый: задачи, выданные прежнему, возвращаются в очередь сразу, без ожидания аренды."""
         now = self.clock()
         with self._tx() as db:
             db.execute("INSERT INTO workers VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, host=excluded.host, caps=excluded.caps,"
                        " info=excluded.info, remote=excluded.remote, token_id=excluded.token_id, last_seen=excluded.last_seen",
                        (worker_id, name[:80], host[:80], json.dumps(caps), json.dumps(info, ensure_ascii=False), int(remote), token_id, now, now))
+            if fresh:
+                db.execute("UPDATE jobs SET lease_until=0 WHERE state=? AND worker_id=?", (RUNNING, worker_id))
+        if fresh:
+            self.sweep()
 
     def workers(self) -> list[dict]:
         now = self.clock()

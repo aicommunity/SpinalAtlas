@@ -37,20 +37,24 @@ class LeaseLost(Exception):
 
 
 def capabilities() -> tuple[list[str], dict]:
-    """Что умеет эта машина. Видеокарта проверяется в отдельном процессе, чтобы агент не занимал её память."""
+    """Что умеет эта машина. Отвечает сразу: видеокарта выясняется отдельно, см. gpu_info."""
     from ..core import nets
     info = {"python": platform.python_version(), "system": f"{platform.system()} {platform.release()}", "cpus": os.cpu_count(), "version": __version__}
     missing = nets.missing()
     caps = [] if missing else ["nets"]
     info["nets"] = "готовы" if not missing else "нет: " + ", ".join(missing)
-    if not missing:
-        code = "import torch,json;c=torch.cuda.is_available();print(json.dumps({'gpu':torch.cuda.get_device_name(0) if c else None,'torch':torch.__version__}))"
-        try:
-            r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
-            info |= json.loads(r.stdout.strip().splitlines()[-1])
-        except (subprocess.SubprocessError, ValueError, IndexError, OSError) as e:
-            info["gpu_error"] = str(e)[:200]
     return caps, info
+
+
+def gpu_info() -> dict:
+    """Название видеокарты. В отдельном процессе, чтобы не занимать её память; первый импорт torch после установки длится минуты."""
+    code = "import torch,json;c=torch.cuda.is_available();print(json.dumps({'gpu':torch.cuda.get_device_name(0) if c else None,'torch':torch.__version__}))"
+    try:
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=600)
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except (subprocess.SubprocessError, ValueError, IndexError, OSError) as e:
+        log.warning("видеокарта не определена: %s", str(e)[:300])
+        return {}
 
 
 class Agent:
@@ -91,10 +95,11 @@ class Agent:
             r.raise_for_status()
             return r.json() if r.content else {}
 
-    def register(self) -> None:
+    def register(self, fresh: bool = False) -> None:
+        """fresh — вычислитель только что запустился: прежние его задачи никто уже не считает."""
         caps, info = self.found
         answer = self._post("/worker/register", {"worker_id": self.id, "name": self.name, "host": socket.gethostname(), "caps": caps, "info": info,
-                                                 "remote": not self.local, "protocol": PROTOCOL})
+                                                 "remote": not self.local, "protocol": PROTOCOL, "fresh": fresh})
         local = self.workspace is not None and answer["workspace_id"] is not None and workspace_id(self.workspace) == answer["workspace_id"]
         if local != self.local:
             self.local = local
@@ -110,7 +115,7 @@ class Agent:
             raise RuntimeError("вычислителю нечего делать: нет ни одного места для задач")
         while not self.stopping.is_set():
             try:
-                self.register()
+                self.register(fresh=True)
                 break
             except httpx.TransportError:
                 log.info("жду оркестратор")
@@ -119,10 +124,22 @@ class Agent:
         threads = [threading.Thread(target=self._slot, args=(caps,), name=f"slot-{n}", daemon=True) for n, caps in enumerate(slots)]
         for t in threads:
             t.start()
+        if "nets" in self.found[0]:
+            threading.Thread(target=self._tell_gpu, name="gpu", daemon=True).start()
         while not self.stopping.wait(0.5):
             pass
         for t in threads:
             t.join(timeout=30)
+
+    def _tell_gpu(self) -> None:
+        self.found = self.found[0], {**self.found[1], **gpu_info()}
+        log.info("видеокарта: %s", self.found[1].get("gpu") or "не используется")
+        while not self.stopping.is_set():
+            try:
+                self.register()
+                return
+            except httpx.HTTPError:
+                self.stopping.wait(5)
 
     def stop(self) -> None:
         self.stopping.set()

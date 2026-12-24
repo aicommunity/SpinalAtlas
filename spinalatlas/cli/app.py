@@ -517,9 +517,11 @@ def doctor() -> None:
 
     from ..core import atlas, regions
     from ..core.paths import MARKER, workspace
-    from ..worker.agent import capabilities
+    from ..worker.agent import capabilities, gpu_info
     ws = workspace()
     caps, info = capabilities()
+    if caps:
+        info |= gpu_info()
     n = sum(bool(regions.load(i)) for i in atlas.load())
     for k, v in (("SpinalAtlas", __version__), ("Python", sys.version.split()[0]), ("рабочее пространство", f"{ws}{'' if (ws / MARKER).exists() else ' (ещё не создано: spinalatlas init)'}"),
                  ("атлас", f"{n} из 84 позиций"), ("нейросети", info["nets"]), ("видеокарта", info.get("gpu") or "не используется")):

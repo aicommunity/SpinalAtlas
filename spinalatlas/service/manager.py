@@ -77,6 +77,8 @@ def _quote(s: str) -> str:
 def unit_text(s: Service, python: str = sys.executable) -> str:
     lines = ["[Unit]", f"Description=SpinalAtlas: {'система' if s.role == 'system' else 'вычислитель'}", "After=network-online.target", "Wants=network-online.target", "",
              "[Service]", "Type=simple", f"WorkingDirectory={s.folder.replace('%', '%%')}", "Environment=PYTHONUNBUFFERED=1"]
+    if os.environ.get("SPINALATLAS_MODELS"):  # своя папка весов: служба должна знать о ней так же, как консоль
+        lines.append(f"Environment={_quote('SPINALATLAS_MODELS=' + os.environ['SPINALATLAS_MODELS']).replace('$$', '$')}")
     if s.env_file:
         lines.append(f"EnvironmentFile={s.env_file.replace('%', '%%')}")
     if s.scope == "system" and s.account:

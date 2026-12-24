@@ -39,6 +39,16 @@ def test_result_appears_only_when_job_is_finished(q):
     assert q.lease("worker-local", []) is None
 
 
+def test_restarted_worker_gives_its_jobs_back_at_once(q):
+    j, other = one(q), one(q)
+    q.lease("worker-local", [])
+    q.lease("worker-remote", [])
+    q.register_worker("worker-local", "л", "h", ["nets"], {}, False)  # связь восстановилась, процесс прежний: задача его
+    assert q.job(j["id"])["state"] == "running"
+    q.register_worker("worker-local", "л", "h", ["nets"], {}, False, fresh=True)
+    assert q.job(j["id"])["state"] == "queued" and q.job(other["id"])["state"] == "running"
+
+
 def test_lost_worker_returns_job_and_late_answer_is_rejected(q, clock):
     j = one(q)
     first = q.lease("worker-local", [])
