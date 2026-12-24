@@ -61,6 +61,350 @@ def evaluate(name: Optional[str] = typer.Argument(None, help="Имя прове�
     raise typer.Exit(int(r["failed"] > 0))
 
 
+# --- запуск системы ---
+def _settings(**kw):
+    from pydantic import ValidationError
+
+    from ..core.paths import init_workspace
+    from ..service import settings
+    ws = init_workspace()
+    try:
+        return ws, settings.load(ws, **kw)
+    except (ValidationError, ValueError) as e:
+        raise typer.BadParameter(f"настройки сервера: {e}") from e
+
+
+HOST = typer.Option(None, help="Адрес веб-интерфейса. 0.0.0.0 — доступ из сети, тогда нужен вход.")
+PORT = typer.Option(None, help="Порт веб-интерфейса, обычно 8420.")
+
+
+@app.command("up")
+def up(host: Optional[str] = HOST, port: Optional[int] = PORT, browser: bool = typer.Option(False, "--open", help="Открыть интерфейс в браузере, когда система запустится."),
+       without_worker: bool = typer.Option(False, "--without-worker", help="Не запускать вычислитель: считать будут другие машины.")) -> None:
+    """Запустить всю систему: управление, оркестратор и вычислитель."""
+    from ..service.lock import Busy
+    from ..service.supervisor import PARTS, Supervisor
+    ws, s = _settings(host=host, port=port)
+
+    def ready(ok: bool) -> None:
+        typer.echo(f"SpinalAtlas работает: {s.url}" if ok else "система не ответила за минуту, смотрите журналы в state/logs")
+        if ok and s.auth_required and (ws / "state" / "first-login.txt").exists():
+            typer.echo(f"имя и пароль для первого входа: {ws / 'state' / 'first-login.txt'}")
+        if ok and browser:
+            import webbrowser
+            webbrowser.open(s.url)
+    typer.echo(f"рабочее пространство: {ws}\nостановить: Ctrl+C")
+    options = [*(["--host", host] if host else []), *(["--port", str(port)] if port else [])]
+    try:
+        Supervisor(ws, s, PARTS[:2] if without_worker else PARTS, options).run(ready)
+    except Busy:
+        typer.echo("система уже запущена в этом рабочем пространстве", err=True)
+        raise typer.Exit(1) from None
+
+
+@app.command("part", hidden=True)
+def part(name: str, host: Optional[str] = None, port: Optional[int] = None) -> None:
+    """Одна часть системы. Запускается надзирателем."""
+    from ..service import parts
+    ws, s = _settings(host=host, port=port)
+    {"orchestrator": parts.orchestrator, "server": parts.server, "worker": parts.worker}[name](ws, s)
+
+
+@app.command("worker")
+def worker(server: str = typer.Option(..., "--server", help="Адрес сервера, для которого считать, например http://сервер:8420."),
+           token: str = typer.Option(..., envvar="SPINALATLAS_WORKER_TOKEN", help="Токен вычислителя: выдаётся в разделе «Вычислители»."),
+           name: Optional[str] = typer.Option(None, help="Как показывать эту машину в списке."),
+           cpu_slots: int = typer.Option(1, min=0, help="Сколько обычных задач считать сразу."),
+           nets: bool = typer.Option(True, help="Брать задачи с нейросетями."),
+           insecure: bool = typer.Option(False, "--insecure", help="Не проверять сертификат HTTPS.")) -> None:
+    """Считать задачи другого сервера на этой машине."""
+    from ..client.connections import normal_url
+    from ..service import parts
+    from ..service.lock import Busy
+    from ..service.settings import Settings
+    try:
+        parts.worker(None, Settings(cpu_slots=cpu_slots, nets=nets), normal_url(server), token, name, not insecure)
+    except Busy:
+        typer.echo("вычислитель на этой машине уже запущен", err=True)
+        raise typer.Exit(1) from None
+
+
+@app.command("client")
+def client(server: Optional[str] = typer.Option(None, "--server", help="Адрес сервера. Можно добавить и потом, в интерфейсе."),
+           user: Optional[str] = typer.Option(None, help="Имя на сервере; пароль будет запрошен."),
+           port: int = typer.Option(8430, help="Порт локального интерфейса."), browser: bool = typer.Option(True, "--open/--no-open", help="Открыть браузер.")) -> None:
+    """Интерфейс и курс на этой машине, расчёты и данные — на выбранном сервере."""
+    if server:
+        _connect(server, None, user, True)
+    from ..client.app import create_app
+    from ..service import parts
+    typer.echo(f"SpinalAtlas, клиент: http://127.0.0.1:{port}\nостановить: Ctrl+C")
+    if browser:
+        import threading
+        import webbrowser
+        threading.Timer(1.5, webbrowser.open, (f"http://127.0.0.1:{port}",)).start()
+    parts.serve(create_app(), "127.0.0.1", port)
+
+
+# --- подключения ---
+connections_app = typer.Typer(no_args_is_help=True, help="Серверы, к которым подключается эта машина.")
+app.add_typer(connections_app, name="connection")
+
+
+def _connect(url: str, name: Optional[str], user: Optional[str], verify: bool) -> None:
+    from ..client import connections
+    try:
+        need = connections.probe(connections.normal_url(url), verify)["auth_required"]
+        if need and not user:
+            user = typer.prompt("имя")
+        password = typer.prompt("пароль", hide_input=True) if need else None
+        c = connections.add(url, name, user, password, verify)
+    except connections.ConnectError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"подключено: {c['name']} ({c['url']})")
+
+
+@connections_app.command("add")
+def connection_add(url: str, name: Optional[str] = None, user: Optional[str] = None, insecure: bool = typer.Option(False, "--insecure", help="Не проверять сертификат HTTPS.")) -> None:
+    """Добавить сервер и выбрать его."""
+    _connect(url, name, user, not insecure)
+
+
+@connections_app.command("list")
+def connection_list() -> None:
+    """Показать подключения."""
+    from ..client import connections
+    d = connections.load()
+    for s in d["servers"]:
+        typer.echo(f"{'*' if s['name'] == d['current'] else ' '} {s['name']}  {s['url']}  {s['user'] or 'без входа'}")
+    if not d["servers"]:
+        typer.echo("подключений нет")
+
+
+@connections_app.command("use")
+def connection_use(name: str) -> None:
+    """Выбрать сервер."""
+    from ..client import connections
+    connections.select(name)
+
+
+@connections_app.command("remove")
+def connection_remove(name: str) -> None:
+    """Удалить подключение и отозвать его токен."""
+    from ..client import connections
+    connections.remove(name)
+
+
+# --- работа с сервером ---
+SERVER = typer.Option(None, "--server", "-s", help="Имя подключения или адрес. По умолчанию — сервер этого рабочего пространства.")
+STATES = {"waiting": "ждёт", "queued": "в очереди", "running": "идёт", "done": "готова", "failed": "ошибка", "cancelled": "отменена"}
+
+
+def _api(server: Optional[str]):
+    from ..client.api import connect
+    return connect(server)
+
+
+def _table(rows, head) -> None:
+    from ..core.evals import table
+    typer.echo(table(rows, head) if rows else "пусто")
+
+
+def _follow(s, jobs: list[dict]) -> int:
+    """Показывает ход связанных задач до конца."""
+    bad = 0
+    for j in jobs:
+        typer.echo(f"{j['title']} ({j['id']})")
+        last = [""]
+
+        def show(q, last=last):
+            line = f"  {STATES[q['state']]} {q['progress']:.0%} {q['stage']}"
+            if line != last[0]:
+                typer.echo(line)
+                last[0] = line
+        q = s.wait(j["id"], show)
+        if q["state"] != "done":
+            typer.echo(f"  {q['error']}", err=True)
+            bad = 1
+        elif (q["result"] or {}).get("text"):
+            typer.echo("  " + q["result"]["text"].replace("\n", "\n  "))
+    return bad
+
+
+@app.command("status")
+def status(server: Optional[str] = SERVER) -> None:
+    """Состояние системы, очереди и вычислителей."""
+    with _api(server) as s:
+        d = s.get("/status")
+        typer.echo(f"SpinalAtlas {d['version']} на {s.url}\nрабочее пространство: {d['workspace']}, свободно {d['disk_free'] / 1e9:.0f} ГБ, срезов: {d['sections']}")
+        if d["queue"] is None:
+            typer.echo(d["queue_error"], err=True)
+            raise typer.Exit(1)
+        typer.echo("задачи: " + (", ".join(f"{STATES[k]} {v}" for k, v in d["queue"]["counts"].items()) or "нет"))
+        _table([(w["name"], "на связи" if w["online"] else "нет связи", "другая машина" if w["remote"] else "эта машина", w["info"].get("gpu") or "—", len(w["jobs"])) for w in d["queue"]["workers"]],
+               ("вычислитель", "состояние", "где", "видеокарта", "задач"))
+
+
+section_app = typer.Typer(no_args_is_help=True, help="Срезы.")
+app.add_typer(section_app, name="section")
+
+
+@section_app.command("list")
+def section_list(server: Optional[str] = SERVER) -> None:
+    """Показать срезы."""
+    with _api(server) as s:
+        _table([(d["id"], d["name"], d["stain"] or "?", d["animal"] or "?", f"{d['width']}×{d['height']}") for d in s.get("/sections")], ("id", "название", "окраска", "животное", "размер"))
+
+
+@section_app.command("add")
+def section_add(file: Path = typer.Argument(..., exists=True, dir_okay=False), name: Optional[str] = None,
+                stain: str = typer.Option("", help="myelin, neun, other или пусто, если неизвестна."), animal: str = "", um_per_px: Optional[float] = None,
+                turns: int = typer.Option(0, min=0, max=3, help="Повороты на 90° против часовой стрелки, чтобы дорсальная сторона была сверху."),
+                note: str = "", server: Optional[str] = SERVER) -> None:
+    """Загрузить снимок."""
+    with _api(server) as s:
+        d = s.add_section(file, name=name or file.stem, stain=stain, animal=animal, um_per_px=um_per_px, quarter_turns=turns, note=note)
+        typer.echo(f"срез {d['id']}: {d['name']}, {d['width']}×{d['height']}")
+
+
+@section_app.command("process")
+def section_process(section: str, pipeline: str = typer.Option(..., "--pipeline", "-p", help="myelin или neurons."),
+                    wait: bool = typer.Option(False, "--wait", help="Дождаться конца."), server: Optional[str] = SERVER) -> None:
+    """Поставить обработку среза в очередь."""
+    with _api(server) as s:
+        jobs = s.process(section, pipeline)
+        if wait:
+            raise typer.Exit(_follow(s, jobs))
+        for j in jobs:
+            typer.echo(f"{j['id']}  {j['title']}: {STATES[j['state']]}")
+
+
+job_app = typer.Typer(no_args_is_help=True, help="Очередь задач.")
+app.add_typer(job_app, name="job")
+
+
+@job_app.command("submit")
+def job_submit(type: str, param: Optional[list[str]] = typer.Option(None, "--param", "-P", help="имя=значение; значение читается как JSON, иначе как текст."),
+               title: Optional[str] = None, wait: bool = typer.Option(False, "--wait", help="Дождаться конца."), server: Optional[str] = SERVER) -> None:
+    """Поставить задачу любого типа."""
+    import json
+    params = {}
+    for p in param or []:
+        k, eq, v = p.partition("=")
+        if not eq:
+            raise typer.BadParameter(f"нужно имя=значение: {p}")
+        try:
+            params[k] = json.loads(v)
+        except ValueError:
+            params[k] = v
+    with _api(server) as s:
+        j = s.submit(type, title, **params)
+        if wait:
+            raise typer.Exit(_follow(s, [j]))
+        typer.echo(j["id"])
+
+
+@job_app.command("types")
+def job_types(server: Optional[str] = SERVER) -> None:
+    """Какие бывают задачи."""
+    with _api(server) as s:
+        _table([(t["name"], t["title"], ", ".join(t["needs"]) or "—") for t in s.get("/tasks")], ("тип", "название", "нужно"))
+
+
+@job_app.command("list")
+def job_list(limit: int = 20, server: Optional[str] = SERVER) -> None:
+    """Последние задачи."""
+    with _api(server) as s:
+        _table([(j["id"], STATES[j["state"]], f"{j['progress']:.0%}", j["title"], j["worker_name"] or "—", j["created_by"]) for j in s.get("/jobs", limit=limit)],
+               ("id", "состояние", "ход", "задача", "вычислитель", "поставил"))
+
+
+@job_app.command("logs")
+def job_logs(job: str, follow: bool = typer.Option(False, "--follow", "-f", help="Ждать новых строк."), server: Optional[str] = SERVER) -> None:
+    """Журнал задачи."""
+    import time
+    with _api(server) as s:
+        offset = 0
+        while True:
+            d = s.get(f"/jobs/{job}/log", offset=offset)
+            typer.echo(d["text"], nl=False)
+            if not follow or (d["final"] and d["offset"] == offset):
+                return
+            offset = d["offset"]
+            time.sleep(0.5)
+
+
+@job_app.command("cancel")
+def job_cancel(job: str, server: Optional[str] = SERVER) -> None:
+    """Остановить задачу."""
+    with _api(server) as s:
+        typer.echo(STATES[s.post(f"/jobs/{job}/cancel")["state"]])
+
+
+@job_app.command("retry")
+def job_retry(job: str, server: Optional[str] = SERVER) -> None:
+    """Повторить неудавшуюся задачу."""
+    with _api(server) as s:
+        typer.echo(STATES[s.post(f"/jobs/{job}/retry")["state"]])
+
+
+@job_app.command("download")
+def job_download(job: str, folder: Path = typer.Argument(..., help="Куда сохранить файлы результата."), server: Optional[str] = SERVER) -> None:
+    """Скачать результат."""
+    with _api(server) as s:
+        typer.echo(f"файлов: {len(s.download(job, folder))}, папка {folder}")
+
+
+@app.command("check")
+def check(name: Optional[str] = typer.Argument(None, help="Имя проверки. Без имени — список с последними результатами."), server: Optional[str] = SERVER) -> None:
+    """Проверки качества через очередь."""
+    with _api(server) as s:
+        if name:
+            raise typer.Exit(_follow(s, [s.post(f"/checks/{name}")]))
+        rows = [(c["name"], c["title"], "нужно: " + c["needs"] if not c["ready"] else "не запускалась" if not c["last"] else f"не выполнено {c['last']['failed']} из {c['last']['limits']}") for c in s.get("/checks")]
+        _table(rows, ("имя", "проверка", "критерии"))
+
+
+user_app = typer.Typer(no_args_is_help=True, help="Учётные записи сервера.")
+app.add_typer(user_app, name="user")
+
+
+@user_app.command("list")
+def user_list(server: Optional[str] = SERVER) -> None:
+    """Показать пользователей."""
+    with _api(server) as s:
+        _table([(u["name"], u["role"], "отключён" if u["disabled"] else "действует") for u in s.get("/users")], ("имя", "роль", "состояние"))
+
+
+@user_app.command("add")
+def user_add(name: str, role: str = typer.Option("researcher", help="observer, researcher или admin."), server: Optional[str] = SERVER) -> None:
+    """Добавить пользователя. Временный пароль покажется один раз."""
+    import secrets
+    password = secrets.token_urlsafe(9)
+    with _api(server) as s:
+        s.post("/users", {"name": name, "role": role, "password": password})
+    typer.echo(f"{name}: временный пароль {password}\nпри первом входе его попросят сменить")
+
+
+@app.command("doctor")
+def doctor() -> None:
+    """Проверить установку: пакеты, видеокарту, веса сетей и рабочее пространство."""
+    import sys
+
+    from ..core import atlas, regions
+    from ..core.paths import MARKER, workspace
+    from ..worker.agent import capabilities
+    ws = workspace()
+    caps, info = capabilities()
+    n = sum(bool(regions.load(i)) for i in atlas.load())
+    for k, v in (("SpinalAtlas", __version__), ("Python", sys.version.split()[0]), ("рабочее пространство", f"{ws}{'' if (ws / MARKER).exists() else ' (ещё не создано: spinalatlas init)'}"),
+                 ("атлас", f"{n} из 84 позиций"), ("нейросети", info["nets"]), ("видеокарта", info.get("gpu") or "не используется")):
+        typer.echo(f"{k}: {v}")
+    if n != 84:
+        raise typer.Exit(1)
+
+
 @desktop.command("edit")
 def desktop_edit(position: str = typer.Argument(..., help="Позиция атласа, например L4_M.")) -> None:
     """Правка границ пластин."""

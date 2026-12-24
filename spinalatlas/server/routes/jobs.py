@@ -1,0 +1,165 @@
+"""Задачи, их журналы и файлы результата, проверки качества."""
+from __future__ import annotations
+
+import json
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
+
+from ...core import evals
+from ...core.paths import use_workspace
+from ...orchestrator.store import QueueError, inside
+from ..access import RANK, observer, researcher
+
+router = APIRouter()
+# Отчёт — готовая страница. Показывается без скриптов и без доступа к сеансу пользователя
+REPORT_CSP = "sandbox allow-popups; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+TYPES = {".json": "application/json", ".geojson": "application/json", ".csv": "text/csv; charset=utf-8", ".html": "text/html; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+         ".yaml": "text/plain; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".tif": "image/tiff"}
+
+
+class Item(BaseModel):
+    type: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    title: Optional[str] = None
+    priority: int = Field(0, ge=-10, le=10)
+    after: list[int] = Field(default_factory=list)
+
+
+class Submit(BaseModel):
+    items: list[Item] = Field(..., min_length=1, max_length=50)
+
+
+@router.get("/tasks", dependencies=[Depends(observer)])
+async def task_types(request: Request):
+    return await request.app.state.queue.call("GET", "/tasks")
+
+
+@router.get("/jobs", dependencies=[Depends(observer)])
+async def jobs(request: Request):
+    allowed = {k: v for k, v in request.query_params.items() if k in ("state", "section", "group", "type", "limit", "before")}
+    return await request.app.state.queue.call("GET", "/jobs", params=allowed)
+
+
+@router.post("/jobs", status_code=201)
+async def submit(request: Request, body: Submit, user: dict = Depends(researcher)):
+    return await request.app.state.queue.call("POST", "/jobs", {**body.model_dump(), "created_by": user["name"]})
+
+
+@router.get("/jobs/{job_id}", dependencies=[Depends(observer)])
+async def job(request: Request, job_id: str):
+    return await request.app.state.queue.call("GET", f"/jobs/{_id(job_id)}")
+
+
+def _id(job_id: str) -> str:
+    if not job_id.isalnum() or len(job_id) > 32:
+        raise HTTPException(404, "нет такой задачи")
+    return job_id
+
+
+async def _own(request: Request, job_id: str, user: dict) -> str:
+    """Исследователь управляет своими задачами, администратор — любыми."""
+    j = await request.app.state.queue.call("GET", f"/jobs/{_id(job_id)}")
+    if j["created_by"] != user["name"] and RANK[user["role"]] < RANK["admin"]:
+        raise HTTPException(403, f"задачу поставил {j['created_by']}: остановить её может он или администратор")
+    return job_id
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel(request: Request, job_id: str, user: dict = Depends(researcher)):
+    return await request.app.state.queue.call("POST", f"/jobs/{await _own(request, job_id, user)}/cancel")
+
+
+@router.post("/jobs/{job_id}/retry")
+async def retry(request: Request, job_id: str, user: dict = Depends(researcher)):
+    return await request.app.state.queue.call("POST", f"/jobs/{await _own(request, job_id, user)}/retry")
+
+
+@router.delete("/jobs/{job_id}", status_code=204)
+async def delete(request: Request, job_id: str, user: dict = Depends(researcher)):
+    await request.app.state.queue.call("DELETE", f"/jobs/{await _own(request, job_id, user)}")
+
+
+@router.get("/jobs/{job_id}/log", dependencies=[Depends(observer)])
+async def log(request: Request, job_id: str, attempt: Optional[int] = None, offset: int = 0):
+    return await request.app.state.queue.call("GET", f"/jobs/{_id(job_id)}/log", params={"offset": offset, **({"attempt": attempt} if attempt else {})})
+
+
+def _folder(request: Request, job_id: str) -> Path:
+    p = request.app.state.workspace / "runs" / _id(job_id)
+    if not p.is_dir():
+        raise HTTPException(404, "у задачи нет результата")
+    return p
+
+
+@router.get("/jobs/{job_id}/files", dependencies=[Depends(observer)])
+def files(request: Request, job_id: str):
+    root = _folder(request, job_id)
+    return [{"path": p.relative_to(root).as_posix(), "size": p.stat().st_size} for p in sorted(root.rglob("*")) if p.is_file()]
+
+
+@router.get("/jobs/{job_id}/files/{path:path}", dependencies=[Depends(observer)])
+def file(request: Request, job_id: str, path: str, download: bool = False):
+    p = inside(_folder(request, job_id), path)
+    if not p.is_file():
+        raise HTTPException(404, "нет такого файла")
+    kind = TYPES.get(p.suffix.lower(), "application/octet-stream")
+    headers = {"Content-Security-Policy": REPORT_CSP, "X-Frame-Options": "SAMEORIGIN"} if p.suffix == ".html" else {}
+    return FileResponse(p, media_type=kind, headers=headers, filename=p.name if download or kind == "application/octet-stream" else None)
+
+
+@router.get("/jobs/{job_id}/archive", dependencies=[Depends(observer)])
+async def archive(request: Request, job_id: str):
+    root = _folder(request, job_id)
+
+    def pack() -> Path:
+        folder = request.app.state.workspace / "state" / "uploads"
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder, suffix=".zip", delete=False) as t:
+            with zipfile.ZipFile(t, "w", zipfile.ZIP_DEFLATED) as z:
+                for p in sorted(root.rglob("*")):
+                    if p.is_file():
+                        z.write(p, p.relative_to(root).as_posix())
+            return Path(t.name)
+    z = await run_in_threadpool(pack)
+    return FileResponse(z, filename=f"spinalatlas-{job_id}.zip", media_type="application/zip", background=BackgroundTask(z.unlink, missing_ok=True))
+
+
+@router.get("/checks", dependencies=[Depends(observer)])
+async def checks(request: Request):
+    """Проверки качества и последний результат каждой."""
+    st = request.app.state
+    done = await st.queue.call("GET", "/jobs", params={"type": "check.run", "limit": 500})
+    out = []
+    for name, c in evals.CHECKS.items():
+        mine = [j for j in done if j["params"]["check"] == name]
+        last = next((j for j in mine if j["state"] == "done"), None)
+        rows = None
+        if last:
+            try:
+                rows = json.loads((st.workspace / "runs" / last["id"] / "check.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        with use_workspace(st.workspace):
+            ready = evals.available(name)
+        out.append({"name": name, "title": c.title, "about": c.about, "needs": c.needs, "ready": ready, "last": rows and {**rows, "job": last["id"], "finished_at": last["finished_at"]},
+                    "active": next((j["id"] for j in mine if j["state"] in ("queued", "running", "waiting")), None)})
+    return out
+
+
+@router.post("/checks/{name}", status_code=201)
+async def run_check(request: Request, name: str, user: dict = Depends(researcher)):
+    if name not in evals.CHECKS:
+        raise HTTPException(404, "нет такой проверки")
+    item = {"type": "check.run", "title": f"Проверка: {evals.CHECKS[name].title}", "params": {"check": name}}
+    return (await request.app.state.queue.call("POST", "/jobs", {"items": [item], "created_by": user["name"]}))[0]
+
+
+__all__ = ["router", "QueueError"]

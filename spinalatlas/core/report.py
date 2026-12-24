@@ -7,8 +7,6 @@ from html import escape
 import cv2
 import numpy as np
 
-from . import regions
-
 COLORS = {"I": "#4c9be8", "II": "#9fd0f5", "III": "#2f7f6f", "IV": "#8fd3b6", "V": "#d9c94f", "VI": "#e8a13a", "VII": "#d8d2c4",
           "VIII": "#c98bb9", "IX": "#c0392b", "X": "#7d6bb3", "CN": "#8c5a2b", "IML": "#5f7d3a", "IMM": "#3a5f7d",
           "CCN": "#b5793f", "CDN": "#d98880", "CoN": "#7b241c", "ON": "#e84393", "SPN": "#9aa83a", "DGC": "#a99be0", "LCN": "#444444", "?": "#888888"}

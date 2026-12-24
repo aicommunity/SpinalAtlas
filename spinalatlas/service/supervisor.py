@@ -1,0 +1,100 @@
+"""Надзиратель: запускает оркестратор, сервер и вычислитель и поднимает упавшие."""
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+from ..core.paths import ENV
+from ..worker import process_tree
+from .lock import FileLock
+from .parts import SUPERVISED, setup_log
+from .settings import Settings
+
+log = logging.getLogger("spinalatlas.supervisor")
+PARTS = ("orchestrator", "server", "worker")
+
+
+class Supervisor:
+    def __init__(self, workspace: Path, s: Settings, parts=PARTS, options: list[str] | None = None):
+        self.ws, self.s, self.parts, self.options = workspace, s, parts, options or []
+        self.procs: dict[str, subprocess.Popen] = {}
+        self.born: dict[str, float] = {}
+        self.pause = dict.fromkeys(parts, 1.0)
+        self.again: dict[str, float] = {}
+        self.stopping = threading.Event()
+
+    def _start(self, name: str) -> None:
+        env = {**os.environ, SUPERVISED: "1", ENV: str(self.ws), "PYTHONUNBUFFERED": "1"}
+        folder = self.ws / "state" / "logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / f"{name}.out.txt", "wb") as f:
+            self.procs[name] = process_tree.spawn([sys.executable, "-m", "spinalatlas", "part", name, *self.options], stdin=subprocess.PIPE, stdout=f,
+                                                  stderr=subprocess.STDOUT, env=env, cwd=str(self.ws))
+        self.born[name] = time.monotonic()
+        log.info("%s запущен, процесс %s", name, self.procs[name].pid)
+
+    def _stop(self, name: str, wait_s: float) -> None:
+        p = self.procs.pop(name, None)
+        if p is None:
+            return
+        try:
+            p.stdin.close()  # просьба остановиться
+            p.wait(wait_s)
+        except (subprocess.TimeoutExpired, OSError):
+            log.warning("%s не остановился сам", name)
+        process_tree.stop(p)
+
+    def healthy(self, timeout: float = 60) -> bool:
+        """Ждёт, пока веб-интерфейс ответит."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and not self.stopping.is_set():
+            try:
+                if httpx.get(f"{self.s.url}/api/v1/health", timeout=2, verify=False).status_code == 200:
+                    return True
+            except httpx.TransportError:
+                pass
+            time.sleep(0.2)
+        return False
+
+    def step(self) -> None:
+        now = time.monotonic()
+        for name in self.parts:
+            p = self.procs.get(name)
+            if p is not None and p.poll() is None:
+                if now - self.born[name] > 60:
+                    self.pause[name] = 1.0
+                continue
+            if p is not None:
+                process_tree.stop(p)
+                tail = (self.ws / "state" / "logs" / f"{name}.out.txt").read_bytes()[-600:].decode("utf-8", "replace")
+                log.error("%s остановился с кодом %s, повтор через %.0f с. %s", name, p.returncode, self.pause[name], tail)
+                del self.procs[name]
+                self.again[name] = now + self.pause[name]
+                self.pause[name] = min(self.pause[name] * 2, 60)
+            if now >= self.again.get(name, 0):
+                self._start(name)
+
+    def run(self, ready=None) -> None:
+        setup_log(self.ws, "supervisor")
+        with FileLock(self.ws / "state" / "up.lock"):
+            if threading.current_thread() is threading.main_thread():
+                signal.signal(signal.SIGINT, lambda *_: self.stopping.set())
+                signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
+            try:
+                self.step()
+                if ready:
+                    threading.Thread(target=lambda: ready(self.healthy()), daemon=True).start()
+                while not self.stopping.wait(0.5):
+                    self.step()
+            finally:
+                # Сначала вычислитель: он ещё может вернуть задачу в очередь
+                for name in reversed(self.parts):
+                    self._stop(name, 12)

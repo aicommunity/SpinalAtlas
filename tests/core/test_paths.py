@@ -30,7 +30,7 @@ def test_user_edit_overrides_builtin_atlas_and_keeps_it_intact(tmp_path):
     with paths.use_workspace(paths.init_workspace(tmp_path)):
         e = lamina.load_edit("L4_M")
         labels = [("IX" if n == "VIII" else n, tuple(xy)) for n, xy in e["labels"]]
-        lamina.save("L4_M", atlas.load()["L4_M"], e["lines"], labels, "обведено человеком", e["virtual"], author="проверка")
+        lamina.save("L4_M", atlas.load()["L4_M"], e["lines"], labels, "обведено человеком", e["virtual"], extra={"author": "проверка"})
         assert "VIII" not in {r["name"] for r in regions.load("L4_M")}
         assert json.loads((tmp_path / "atlas_edits" / "L4_M.json").read_text(encoding="utf-8"))["author"] == "проверка"
     with paths.use_workspace(paths.init_workspace(tmp_path / "other")):

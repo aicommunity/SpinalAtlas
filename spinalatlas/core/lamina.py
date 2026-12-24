@@ -23,6 +23,7 @@ UNNAMED = "?"
 NUCLEI = ["CN", "IML", "IMM", "CoN", "CCN", "CDN", "LCN", "SPN", "ON", "DGC"]
 JOIN_MM = 0.06  # конец линии ближе этого расстояния к контуру или другой линии считается примкнувшим
 MIN_FACE_MM2 = 5e-4
+FIELDS = ("id", "status", "lines", "virtual", "labels")
 DIGITS = 6  # знаков после запятой в файле, мм
 SLIVER_MM2 = 2e-3  # осколок без подписи там, где линии сходятся; присоединяется к соседу
 
@@ -131,7 +132,7 @@ def load_edit(pid: str) -> dict:
 
 
 def save(pid: str, pos: dict, lines: list[np.ndarray], labels: list, status: str,
-         virtual: list[np.ndarray] = (), author: str = "", folder=None) -> list[str]:
+         virtual: list[np.ndarray] = (), extra: dict | None = None, folder=None) -> list[str]:
     """Сохраняет правку и пересобирает области позиции. Возвращает список проблем."""
     # Области собираются из тех же округлённых чисел, что записаны в файл: повторная сборка даёт тот же результат
     lines, virtual = ([np.round(np.asarray(q, float), DIGITS) for q in k] for k in (lines, virtual))
@@ -139,7 +140,7 @@ def save(pid: str, pos: dict, lines: list[np.ndarray], labels: list, status: str
     regs, problems = regions(pos["gray_matter"], [*lines, *virtual], labels)
     p = edit_path(pid) if folder is None else folder / "edits" / f"{pid}.json"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"id": pid, "status": status, **({"author": author} if author else {}), "lines": [q.tolist() for q in lines],
+    p.write_text(json.dumps({"id": pid, "status": status, **(extra or {}), "lines": [q.tolist() for q in lines],
                              "virtual": [q.tolist() for q in virtual],
                              "labels": [[n, list(xy)] for n, xy in labels]},
                             ensure_ascii=False, indent=1), encoding="utf-8")
@@ -159,7 +160,7 @@ def rebuild(folder=None) -> dict[str, list[str]]:
     for p in sorted((resolve("atlas_edits") if folder is None else folder / "edits").glob("*.json")):
         e = json.loads(p.read_text(encoding="utf-8"))
         out[p.stem] = save(p.stem, at[p.stem], [np.array(q) for q in e["lines"]], [(n, tuple(xy)) for n, xy in e["labels"]],
-                           e["status"], [np.array(q) for q in e["virtual"]], e.get("author", ""), folder)
+                           e["status"], [np.array(q) for q in e["virtual"]], {k: v for k, v in e.items() if k not in FIELDS}, folder)
     return out
 
 

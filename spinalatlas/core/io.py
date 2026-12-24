@@ -17,6 +17,7 @@ import yaml
 from .. import __version__
 from .paths import config_path, resolve, workspace
 
+
 def utf8_console() -> None:
     """Консоль Windows по умолчанию не печатает кириллицу и знаки вроде «²»."""
     for f in (sys.stdout, sys.stderr):

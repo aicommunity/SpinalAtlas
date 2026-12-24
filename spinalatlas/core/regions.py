@@ -7,8 +7,8 @@ import numpy as np
 from shapely.geometry import Polygon, box, shape
 from shapely.ops import unary_union
 
-from .paths import resolve
 from .lamina import LAMINAE, NUCLEI, UNNAMED
+from .paths import resolve
 
 # Крупные области A1. CN, CCN и IMM лежат на границе дорсального рога и промежуточной зоны, отнесены к последней.
 # Ядра CDN, CoN и ON окружены пластинами VIII-IX, DGC лежит над каналом. LCN находится в белом веществе и рога не имеет

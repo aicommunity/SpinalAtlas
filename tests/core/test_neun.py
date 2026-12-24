@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 from shapely.geometry import Polygon
 
-from spinalatlas.core import assign, pipeline_neun as pn
+from spinalatlas.core import assign
+from spinalatlas.core import pipeline_neun as pn
 
 
 def test_axis_frame_roundtrip_and_sides():

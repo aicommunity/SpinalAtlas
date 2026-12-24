@@ -1,0 +1,82 @@
+"""Сборка сервера управления."""
+from __future__ import annotations
+
+import json
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from starlette.middleware.sessions import SessionMiddleware
+
+from .. import __version__
+from ..core.paths import init_workspace
+from ..orchestrator.secrets import internal_token
+from ..orchestrator.store import QueueError
+from ..service.settings import Settings
+from . import web
+from .accounts import AccountError, Accounts, Throttle
+from .atlas_edit import AtlasEdits, EditError
+from .routes import atlas, auth, jobs, sections, system
+from .sections import SectionError, Sections
+
+log = logging.getLogger("spinalatlas.server")
+
+
+class QueueClient:
+    """Обращения к оркестратору от имени сервера."""
+
+    def __init__(self, port: int, token: str):
+        self.http = httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=httpx.Timeout(60, connect=3), limits=httpx.Limits(max_connections=200))
+        self.auth = {"authorization": f"Bearer {token}"}
+
+    async def call(self, method: str, path: str, body=None, params=None):
+        try:
+            r = await self.http.request(method, path, json=body, params=params, headers=self.auth)
+        except httpx.TransportError as e:
+            raise HTTPException(503, "оркестратор не отвечает: очередь задач временно недоступна") from e
+        if r.status_code >= 400:
+            try:
+                detail = r.json()["detail"]
+            except (ValueError, KeyError):
+                detail = "ошибка оркестратора"
+            raise HTTPException(r.status_code, detail)
+        return r.json() if r.content else None
+
+
+def create_app(workspace: Path, settings: Settings) -> FastAPI:
+    settings.check()
+    init_workspace(workspace)
+    token = internal_token(workspace)
+
+    @asynccontextmanager
+    async def life(app: FastAPI):
+        yield
+        await app.state.queue.http.aclose()
+        app.state.accounts.close()
+
+    app = FastAPI(title="SpinalAtlas", version=__version__, lifespan=life, docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
+    st = app.state
+    st.workspace, st.settings, st.internal = Path(workspace), settings, token
+    st.accounts, st.throttle = Accounts(workspace / "state"), Throttle()
+    st.sections, st.atlas, st.queue = Sections(workspace), AtlasEdits(workspace), QueueClient(settings.orchestrator_port, token)
+    if settings.auth_required and (note := st.accounts.bootstrap()):
+        log.warning("создан администратор, пароль для первого входа — в файле %s", note)
+
+    web.guard(app, lambda: settings.local)
+    secret = json.loads((workspace / "state" / "secrets.json").read_text(encoding="utf-8"))["session"]
+    app.add_middleware(SessionMiddleware, secret_key=secret, session_cookie=f"spinalatlas_{settings.port}", max_age=14 * 86400, same_site="lax", https_only=bool(settings.ssl_certfile))
+
+    for kind in (SectionError, EditError, QueueError):
+        app.add_exception_handler(kind, _known)
+    app.add_exception_handler(AccountError, lambda _, e: JSONResponse({"detail": str(e)}, status_code=422))
+    for part in (auth, sections, jobs, atlas, system):
+        app.include_router(part.router, prefix="/api/v1")
+    web.pages(app)
+    return app
+
+
+def _known(_: Request, e) -> JSONResponse:
+    return JSONResponse({"detail": str(e)}, status_code=e.status)

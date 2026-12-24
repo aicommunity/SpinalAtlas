@@ -1,0 +1,111 @@
+"""Обращения к серверу из консоли и из программ на Python.
+
+    from spinalatlas.client import api
+    with api.connect() as s:
+        job = s.submit("system.selftest", seconds=1)
+        print(s.wait(job["id"])["state"])
+"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import time
+from pathlib import Path
+
+import httpx
+
+from ..core.paths import workspace
+from . import connections
+
+
+class ApiError(RuntimeError):
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status
+
+
+class Api:
+    def __init__(self, url: str, token: str | None = None, verify: bool = True):
+        self.url = url
+        self.http = httpx.Client(base_url=f"{url}/api/v1", headers={"authorization": f"Bearer {token}"} if token else {}, timeout=httpx.Timeout(120, connect=8), verify=verify)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.http.close()
+
+    def call(self, method: str, path: str, **kw):
+        try:
+            r = self.http.request(method, path, **kw)
+        except httpx.TransportError as e:
+            raise ApiError(f"сервер {self.url} не отвечает. Запустите его командой spinalatlas up") from e
+        if r.status_code >= 400:
+            try:
+                detail = r.json()["detail"]
+            except (ValueError, KeyError):
+                detail = r.text[:300]
+            raise ApiError(detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False), r.status_code)
+        return r.json() if r.content and r.headers.get("content-type", "").startswith("application/json") else r.content
+
+    def get(self, path: str, **params):
+        return self.call("GET", path, params={k: v for k, v in params.items() if v is not None})
+
+    def post(self, path: str, body=None):
+        return self.call("POST", path, json=body if body is not None else {})
+
+    # --- частые действия ---
+    def submit(self, type: str, title: str | None = None, priority: int = 0, **params) -> dict:
+        return self.post("/jobs", {"items": [{"type": type, "title": title, "priority": priority, "params": params}]})[0]
+
+    def add_section(self, path: str | Path, **meta) -> dict:
+        p = Path(path)
+        with open(p, "rb") as f:
+            return self.call("POST", "/sections", files={"file": (p.name, f, mimetypes.guess_type(p.name)[0] or "application/octet-stream")},
+                             data={"meta": json.dumps(meta, ensure_ascii=False)}, timeout=None)
+
+    def process(self, section: str, pipeline: str, **params) -> list[dict]:
+        return self.post(f"/sections/{section}/process", {"pipeline": pipeline, "params": params})
+
+    def wait(self, job_id: str, progress=None, timeout: float | None = None) -> dict:
+        end = None if timeout is None else time.monotonic() + timeout
+        while True:
+            j = self.get(f"/jobs/{job_id}")
+            if progress:
+                progress(j)
+            if j["state"] in ("done", "failed", "cancelled"):
+                return j
+            if end and time.monotonic() > end:
+                raise ApiError("время ожидания вышло, задача продолжается")
+            time.sleep(0.5)
+
+    def download(self, job_id: str, folder: str | Path) -> list[Path]:
+        out = []
+        for f in self.get(f"/jobs/{job_id}/files"):
+            p = (Path(folder) / f["path"]).resolve()
+            if not p.is_relative_to(Path(folder).resolve()):
+                raise ApiError("сервер прислал недопустимое имя файла")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with self.http.stream("GET", f"/jobs/{job_id}/files/{f['path']}", params={"download": "1"}) as r, open(p, "wb") as w:
+                for block in r.iter_bytes(1 << 20):
+                    w.write(block)
+            out.append(p)
+        return out
+
+
+def connect(server: str | None = None) -> Api:
+    """server — имя подключения или адрес. Без него: сервер этого рабочего пространства, если он здесь, иначе выбранное подключение."""
+    if server:
+        known = next((s for s in connections.load()["servers"] if server in (s["name"], s["url"])), None)
+        return Api(known["url"], known["token"], known["verify"]) if known else Api(connections.normal_url(server))
+    ws = workspace()
+    secrets = ws / "state" / "secrets.json"
+    if secrets.is_file():
+        from ..service.settings import load
+        s = load(ws)
+        # Сертификат своего сервера выписан на имя в сети, а обращение идёт на 127.0.0.1
+        return Api(s.url, json.loads(secrets.read_text(encoding="utf-8"))["internal"], verify=not s.local and not s.ssl_certfile)
+    c = connections.current()
+    if c:
+        return Api(c["url"], c["token"], c["verify"])
+    raise ApiError("не к чему подключиться: запустите spinalatlas up или добавьте сервер командой spinalatlas connect")

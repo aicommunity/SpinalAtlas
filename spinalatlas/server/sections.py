@@ -1,0 +1,146 @@
+"""Срезы: снимок, что о нём известно, и разметка. Всё хранится обычными файлами в images/ и annotations/."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import time
+import uuid
+from pathlib import Path
+from typing import Literal, Optional
+
+import cv2
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..core import io
+
+SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
+ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_RU = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя", "a b v g d e e zh z i y k l m n o p r s t u f h ts ch sh sch - y - e yu ya".split()))
+
+
+class SectionError(ValueError):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+class Meta(BaseModel):
+    """Неизвестное остаётся пустым: догадки пишутся только в примечание."""
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(..., min_length=1, max_length=120, title="Название")
+    animal: str = Field("", max_length=80, title="Животное")
+    stain: Literal["", "myelin", "neun", "other"] = Field("", title="Окраска")
+    um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель")
+    segment: str = Field("", max_length=20, title="Сегмент, если известен")
+    quarter_turns: int = Field(0, ge=0, le=3, title="Повороты на 90° против часовой стрелки")
+    note: str = Field("", max_length=4000, title="Примечание")
+
+
+def write_json(p: Path, data) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def slug(name: str) -> str:
+    s = "".join(_RU.get(c, c) for c in name.lower())
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", s)).strip("-")[:40] or "section"
+
+
+class Sections:
+    def __init__(self, workspace: Path):
+        self.ws, self.root = workspace, workspace / "images"
+        self.thumbs = workspace / "state" / "thumbs"
+
+    def folder(self, sid: str) -> Path:
+        if not ID.match(sid):
+            raise SectionError("недопустимое имя среза", 404)
+        p = self.root / sid
+        if not (p / "section.json").is_file():
+            raise SectionError("нет такого среза", 404)
+        return p
+
+    def get(self, sid: str) -> dict:
+        d = json.loads((self.folder(sid) / "section.json").read_text(encoding="utf-8"))
+        a = self.ws / "annotations" / sid
+        return {**d, "id": sid, "image": f"images/{sid}/{d['file']}", "has_gray": (a / "gray.json").is_file(), "has_points": (a / "points.json").is_file()}
+
+    def all(self) -> list[dict]:
+        found = [self.get(p.parent.name) for p in self.root.glob("*/section.json") if ID.match(p.parent.name)]
+        return sorted(found, key=lambda d: d["created_at"], reverse=True)
+
+    def add(self, upload: Path, filename: str, meta: Meta, author: str, move: bool = True) -> dict:
+        suffix = Path(filename).suffix.lower()
+        if suffix not in SUFFIXES:
+            raise SectionError(f"формат {suffix or 'без расширения'} не поддерживается: нужен JPEG, PNG, TIFF или BMP")
+        try:
+            img = io.imread(upload)
+        except (ValueError, cv2.error) as e:
+            raise SectionError("файл не читается как изображение") from e
+        h = hashlib.sha256()
+        with open(upload, "rb") as f:
+            while block := f.read(1 << 20):
+                h.update(block)
+        same = next((s for s in self.all() if s["sha256"] == h.hexdigest()), None)
+        if same:
+            raise SectionError(f"этот снимок уже загружен: «{same['name']}»", 409)
+        base = slug(meta.name)
+        sid, n = base, 2
+        while (self.root / sid).exists():
+            sid, n = f"{base}-{n}", n + 1
+        folder = self.root / sid
+        folder.mkdir(parents=True)
+        name = "original" + suffix
+        (shutil.move if move else shutil.copyfile)(str(upload), str(folder / name))
+        write_json(folder / "section.json", {**meta.model_dump(), "file": name, "original_name": Path(filename).name[:200], "width": img.shape[1], "height": img.shape[0],
+                                             "sha256": h.hexdigest(), "created_by": author, "created_at": time.time()})
+        return self.get(sid)
+
+    def update(self, sid: str, meta: Meta) -> dict:
+        p = self.folder(sid) / "section.json"
+        write_json(p, {**json.loads(p.read_text(encoding="utf-8")), **meta.model_dump()})
+        return self.get(sid)
+
+    def delete(self, sid: str) -> None:
+        """Срез уходит в корзину рабочего пространства, а не удаляется безвозвратно."""
+        folder = self.folder(sid)
+        trash = self.ws / "state" / "trash" / f"{int(time.time())}-{sid}"
+        trash.mkdir(parents=True)
+        os.replace(folder, trash / "image")
+        if (self.ws / "annotations" / sid).exists():
+            os.replace(self.ws / "annotations" / sid, trash / "annotations")
+        shutil.rmtree(self.thumbs / sid, ignore_errors=True)
+
+    def view(self, sid: str, width: int, turns: int = 0) -> Path:
+        """Уменьшенная копия снимка. Считается один раз и хранится."""
+        d = self.get(sid)
+        width = min(max(32, width), d["width"] if turns % 2 == 0 else d["height"])
+        out = self.thumbs / sid / f"{d['sha256'][:12]}-{width}-{turns % 4}.jpg"
+        if not out.exists():
+            img = np.rot90(io.imread(self.ws / d["image"]), turns % 4)
+            if width < img.shape[1]:
+                img = cv2.resize(img, (width, max(1, round(img.shape[0] * width / img.shape[1]))), interpolation=cv2.INTER_AREA)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_name(f"{uuid.uuid4().hex}.jpg")
+            io.imwrite(tmp, np.ascontiguousarray(img))
+            os.replace(tmp, out)
+        return out
+
+    # --- разметка ---
+    def annotation(self, sid: str, kind: str) -> dict | None:
+        self.folder(sid)
+        p = self.ws / "annotations" / sid / f"{kind}.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+
+    def save_annotation(self, sid: str, kind: str, data: dict, author: str, base: int | None) -> dict:
+        old = self.annotation(sid, kind)
+        if (old or {}).get("revision", 0) != (base or 0):
+            raise SectionError("разметку за это время изменил другой человек: откройте её заново", 409)
+        new = {**data, "author": author, "updated_at": time.time(), "revision": (base or 0) + 1}
+        write_json(self.ws / "annotations" / sid / f"{kind}.json", new)
+        return new

@@ -1,0 +1,158 @@
+"""Встроенные типы задач. Сами расчёты — в spinalatlas.core, здесь только их параметры и файлы."""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .base import Context, Task, register
+
+NEUN_NOTES = [
+    "Границы пластин перенесены из атласа по форме бабочки, на снимке они не подтверждены. На панелях атласа такой перенос с соседнего уровня "
+    "верно определял крупную область у 90 % нейронов, пластину или ядро у 81 %. Там животное то же самое, на другом животном ошибка вероятно больше.",
+    "Уровень по форме одного среза ненадёжен: на другой кошке ответ в пределах сегмента был верен в 71 % сечений утолщений.",
+    "Обводка пластин в атласе черновая, пока её не проверил человек.",
+    "NeuN слабо окрашивает нейроны ядра Кларка (CN) и пограничные клетки, их число может быть занижено.",
+    "Это число профилей на одном срезе, а не число нейронов в объёме ткани.",
+]
+LEVEL_NOTE = ("Проверка на другой кошке (3D-модель Harnie): по одиночному срезу ответ в пределах одного сегмента верен в 37 % сечений, "
+              "в утолщениях в 73 %, поэтому вероятности ниже завышены.")
+
+
+class Params(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LevelParams(Params):
+    name: str = Field("срез", title="Название", max_length=120)
+    image: str = Field(..., title="Снимок", description="Путь внутри рабочего пространства", json_schema_extra={"format": "workspace-path"})
+    um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель", description="Оставьте пустым, если неизвестен")
+    candidates: int = Field(3, ge=1, le=9, title="Сколько вариантов уровня сравнивать")
+    min_agreement: float = Field(0.7, gt=0.3, le=1, title="Порог уверенной метки", description="Доля веса вариантов, согласных о пластине")
+    fraction_log_sd: float = Field(0.25, gt=0, le=2, title="Разброс доли серого вещества", description="Насколько слабо доля влияет на уровень. Между животными не измерен, 0,25 — допущение")
+    min_mass: float = Field(0.5, ge=0, le=1, title="Порог отказа", description="Отказ, если на лучший сегмент и двух соседей приходится меньше")
+    note: str = Field("", title="Примечание в отчёт", max_length=2000)
+
+    def level(self) -> dict:
+        return {"fraction_log_sd": self.fraction_log_sd, "min_mass": self.min_mass, "validation": LEVEL_NOTE}
+
+
+def _atlas_edits(ws: Path) -> list[str]:
+    """Правки атласа влияют на результат, поэтому уходят вместе с задачей."""
+    return [p.relative_to(ws).as_posix() for p in sorted((ws / "atlas_edits" / "regions").glob("*.geojson"))]
+
+
+class MyelinParams(LevelParams):
+    pass
+
+
+def run_myelin(p: MyelinParams, ctx: Context) -> dict:
+    from ..core import pipeline
+    r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "myelin", "um_per_px": p.um_per_px, "level": p.level(),
+                             "candidates": p.candidates, "min_agreement": p.min_agreement, "note": p.note}, ctx.out, ctx.say)
+    print(r["text"])
+    lev = r["result"]["level"]
+    return {"report": "report.html", "text": r["text"], "level": lev["best_segment"], "refused": lev["refused"], "sure_share": r["result"]["sure_share"]}
+
+
+class NeuronParams(LevelParams):
+    cells: str = Field(..., title="Найденные нейроны", description="Файл cells.npz задачи «Поиск нейронов»", json_schema_extra={"format": "workspace-path"})
+    gray: Optional[str] = Field(None, title="Контур серого вещества", description="Обводка человеком. Без неё контур ищется автоматически",
+                                json_schema_extra={"format": "workspace-path"})
+    quarter_turns: int = Field(0, ge=0, le=3, title="Повороты на 90° против часовой стрелки", description="Чтобы дорсальная сторона оказалась сверху")
+
+
+def run_neurons(p: NeuronParams, ctx: Context) -> dict:
+    from ..core import pipeline
+    notes = [*NEUN_NOTES, *([p.note] if p.note else [])]
+    if not p.um_per_px:
+        notes.append("Масштаб снимка неизвестен, размеры в микрометрах не приводятся.")
+    r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "neun", "cells": str(ctx.path(p.cells)),
+                             "gray": str(ctx.path(p.gray)) if p.gray else None, "quarter_turns": p.quarter_turns, "level": p.level(),
+                             "candidates": p.candidates, "min_agreement": p.min_agreement, "notes": notes}, ctx.out, ctx.say)
+    print(r["text"])
+    q = r["result"]
+    return {"report": "report.html", "text": r["text"], "level": q["level"]["best_segment"], "refused": q["level"]["refused"],
+            "neurons": q["neurons"], "inside": q["inside"], "sure_share": q["sure_share"]}
+
+
+class CellParams(Params):
+    image: str = Field(..., title="Снимок", json_schema_extra={"format": "workspace-path"})
+    cellpose_size: float = Field(45, gt=4, le=300, title="Диаметр клетки для Cellpose, пиксели")
+    cellpose_prob: float = Field(0.0, ge=-6, le=6, title="Порог Cellpose")
+    stardist_size: float = Field(30, gt=4, le=300, title="Диаметр клетки для StarDist, пиксели")
+    stardist_prob: float = Field(0.4, gt=0, lt=1, title="Порог StarDist")
+    min_dark: float = Field(0.0, ge=0, le=1, title="Темнота клетки, добавленной StarDist", description="Доля от контраста снимка")
+    overlap: float = Field(0.2, ge=0, le=1, title="Допустимое перекрытие с клетками Cellpose")
+    min_area: int = Field(60, ge=1, title="Наименьшая площадь клетки, пиксели")
+
+
+def run_cells(p: CellParams, ctx: Context) -> dict:
+    from ..core import nets
+    return nets.segment_file(ctx.path(p.image), ctx.out, p.model_dump(exclude={"image"}), ctx.say)
+
+
+CheckName = Literal["atlas", "register", "assign", "stage0", "lyakhov2025", "harnie", "neurons", "nets", "combined"]
+
+
+class CheckParams(Params):
+    check: CheckName = Field(..., title="Проверка")
+
+
+def run_check(p: CheckParams, ctx: Context) -> dict:
+    from ..core import evals
+    if not evals.available(p.check):
+        raise FileNotFoundError(f"для этой проверки нужно: {evals.CHECKS[p.check].needs}; положите настройку configs/{p.check}.yaml в рабочее пространство")
+    ctx.say(0.05, evals.CHECKS[p.check].title)
+    r = evals.run_check(p.check, ctx.out)
+    print(evals.text(r))
+    return {"check": p.check, "failed": r["failed"], "limits": r["limits"]}
+
+
+class RebuildParams(Params):
+    pass
+
+
+def run_rebuild(p: RebuildParams, ctx: Context) -> dict:
+    from ..core import lamina
+    ctx.say(0.1, "Пересборка областей")
+    problems = {k: v for k, v in lamina.rebuild().items() if v}
+    for k, v in problems.items():
+        print(k, "; ".join(v))
+    return {"problems": problems}
+
+
+class SelftestParams(Params):
+    seconds: float = Field(3, ge=0, le=600, title="Сколько секунд работать")
+    fail: bool = Field(False, title="Завершиться ошибкой")
+    text: str = Field("", title="Текст в файл результата", max_length=1000)
+    copy_input: Optional[str] = Field(None, title="Файл рабочего пространства, который нужно прочитать", json_schema_extra={"format": "workspace-path"})
+
+
+def run_selftest(p: SelftestParams, ctx: Context) -> dict:
+    end, start = time.monotonic() + p.seconds, time.monotonic()
+    n = 0
+    while (left := end - time.monotonic()) > 0:
+        ctx.say(1 - left / p.seconds, f"Шаг {n}")
+        print("шаг", n, flush=True)
+        n += 1
+        time.sleep(min(left, 0.25))
+    if p.fail:
+        raise RuntimeError("проверочная ошибка по запросу")
+    data = ctx.path(p.copy_input).read_bytes() if p.copy_input else b""
+    (ctx.out / "out.txt").write_text(p.text or "готово", encoding="utf-8")
+    return {"steps": n, "seconds": round(time.monotonic() - start, 2), "input_bytes": len(data)}
+
+
+register(Task("section.myelin", "Карта пластин по миелину", "Контуры среза, уровень, пластины и ядра на снимке с окраской миелина", MyelinParams, run_myelin,
+              inputs=lambda p, ws: [p.image, *_atlas_edits(ws)]))
+register(Task("cells.segment", "Поиск нейронов", "Cellpose и StarDist на снимке NeuN. На видеокарте около минуты, без неё — десятки минут", CellParams, run_cells,
+              inputs=lambda p, ws: [p.image], needs=("nets",)))
+register(Task("section.neurons", "Нейроны по пластинам", "Уровень, пластины и таблица нейронов на снимке NeuN", NeuronParams, run_neurons,
+              inputs=lambda p, ws: [p.image, p.cells, *([p.gray] if p.gray else []), *_atlas_edits(ws)]))
+register(Task("check.run", "Проверка качества", "Повторяет проверку и сравнивает показатели с заданными пределами", CheckParams, run_check, remote=False, max_attempts=1))
+register(Task("atlas.rebuild", "Пересборка правок атласа", "Заново собирает области из линий, сохранённых пользователями", RebuildParams, run_rebuild, remote=False, hidden=True))
+register(Task("system.selftest", "Самопроверка", "Ничего не считает: показывает, что очередь и вычислитель работают", SelftestParams, run_selftest,
+              inputs=lambda p, ws: [p.copy_input] if p.copy_input else [], hidden=True))

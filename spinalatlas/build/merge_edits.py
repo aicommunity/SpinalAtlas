@@ -16,7 +16,7 @@ def main() -> None:
             continue
         (root / "edits" / p.name).write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
         e = json.loads(p.read_text(encoding="utf-8"))
-        problems = lamina.save(p.stem, at[p.stem], e["lines"], [(n, tuple(xy)) for n, xy in e["labels"]], e["status"], e["virtual"], e.get("author", ""), root)
+        problems = lamina.save(p.stem, at[p.stem], e["lines"], [(n, tuple(xy)) for n, xy in e["labels"]], e["status"], e["virtual"], {k: v for k, v in e.items() if k in ("author", "updated_at")}, root)
         print(p.stem, "; ".join(problems) or "без замечаний")
 
 

@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 from shapely.affinity import rotate, scale, translate
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
