@@ -10,7 +10,8 @@ import { Button, Loaded, Page, useLoad, useNotice } from '../ui';
 import { useLeaveGuard } from './AtlasEditor';
 
 interface Point { x: number; y: number; sure: boolean }
-interface Saved { points: Point[]; revision: number; author: string }
+interface Area { name: string; x: number; y: number; width: number; height: number }
+interface Saved { points: Point[]; areas?: Area[]; revision: number; author: string }
 
 export function PointsPage() {
   const { id = '' } = useParams();
@@ -28,6 +29,9 @@ function Editor({ section, saved }: { section: Section; saved: Saved | null }) {
   const edit = can('researcher');
   const h = useHistory<Point[]>(saved?.points ?? []);
   const [sure, setSure] = useState(true);
+  const areas = saved?.areas ?? [];
+  const [area, setArea] = useState('');
+  const near = areas.find((a) => a.name === area);
   const revision = useRef(saved?.revision ?? 0);
   useLeaveGuard(h.dirty);
   const click = (p: Pointer) => {
@@ -45,12 +49,14 @@ function Editor({ section, saved }: { section: Section; saved: Saved | null }) {
       if (!h.now.length || confirm(t('points.fromJobAsk', { n: rows.length }))) h.set(() => rows.map((r) => ({ x: Number(r[1]), y: Number(r[2]), sure: true })));
     } catch (e) { fail(e); }
   };
-  const save = () => put<Saved>(`/sections/${section.id}/points`, { points: h.now, base: revision.current }).then((r) => { revision.current = r.revision; h.reset(h.now); ok(t('saved')); }, fail);
+  const save = () => put<Saved>(`/sections/${section.id}/points`, { points: h.now, areas, base: revision.current }).then((r) => { revision.current = r.revision; h.reset(h.now); ok(t('saved')); }, fail);
   const n = h.now.filter((p) => p.sure).length;
   return <Page wide title={t('points.title')} actions={<><Link className="btn btn-plain" to={`/sections/${section.id}`}>{t('back')}</Link>{edit && <Button kind="main" disabled={!h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <div className="editor">
-      <Canvas width={section.width} height={section.height} image={url(`/sections/${section.id}/image?width=6000`)} cursor={edit ? 'crosshair' : 'default'} onClick={click}>{(v) => <Dots points={h.now} k={v.k} />}</Canvas>
+      <Canvas width={section.width} height={section.height} image={url(`/sections/${section.id}/image?width=6000`)} cursor={edit ? 'crosshair' : 'default'} onClick={click} focus={near && { x: near.x, y: near.y, w: near.width, h: near.height }}>
+        {(v) => <>{areas.map((a) => <g key={a.name} className="area"><rect x={a.x} y={a.y} width={a.width} height={a.height} /><text x={a.x} y={a.y - 6 / v.k} fontSize={14 / v.k}>{a.name}</text></g>)}<Dots points={h.now} k={v.k} /></>}</Canvas>
       <aside className="tools"><p><strong>{section.name}</strong></p><p>{t('points.count', { sure: n, doubt: h.now.length - n })}</p>
+        {areas.length > 0 && <label className="field"><span className="field-label">{t('points.area')}</span><select value={area} onChange={(e) => setArea(e.target.value)}><option value="">{t('points.whole')}</option>{areas.map((a) => <option key={a.name}>{a.name}</option>)}</select></label>}
         {edit && <><div className="toolset" role="group"><Button kind={sure ? 'main' : 'plain'} aria-pressed={sure} onClick={() => setSure(true)}>{t('points.sure')}</Button><Button kind={sure ? 'plain' : 'main'} aria-pressed={!sure} onClick={() => setSure(false)}>{t('points.doubt')}</Button></div>
           <p className="hint">{t('points.help')}</p><div className="actions"><Button small disabled={!h.canUndo} onClick={h.undo}>{t('tool.undo')}</Button><Button small disabled={!h.canRedo} onClick={h.redo}>{t('tool.redo')}</Button></div>
           <Button small onClick={() => void fromJob()}>{t('points.fromJob')}</Button></>}</aside>

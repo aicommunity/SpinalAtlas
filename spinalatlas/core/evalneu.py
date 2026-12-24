@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import json
 from concurrent.futures import ProcessPoolExecutor
 from itertools import product
 
@@ -14,8 +15,17 @@ METHODS = {"HSV 2015": neurons.detect_hsv, "классический": neurons.d
 MARGIN = 150  # запас вокруг фрагмента, чтобы фон и края считались одинаково
 
 
-def labels(path) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    out: dict[str, list] = {}
+def labels(cfg: dict) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Разметка по фрагментам, в пикселях фрагмента: таблица CSV или points.json, который сохраняет веб-интерфейс."""
+    path, out = cfg["labels"], {}
+    if str(path).endswith(".json"):
+        every = json.loads(io.resolve(path).read_text(encoding="utf-8"))["points"]
+        for name, t in cfg["tiles"].items():
+            x, y = t["xy"]
+            q = [(p["x"] - x, p["y"] - y, int(p["sure"])) for p in every if 0 <= p["x"] - x < cfg["size"] and 0 <= p["y"] - y < cfg["size"]]
+            if q:
+                out[name] = q
+        return {k: (np.array(v, float)[:, :2], np.array(v)[:, 2] > 0) for k, v in out.items()}
     with open(io.resolve(path), encoding="utf-8-sig", newline="") as f:
         for r in csv.DictReader(f):
             out.setdefault(r["tile"], []).append((float(r["x"]), float(r["y"]), int(r["sure"])))
@@ -52,7 +62,7 @@ def _tune_tile(job) -> list[dict]:
 
 
 def evaluate(cfg: dict, run) -> dict:
-    img, lab, n = io.imread(cfg["image"]), labels(cfg["labels"]), cfg["size"]
+    img, lab, n = io.imread(cfg["image"]), labels(cfg), cfg["size"]
     zone = {k: t["zone"] for k, t in cfg["tiles"].items()}
     out, table, chosen = {}, [], {}
     scale = neurons.contrast(img, neurons.valid_area(img, 40))
@@ -120,7 +130,7 @@ NETS = {"Cellpose-SAM": "cellpose", "StarDist": "stardist"}
 
 def evaluate_nets(cfg: dict, run) -> dict:
     """Готовые маски сетей (tools/nets_infer.py) на тех же фрагментах и по тем же правилам, что и остальные методы."""
-    lab, n = labels(cfg["labels"]), cfg["size"]
+    lab, n = labels(cfg), cfg["size"]
     zone = {k: t["zone"] for k, t in cfg["tiles"].items()}
     img, other = io.imread(cfg["image"]), io.imread(cfg["second"])
     r = neurons.register(neurons.shrink(other, 0.25), neurons.shrink(img, 0.25))
@@ -186,7 +196,7 @@ def tile_scores(lab_full: np.ndarray, cfg: dict, lab: dict, keys) -> dict:
 
 def evaluate_combined(cfg: dict, run) -> dict:
     """Cellpose + StarDist. Настройки выбираются на подборочных фрагментах по среднему F1 зон."""
-    lab, n = labels(cfg["labels"]), cfg["size"]
+    lab, n = labels(cfg), cfg["size"]
     zone = {k: t["zone"] for k, t in cfg["tiles"].items()}
     img = io.imread(cfg["image"])
     dark, scale = neurons.darkness(img), neurons.contrast(img, neurons.valid_area(img, 40))

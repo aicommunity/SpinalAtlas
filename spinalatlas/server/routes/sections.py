@@ -31,8 +31,18 @@ class Gray(BaseModel):
     base: Optional[int] = None
 
 
+class Area(BaseModel):
+    """Участок снимка, размеченный целиком: только в таких участках можно считать пропуски."""
+    name: str = Field(..., min_length=1, max_length=40)
+    x: float
+    y: float
+    width: float = Field(..., gt=0)
+    height: float = Field(..., gt=0)
+
+
 class Points(BaseModel):
     points: list[Point] = Field(..., max_length=200_000)
+    areas: list[Area] = Field(default_factory=list, max_length=1000)
     base: Optional[int] = None
 
 

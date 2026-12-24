@@ -207,6 +207,20 @@ def test_contour_and_points_on_section(local, page, tmp_path):
     page.get_by_role("button", name="Сохранить").click()
     expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
     assert [p["sure"] for p in httpx.get(f"{url}/api/v1/sections/{s['id']}/points").json()["points"]] == [False]
+    # размеченный участок: переход приближает снимок, сохранение точек его не теряет
+    area = {"name": "Угол", "x": 10, "y": 10, "width": 80, "height": 60}
+    httpx.put(f"{url}/api/v1/sections/{s['id']}/points", json={"points": [], "areas": [area], "base": 1}).raise_for_status()
+    page.reload()
+    expect(page.locator(".area rect")).to_have_count(1)
+    wide = page.locator(".area rect").bounding_box()["width"]
+    page.get_by_label("Размеченный участок").select_option("Угол")
+    page.wait_for_function("w => document.querySelector('.area rect').getBoundingClientRect().width > 3 * w", arg=wide)
+    b = page.locator(".area rect").bounding_box()
+    page.mouse.click(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+    page.get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
+    d = httpx.get(f"{url}/api/v1/sections/{s['id']}/points").json()
+    assert d["areas"] == [area] and 10 < d["points"][0]["x"] < 90
 
 
 def test_two_people_with_different_rights(browser, tmp_path):

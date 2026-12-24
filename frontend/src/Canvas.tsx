@@ -25,7 +25,7 @@ export function Canvas({ width, height, image, children, cursor, onDown, onMove,
     if (!box.width) return;
     if (focus) { const v = fit(focus.w, focus.h, box, 28); setView({ k: v.k, x: v.x - focus.x * v.k, y: v.y - focus.y * v.k }); } else setView(fit(width, height, box));
   };
-  useLayoutEffect(show, [width, height, image]); // eslint-disable-line
+  useLayoutEffect(show, [width, height, image, focus?.x, focus?.y, focus?.w]); // eslint-disable-line
   useEffect(() => {
     // React вешает wheel как passive, и страница прокручивалась бы вместе со снимком
     const el = ref.current!;
