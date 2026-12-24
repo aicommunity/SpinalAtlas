@@ -1,0 +1,9 @@
+# strengths: СКО деформации в узлах сетки 4x5, доля ширины бабочки
+seed: 1
+repeats: 2
+strengths: [0.03, 0.06]
+expected:
+  synthetic_0.03_median: [0, 0.02]
+  synthetic_0.06_median: [0, 0.02]
+  A1_median_min: [0.85, 1]
+  pairs_jacobian_min: [0, 100]

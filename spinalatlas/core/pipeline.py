@@ -1,0 +1,188 @@
+"""Сквозная обработка среза: контуры -> уровень -> совмещение -> карта пластин -> отчёт."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+from shapely.geometry import Polygon, box, mapping
+from shapely.ops import unary_union
+
+from . import atlas, io, level, regions, register, report, segment
+
+
+def axis_tilt(gm: np.ndarray, canal) -> tuple[float, float]:
+    """Наклон срединной линии в градусах: поворот вокруг канала с наибольшей зеркальной симметрией."""
+    h, w = gm.shape
+    best = (-1.0, 0.0)
+    for a in np.arange(-10, 10.01, 0.5):
+        m = cv2.getRotationMatrix2D(canal, a, 1)
+        m[0, 2] += w - canal[0]
+        r = cv2.warpAffine(gm, m, (2 * w + 1, h), flags=cv2.INTER_NEAREST) > 0
+        f = r[:, ::-1]
+        best = max(best, (float((r & f).sum() / (r | f).sum()), float(a)))
+    return best[1], best[0]
+
+
+class Frame:
+    """Связь координат половины среза (x латерально, y дорсально) с пикселями исходного снимка."""
+
+    def __init__(self, canal, tilt: float, side: str, scale: float):
+        a = np.radians(tilt)
+        self.r = np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]])  # снимок -> выпрямленный
+        self.c, self.s, self.k = np.array(canal), -1 if side == "left" else 1, scale
+
+    def to_half(self, px):
+        q = (np.asarray(px, float) * self.k - self.c) @ self.r.T
+        return np.c_[self.s * q[:, 0], -q[:, 1]]
+
+    def to_image(self, xy):
+        xy = np.asarray(xy, float)
+        return (np.c_[self.s * xy[:, 0], -xy[:, 1]] @ self.r + self.c) / self.k
+
+
+def poly_map(p, f):
+    def one(q):
+        return Polygon(f(np.array(q.exterior.coords)), [f(np.array(h.coords)) for h in q.interiors])
+    gs = [one(q) for q in getattr(p, "geoms", [p]) if q.geom_type == "Polygon" and q.area > 0]
+    return gs[0] if len(gs) == 1 else unary_union([g.buffer(0) for g in gs])
+
+
+def mask_polygon(mask: np.ndarray, k: float) -> Polygon:
+    """Контур маски в пикселях исходного снимка."""
+    cs, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    return Polygon(max(cs, key=cv2.contourArea)[:, 0] / k).buffer(0.5 / k, join_style="mitre").simplify(0.5 / k)
+
+
+def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
+    ids = list(ref)
+    cal = level.load_calibration()
+    frac = np.array([r["fraction"] for r in ref.values()])
+    by_side, shape_only = {}, {}
+    for k, q in sides.items():
+        p = level.probabilities(level.scores(q, list(ref.values()), ("iou_shape",)), cal["temperature"])
+        shape_only[k] = p
+        f = p if np.isnan(q["fraction"]) else p * level.fraction_likelihood([q["fraction"]], frac, cfg["fraction_log_sd"])[0]
+        by_side[k] = f / f.sum()
+    p = np.mean(list(by_side.values()), 0)
+    seg = level.by_segment(p, ids)
+    best = max(seg, key=seg.get)
+    n = atlas.SEGMENTS.index(best)
+    mass = sum(seg.get(s, 0) for s in atlas.SEGMENTS[max(0, n - 1):n + 2])
+    return {"ids": ids, "p": p, "segments": seg, "best_segment": best, "mass_within_1": mass, "refused": mass < cfg["min_mass"],
+            "sides": {k: max((s := level.by_segment(v, ids)), key=s.get) for k, v in by_side.items()},
+            "shape_only": level.by_segment(np.mean(list(shape_only.values()), 0), ids), "calibration": cal}
+
+
+def consensus(maps: dict, weights: dict, shape, z: float) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """Метка с наибольшим весом и её доля. maps: вариант -> области в пикселях снимка, z — уменьшение растра."""
+    names = sorted({r["name"] for m in maps.values() for r in m}, key=lambda n: regions.ORDER.index(n))
+    votes = np.zeros((len(names), *shape), np.float32)
+    for pid, regs in maps.items():
+        lab = np.full(shape, -1, np.int32)
+        for r in sorted(regs, key=lambda r: -r["polygon"].area):
+            for g in getattr(r["polygon"], "geoms", [r["polygon"]]):
+                if g.geom_type == "Polygon":
+                    cv2.fillPoly(lab, [np.round(np.array(g.exterior.coords) * z).astype(np.int32)], names.index(r["name"]))
+        for i in range(len(names)):
+            votes[i] += weights[pid] * (lab == i)
+    return names, votes.argmax(0), votes.max(0)
+
+
+def silent(share: float, stage: str) -> None:
+    """Ход работы никому не сообщается."""
+
+
+def run_config(cfg: dict, out: Path | None = None, say=silent) -> dict:
+    """Обрабатывает срез по его окраске. Без папки out создаёт новую в runs."""
+    from . import pipeline_neun
+    known = {"myelin": run, "neun": pipeline_neun.run}
+    if cfg["stain"] not in known:
+        raise ValueError(f"окраска не поддерживается: {cfg['stain']}")
+    out = io.new_run(cfg["id"], cfg) if out is None else io.stamp(out, cfg)
+    return known[cfg["stain"]](cfg, out, say)
+
+
+def run(cfg: dict, out: Path, say=silent) -> dict:
+    say(0.02, "Чтение снимка")
+    img = io.imread(cfg["image"])
+    say(0.05, "Контуры среза и серого вещества")
+    s = segment.myelin(img)
+    if s["canal"] is None:
+        raise ValueError("канал не найден")
+    k = s["scale"]
+    tilt, symmetry = axis_tilt(s["gm"], s["canal"])
+    rot = cv2.getRotationMatrix2D(s["canal"], tilt, 1)
+    upright = {n: cv2.warpAffine(s[n], rot, s["gm"].shape[::-1], flags=cv2.INTER_NEAREST) for n in ("gm", "cord")}
+
+    say(0.2, "Уровень среза")
+    at = atlas.load()
+    ref = {i: level.from_atlas(v) for i, v in at.items()}
+    sides = {n: level.from_masks(upright["gm"], upright["cord"], s["canal"], n) for n in ("left", "right")}
+    lev = estimate_level(sides, ref, cfg["level"])
+    order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
+    prob = dict(zip(lev["ids"], map(float, lev["p"])))
+    traced = [i for i in order if regions.load(i)][:cfg["candidates"]]
+    skipped = [i for i in order[:order.index(traced[-1])] if i not in traced]
+    total = sum(prob[i] for i in traced)
+    weights = {i: prob[i] / total for i in traced}
+
+    gm_px, cord_px = mask_polygon(s["gm"], k), mask_polygon(s["cord"], k)
+    maps, reg = {i: [] for i in traced}, {}
+    for step, side in enumerate(("left", "right")):
+        say(0.45 + 0.2 * step, "Совмещение с атласом")
+        fr = Frame(s["canal"], tilt, side, k)
+        target = poly_map(gm_px, fr.to_half).buffer(0).intersection(box(0, -1e5, 1e5, 1e5))
+        target = max(getattr(target, "geoms", [target]), key=lambda g: g.area)
+        for i in traced:
+            regs = regions.load(i)
+            body = regions.main_body(at[i]["gray_matter"], regs)
+            t = register.fit(body, target)
+            reg[f"{i}_{side}"] = register.quality(t, body, target)
+            pts = np.array(body.segmentize(0.05).exterior.coords)[:-1]
+            grid = np.vstack([pts, register._grid(body)[::7]])
+            reg[f"{i}_{side}"]["points_atlas_mm"] = grid.round(4).tolist()
+            reg[f"{i}_{side}"]["points_image_px"] = fr.to_image(t(grid)).round(2).tolist()
+            for r in regions.warp(regs, t):
+                g = poly_map(r["polygon"].intersection(target), fr.to_image)
+                if g.area > 0:
+                    maps[i].append({**r, "polygon": g, "side": side})
+
+    say(0.85, "Карта пластин и отчёт")
+    z = k
+    names, lab, agree = consensus(maps, weights, s["gm"].shape, z)
+    lab[s["gm"] == 0], agree[s["gm"] == 0] = -1, 0
+    lab[(agree == 0)] = -1
+    inside = s["gm"] > 0
+    sure = (agree >= cfg["min_agreement"]) & inside
+    stats = []
+    for i, n in enumerate(names):
+        a = lab == i
+        if a.any():
+            stats.append({"name": n, "level": regions.level_of(n), "area": float(a.sum() / inside.sum()), "sure": float((sure & a).sum() / a.sum())})
+
+    # Файлы
+    for n, m in (("cord", s["cord"]), ("gray_matter", s["gm"])):
+        io.imwrite(out / f"mask_{n}.tif", cv2.resize(m * 255, img.shape[1::-1], interpolation=cv2.INTER_NEAREST))
+    io.imwrite(out / "labels.tif", (lab + 1).astype(np.uint8))
+    io.imwrite(out / "agreement.tif", (agree * 255).astype(np.uint8))
+    feat = lambda g, **p: {"type": "Feature", "geometry": mapping(g), "properties": p}
+    canal_px = (np.array(s["canal"]) / k).tolist()
+    fs = [feat(cord_px, name="cord", origin="image"), feat(gm_px, name="gray_matter", origin="image"),
+          {"type": "Feature", "geometry": {"type": "Point", "coordinates": canal_px}, "properties": {"name": "canal", "origin": "image"}}]
+    fs += [feat(r["polygon"], name=r["name"], level=r["level"], origin="atlas", side=r["side"], candidate=i, weight=weights[i],
+                virtual_border=r["virtual_border"], atlas_status=r["status"]) for i in traced for r in maps[i]]
+    (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px", "features": fs}, ensure_ascii=False), encoding="utf-8")
+    io.write_json(out / "transforms.json", reg)
+    res = {"id": cfg["id"], "canal_px": canal_px, "tilt_deg": tilt, "symmetry": symmetry, "fraction": float(s["gm"].sum() / s["cord"].sum()),
+           "level": {"refused": bool(lev["refused"]), "best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]),
+                     "by_side": lev["sides"], "segments": lev["segments"], "shape_only": lev["shape_only"], "positions": prob, "calibration": lev["calibration"]},
+           "candidates": traced, "weights": weights, "probability_covered": total, "higher_but_not_traced": skipped,
+           "label_codes": {n: i + 1 for i, n in enumerate(names)}, "sure_share": float(sure.sum() / inside.sum()), "regions": stats}
+    io.write_json(out / "result.json", res)
+    page = report.build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, {i: at[i] for i in traced})
+    text = (f"уровень: {'отказ' if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
+            + ", ".join(f"{i} {prob[i]:.0%}" for i in traced) + f"\nуверенная часть карты: {res['sure_share']:.0%}")
+    say(1.0, "Готово")
+    return {"report": str(page), "text": text, "out": str(out), "result": res}

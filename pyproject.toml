@@ -1,27 +1,70 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "catsbrain"
-version = "0.0.1"
-description = "Картирование поперечных срезов спинного мозга кошки"
-requires-python = ">=3.12,<3.13"
+name = "spinalatlas"
+dynamic = ["version"]
+description = "Cat spinal cord atlas and section mapping: segment level, laminae and nuclei, neurons. Web interface, job queue and offline course."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+authors = [{ name = "Alexander Bakhshiev" }]
+keywords = ["spinal cord", "atlas", "histology", "neuroanatomy", "segmentation", "registration"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Natural Language :: Russian",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Bio-Informatics",
+  "Topic :: Scientific/Engineering :: Image Processing",
+]
+requires-python = ">=3.10"
 dependencies = [
-  "numpy", "scipy", "opencv-python-headless", "scikit-image", "SimpleITK",
-  "shapely", "pymupdf", "pyyaml",
+  "numpy>=1.26", "scipy>=1.11", "opencv-python-headless>=4.8", "scikit-image>=0.22", "shapely>=2.0", "pyyaml>=6.0",
+  "fastapi>=0.115", "uvicorn>=0.30", "httpx>=0.27", "pydantic>=2.6", "python-multipart>=0.0.9", "itsdangerous>=2.2",
+  "typer>=0.12", "psutil>=5.9", "platformdirs>=4.0",
+  "tomli>=2.0; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
-edit = ["napari[pyqt6]"]
-dev = ["pytest"]
-model3d = ["cadquery-ocp"]
+worker = ["torch>=2.4", "cellpose>=4.0.6", "onnxruntime>=1.18"]
+desktop = ["napari[pyqt6]>=0.5"]
+build = ["pymupdf>=1.24", "cadquery-ocp>=7.7"]
+dev = ["pytest>=8", "ruff>=0.9", "Markdown>=3.7", "build>=1.2"]
+ui-test = ["playwright>=1.45"]
 
 [project.scripts]
-catsbrain = "catsbrain.cli:main"
+spinalatlas = "spinalatlas.cli:main"
 
-[tool.setuptools]
-packages = ["catsbrain"]
+[project.entry-points."spinalatlas.tasks"]
+
+[tool.setuptools.dynamic]
+version = { attr = "spinalatlas.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["spinalatlas*"]
+
+[tool.setuptools.package-data]
+spinalatlas = ["resources/**/*", "web/**/*", "courses/**/*", "learn/ui/**/*", "service/templates/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+  "gpu: нужна видеокарта и установка spinalatlas[worker]",
+  "browser: проверки в браузере, нужна установка spinalatlas[ui-test]",
+  "slow: дольше 10 секунд",
+]
+
+[tool.ruff]
+line-length = 160
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B"]
+ignore = ["E731", "B905", "E741"]

@@ -1,0 +1,674 @@
+[
+ {
+  "id": "C1_R",
+  "segment": "C1",
+  "part": "R",
+  "page": 1,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "156c647d0e2ff02687dff3f16e79a14b2e7aa55265c51adcad8d96526a7f7998"
+ },
+ {
+  "id": "C1_M",
+  "segment": "C1",
+  "part": "M",
+  "page": 3,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "b30cc07f5d517531d5f7f00ae43c43cd1b434a8357aa5b1f1fe63dd53217e5f2"
+ },
+ {
+  "id": "C1_C",
+  "segment": "C1",
+  "part": "C",
+  "page": 5,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "2d0f9a1812e1d05036e5f37ba20f24b0aa3cd05a28f4e4feaedfdc1d526861e6"
+ },
+ {
+  "id": "C2_R",
+  "segment": "C2",
+  "part": "R",
+  "page": 7,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "a1e6c573c41aa492ba4db1d95beb77ab1987ce990b214f620eedfeb43bf9429b"
+ },
+ {
+  "id": "C2_M",
+  "segment": "C2",
+  "part": "M",
+  "page": 9,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "12b08fde163371fe4619e121761c84442bb7a9343345aed3c95de65c80f8c972"
+ },
+ {
+  "id": "C2_C",
+  "segment": "C2",
+  "part": "C",
+  "page": 11,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "a67e11303982767a8900313a00082c04322ca82fe78cc47b31fa09a53586f984"
+ },
+ {
+  "id": "C3_R",
+  "segment": "C3",
+  "part": "R",
+  "page": 13,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "9a6327cf282fcc39417c82252ba5cb662f0dd02ed32a7beb66eff75a143a0d2b"
+ },
+ {
+  "id": "C3_M",
+  "segment": "C3",
+  "part": "M",
+  "page": 15,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "7b65a4f5e50fc0eb0cee389a727696053ec86d658f2a51756c0dc7c927232462"
+ },
+ {
+  "id": "C3_C",
+  "segment": "C3",
+  "part": "C",
+  "page": 17,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "753a9c0ce1bac1783285980c3a11c4d9beadc534b0d6a26aaee66c3e2248b8c4"
+ },
+ {
+  "id": "C4_R",
+  "segment": "C4",
+  "part": "R",
+  "page": 19,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "dc626423bb8f18a5ebeb6cf8bbbd3aa726f7aaff921bd65cdce6acfc4bee4f37"
+ },
+ {
+  "id": "C4_M",
+  "segment": "C4",
+  "part": "M",
+  "page": 21,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "b1cb697fddad22a147d3ac53a45b82fc2dc697900184631dad30b80f2ac3ce44"
+ },
+ {
+  "id": "C4_C",
+  "segment": "C4",
+  "part": "C",
+  "page": 23,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "6370a26219b9daf92c820ce852095a35b80c97ed8c5a9e655c9e5c621a0c4e9d"
+ },
+ {
+  "id": "C5_R",
+  "segment": "C5",
+  "part": "R",
+  "page": 25,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "afec79db2374fd201f0c44556e20240fb96423c2b363d4095c873c00888ba43c"
+ },
+ {
+  "id": "C5_M",
+  "segment": "C5",
+  "part": "M",
+  "page": 27,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "502cf0fab2a68b785297891f2b9c5af4229b57ae2f50ed750b8fad171f8cb47a"
+ },
+ {
+  "id": "C5_C",
+  "segment": "C5",
+  "part": "C",
+  "page": 29,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "3efc52cc615bb5f778471f71c71dec64bd2eeec36de6d63dd62f0c20d9429270"
+ },
+ {
+  "id": "C6_R",
+  "segment": "C6",
+  "part": "R",
+  "page": 31,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "269d3344b8d34f39542e579a98d1d3d05768934e1c10114a688bbcffb8b7bb2c"
+ },
+ {
+  "id": "C6_M",
+  "segment": "C6",
+  "part": "M",
+  "page": 33,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "2fbbd1f1f86cf6aa62351355ee0b8fb7ffee9eb95b3ef68fac916a8f1eb49df0"
+ },
+ {
+  "id": "C6_C",
+  "segment": "C6",
+  "part": "C",
+  "page": 35,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "a86cb72d5dab385dd72eb213415caac392470c500fd788e27209340be5922086"
+ },
+ {
+  "id": "C7_R",
+  "segment": "C7",
+  "part": "R",
+  "page": 37,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "ada21986e228c97b3bc5681995b9b227220398d958640883faa6aa1b8e535a52"
+ },
+ {
+  "id": "C7_M",
+  "segment": "C7",
+  "part": "M",
+  "page": 39,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "ba85e8e3676482b9fdaad3340ee16e5ee76bbd7a4521cac055298e3dd34a4e1a"
+ },
+ {
+  "id": "C7_C",
+  "segment": "C7",
+  "part": "C",
+  "page": 41,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "96beb90001c27d676c15053c398a413a6243f0a2c8dd7aada11cd29f755a3b74"
+ },
+ {
+  "id": "C8_R",
+  "segment": "C8",
+  "part": "R",
+  "page": 43,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "45783dbca55e6b9911b5d02f36279d641b1c5781090666f237fa35292c112cee"
+ },
+ {
+  "id": "C8_M",
+  "segment": "C8",
+  "part": "M",
+  "page": 45,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "7e443928e891142ef0aac60deaeb64894c99aec3c616dbcdb4130e16ed37e7af"
+ },
+ {
+  "id": "C8_C",
+  "segment": "C8",
+  "part": "C",
+  "page": 47,
+  "file": "Data_Sheet_1_21359019.pdf",
+  "sha256": "a9e73d18900e4428c0cf78a27ecdec7b7eee1669cf2c1a20cb1f1d0203a880a2"
+ },
+ {
+  "id": "T1_R",
+  "segment": "T1",
+  "part": "R",
+  "page": 1,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "078086beeb3fd1a85fe7ec5fb4e7ada8e8d343dd6cd903c219c0043040087ff5"
+ },
+ {
+  "id": "T1_M",
+  "segment": "T1",
+  "part": "M",
+  "page": 3,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "bc670174561f45b32fbcdae85b398d3fc09953973f5b0b668d52f36d2a09b30f"
+ },
+ {
+  "id": "T1_C",
+  "segment": "T1",
+  "part": "C",
+  "page": 5,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "7961a92645231a6460011436c9a2ecbbcbca145b08529b4827e05b51458f0e47"
+ },
+ {
+  "id": "T2_R",
+  "segment": "T2",
+  "part": "R",
+  "page": 7,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "7bfa72ce7fcc481c8eef6cee20c7126eea5c2b718dea710884a25da5b8b5251b"
+ },
+ {
+  "id": "T2_C",
+  "segment": "T2",
+  "part": "C",
+  "page": 9,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "4d8448e72c6a03d4e9ecf07f26a18979851afdd691f8040bad28b97f93a5eb0e"
+ },
+ {
+  "id": "T3_R",
+  "segment": "T3",
+  "part": "R",
+  "page": 11,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "14f577e6e0dcf5c921bf84c5e9360abf224d6be4fc284aadc4313c248bf585e7"
+ },
+ {
+  "id": "T3_C",
+  "segment": "T3",
+  "part": "C",
+  "page": 13,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "3798b3059712fab2b3e414095ad2b980aa20b0a4aed23596e33901b464e51d33"
+ },
+ {
+  "id": "T4_R",
+  "segment": "T4",
+  "part": "R",
+  "page": 15,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "3e66769617093511e36618c6f27ee024dbb0b23384155e65050599eb891ddc22"
+ },
+ {
+  "id": "T4_C",
+  "segment": "T4",
+  "part": "C",
+  "page": 17,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "364f76b0016847e388ad5ce4e358a6f346c38bc401cb3f627c334d82ac60aaad"
+ },
+ {
+  "id": "T5_R",
+  "segment": "T5",
+  "part": "R",
+  "page": 19,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "4c80ee1b89c927cea9e83ebd8f544626760294ee29ccd96263b93be4103425c3"
+ },
+ {
+  "id": "T5_C",
+  "segment": "T5",
+  "part": "C",
+  "page": 21,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "c759e22be58aaeb4f9f05802bafcbca8315ddf6cbf770c010af38230ebe15e10"
+ },
+ {
+  "id": "T6_R",
+  "segment": "T6",
+  "part": "R",
+  "page": 23,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "3562c2ddc21a3c17754bb48b303d647591691a9503ea85919b79e7396c728643"
+ },
+ {
+  "id": "T6_C",
+  "segment": "T6",
+  "part": "C",
+  "page": 25,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "b43ea3e09d8207181f003156de40ae07e3cbe9594c803e7e7729e5801ccf934b"
+ },
+ {
+  "id": "T7_R",
+  "segment": "T7",
+  "part": "R",
+  "page": 27,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "ef646291aa0fa2acff9e7ebbd6d25a89ddad5697e70fa20fba2db6a660a98e2f"
+ },
+ {
+  "id": "T7_C",
+  "segment": "T7",
+  "part": "C",
+  "page": 29,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "749e9ad54a889ffee591e7ef3460c430327d0d4653bb38cc2c8f158fb8d8e7db"
+ },
+ {
+  "id": "T8_R",
+  "segment": "T8",
+  "part": "R",
+  "page": 31,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "5f3182c149d0e01ac5d53f37dec659fbed81132c41d462e402f4e42399230e59"
+ },
+ {
+  "id": "T8_C",
+  "segment": "T8",
+  "part": "C",
+  "page": 33,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "c9171b56edcca359be3c50107c5a92ebca1b088798a460845193feb8d23ad59d"
+ },
+ {
+  "id": "T9_R",
+  "segment": "T9",
+  "part": "R",
+  "page": 35,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "616d6723025c2bd98edd7e0baa25023d77c31cae6394cb1f3c508279a4c7f7c5"
+ },
+ {
+  "id": "T9_C",
+  "segment": "T9",
+  "part": "C",
+  "page": 37,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "d23920d0eb2928189bd4586877e2e617606084c37dc9734ec9a52cd6402f61f8"
+ },
+ {
+  "id": "T10_R",
+  "segment": "T10",
+  "part": "R",
+  "page": 39,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "db05c1cd328398471e90d6e2121ef1769320acbacfd0bbe2cb1d33b38503e9a0"
+ },
+ {
+  "id": "T10_C",
+  "segment": "T10",
+  "part": "C",
+  "page": 41,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "97df81e5386e675965e87bbddc367776b9a182ff3a20516c568040dfe7ae6cca"
+ },
+ {
+  "id": "T11_R",
+  "segment": "T11",
+  "part": "R",
+  "page": 43,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "a1ab7c51d08cb401466c854892a52acbb7c8ad82df4d5616c46bac374dad5180"
+ },
+ {
+  "id": "T11_C",
+  "segment": "T11",
+  "part": "C",
+  "page": 45,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "6c1ca5c2ab68f16876b79d4c0333f30c4fc09be54f1aa6602b7530a7db8540b3"
+ },
+ {
+  "id": "T12_R",
+  "segment": "T12",
+  "part": "R",
+  "page": 47,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "0ffdaf06c84de024ad60a375fc79362097de6d69715bc7677051a378ba864b96"
+ },
+ {
+  "id": "T12_C",
+  "segment": "T12",
+  "part": "C",
+  "page": 49,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "05a7e4ebf06d5061b47b89fd16d2674fed74257db72018065f825f725ddff9be"
+ },
+ {
+  "id": "T13_R",
+  "segment": "T13",
+  "part": "R",
+  "page": 51,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "c3cebd3265417a6edb381741492e0db38664de132ac72866a37105b7f4e41b0f"
+ },
+ {
+  "id": "T13_C",
+  "segment": "T13",
+  "part": "C",
+  "page": 53,
+  "file": "Data_Sheet_2_21359028.pdf",
+  "sha256": "545c0ca67c0589181367f32f95e39d26cd631240aa5bdd8ce8f10429b3f3f624"
+ },
+ {
+  "id": "L1_R",
+  "segment": "L1",
+  "part": "R",
+  "page": 1,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "34bb93b5985b99c6a4f8566af25b1b30d86604e99d9b7d4169b200ecce6b771d"
+ },
+ {
+  "id": "L1_C",
+  "segment": "L1",
+  "part": "C",
+  "page": 3,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "26ca5a13fb438043a1472fc4863e478c2900a4d19038c68a28d1116eec308c19"
+ },
+ {
+  "id": "L2_R",
+  "segment": "L2",
+  "part": "R",
+  "page": 5,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "e3e8315faa4025434974fbfa2bbb41cdfc7d7082e3986ecc1588077f175da2d6"
+ },
+ {
+  "id": "L2_C",
+  "segment": "L2",
+  "part": "C",
+  "page": 7,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "85e6212dd419d16d91d62750292b2d00c3b7f4a7a031eaf55c4a1d8b775d3209"
+ },
+ {
+  "id": "L3_R",
+  "segment": "L3",
+  "part": "R",
+  "page": 9,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "a82e371955ac760640391d83e00ed9ea25031eb371c0dd3bed17796f89935003"
+ },
+ {
+  "id": "L3_C",
+  "segment": "L3",
+  "part": "C",
+  "page": 11,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "45558750be961a0ad0c61ed30470b951676a327c33715c9a16b94b47c32fe8f3"
+ },
+ {
+  "id": "L4_R",
+  "segment": "L4",
+  "part": "R",
+  "page": 13,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "9d6336822696c169a9db514399752705889655738cbd65a12c95879f9a14cb3f"
+ },
+ {
+  "id": "L4_M",
+  "segment": "L4",
+  "part": "M",
+  "page": 15,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "893a35419dfb1eda6db88f5c4fc0dff54ce9589aab4278da240a0e16490516f1"
+ },
+ {
+  "id": "L4_C",
+  "segment": "L4",
+  "part": "C",
+  "page": 17,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "81ca81579715465be82bca5d5f81d9b3f93ff559d5028f8463d86cd48d4fced0"
+ },
+ {
+  "id": "L5_R",
+  "segment": "L5",
+  "part": "R",
+  "page": 19,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "9c5055a772582af21383a22ccd007406383afe6a5146271dce35edc7626a5f41"
+ },
+ {
+  "id": "L5_M",
+  "segment": "L5",
+  "part": "M",
+  "page": 21,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "f44f8e3d1d0d7a4f04ba05fed6f0dc6154da71bce539325206e0d9ee294e8840"
+ },
+ {
+  "id": "L5_C",
+  "segment": "L5",
+  "part": "C",
+  "page": 23,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "63e5526b1e94a384eac1c5d71b05df7fb7f59fc96027e9b3543483e4befd8822"
+ },
+ {
+  "id": "L6_R",
+  "segment": "L6",
+  "part": "R",
+  "page": 25,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "fec4cdde90ddf4303b13a4904348b9d999228375e86c18ff8286759057971ff6"
+ },
+ {
+  "id": "L6_M",
+  "segment": "L6",
+  "part": "M",
+  "page": 27,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "b331070a529d9d4406333cdae4f5aca0dfc6d27344dd0e05df6a82a755a3c44d"
+ },
+ {
+  "id": "L6_C",
+  "segment": "L6",
+  "part": "C",
+  "page": 29,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "108b03485ac7d21efd9d071e6824fd7d36d12a39076fd99cb3c71fb8c677d360"
+ },
+ {
+  "id": "L7_R",
+  "segment": "L7",
+  "part": "R",
+  "page": 31,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "5f0cd8881713ef6d8ce3cb8245656ea50c7c93e27b5b500960322b09dabedada"
+ },
+ {
+  "id": "L7_M",
+  "segment": "L7",
+  "part": "M",
+  "page": 33,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "14f053bcf09f110aad0bdd77eba5bb77e9fdc95019268a59a22d113eb104ff9a"
+ },
+ {
+  "id": "L7_C",
+  "segment": "L7",
+  "part": "C",
+  "page": 35,
+  "file": "Data_Sheet_3_21359034.pdf",
+  "sha256": "db6a3ea27fae2ce3f02aadba1c0d92a97ca62dc40578fe720448c3501c84e641"
+ },
+ {
+  "id": "S1_R",
+  "segment": "S1",
+  "part": "R",
+  "page": 1,
+  "file": "Data_Sheet_4_21359043.pdf",
+  "sha256": "a8fa6d08ab9006e39e143bcccbe92afb500edc3272704c0bc107fccc47017c9e"
+ },
+ {
+  "id": "S1_M",
+  "segment": "S1",
+  "part": "M",
+  "page": 3,
+  "file": "Data_Sheet_4_21359043.pdf",
+  "sha256": "11c7753f8f40c8d0b87ec822d96d0bdcd0bbfbfae40353d0201be684fd4d1ce3"
+ },
+ {
+  "id": "S1_C",
+  "segment": "S1",
+  "part": "C",
+  "page": 5,
+  "file": "Data_Sheet_4_21359043.pdf",
+  "sha256": "288008675c522624e5962265689481f3cf26f59ef5351f85f4ac3f84a64f3786"
+ },
+ {
+  "id": "S2_R",
+  "segment": "S2",
+  "part": "R",
+  "page": 7,
+  "file": "Data_Sheet_4_21359043.pdf",
+  "sha256": "f2605ef96597d24a45374d40cccde9b439f0ce22adcba1550cfeb85fe9cf79e9"
+ },
+ {
+  "id": "S2_M",
+  "segment": "S2",
+  "part": "M",
+  "page": 9,
+  "file": "Data_Sheet_4_21359043.pdf",
+  "sha256": "232da087525795e98dfef535e9f44673373d8d282425feab38a1da60b2b962be"
+ },
+ {
+  "id": "S2_C",
+  "segment": "S2",
+  "part": "C",
+  "page": 11,
+  "file": "Data_Sheet_4_21359043.pdf",
+  "sha256": "492143fc267ced48c9fdd4217b3d2c0084e579621b5dc35477888230b437ad57"
+ },
+ {
+  "id": "S3_R",
+  "segment": "S3",
+  "part": "R",
+  "page": 13,
+  "file": "Data_Sheet_4_21359043.pdf",
+  "sha256": "3470b771dc3063a386d151d2bed7dab3c84ead902c34b0ba88b19db1f4632bf7"
+ },
+ {
+  "id": "S3_M",
+  "segment": "S3",
+  "part": "M",
+  "page": 15,
+  "file": "Data_Sheet_4_21359043.pdf",
+  "sha256": "950fe1bcfa299f01d22dbe2e824134a4d6a2cb7934770ebcf0fe199070de82bb"
+ },
+ {
+  "id": "S3_C",
+  "segment": "S3",
+  "part": "C",
+  "page": 17,
+  "file": "Data_Sheet_4_21359043.pdf",
+  "sha256": "a6d59df2c183177f16695d106a26d9a34c93590017570e43e2bc91112b7f2f4a"
+ },
+ {
+  "id": "Co1_R",
+  "segment": "Co1",
+  "part": "R",
+  "page": 1,
+  "file": "Data_Sheet_5_21359049.pdf",
+  "sha256": "b79dfaa33a5348539aee77a751431b0c4fd693f15174925ee9fb92f45c02aaea"
+ },
+ {
+  "id": "Co1_M",
+  "segment": "Co1",
+  "part": "M",
+  "page": 3,
+  "file": "Data_Sheet_5_21359049.pdf",
+  "sha256": "5d6859b82f0e099b57c45bc030d1f8cb325a2b72f696b34029e680e558b56619"
+ },
+ {
+  "id": "Co1_C",
+  "segment": "Co1",
+  "part": "C",
+  "page": 5,
+  "file": "Data_Sheet_5_21359049.pdf",
+  "sha256": "867798467b3d90b7b00030d24eebce2a780e936b42b3c31d15937d209028b1c4"
+ },
+ {
+  "id": "Co2_R",
+  "segment": "Co2",
+  "part": "R",
+  "page": 7,
+  "file": "Data_Sheet_5_21359049.pdf",
+  "sha256": "cdef9344fce8e6103d8e839ce4bdaad91bdd6ff1e4285479147ab64e5d54c47b"
+ },
+ {
+  "id": "Co2_M",
+  "segment": "Co2",
+  "part": "M",
+  "page": 9,
+  "file": "Data_Sheet_5_21359049.pdf",
+  "sha256": "e0151a3b01b0b48b842ec7025c5e083c55bee09816c81c8007e8b7e2e4f00d17"
+ },
+ {
+  "id": "Co2_C",
+  "segment": "Co2",
+  "part": "C",
+  "page": 11,
+  "file": "Data_Sheet_5_21359049.pdf",
+  "sha256": "1fb0aa9ccdf72bc788a1c0dbe87e00ec42ea1dc85a9df0d28ebb3e7ad8c37b5c"
+ }
+]

@@ -1,0 +1,3 @@
+# Напечатанные на схемах площади переписаны с растра вручную
+printed: pkg:atlas/printed_areas.csv
+tolerance: 0.05
