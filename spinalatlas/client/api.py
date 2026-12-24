@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import time
 from pathlib import Path
 
@@ -98,6 +99,8 @@ def connect(server: str | None = None) -> Api:
     if server:
         known = next((s for s in connections.load()["servers"] if server in (s["name"], s["url"])), None)
         return Api(known["url"], known["token"], known["verify"]) if known else Api(connections.normal_url(server))
+    if os.environ.get("SPINALATLAS_URL"):  # так курс передаёт свой адрес программам ученика
+        return Api(os.environ["SPINALATLAS_URL"], os.environ.get("SPINALATLAS_TOKEN"))
     ws = workspace()
     secrets = ws / "state" / "secrets.json"
     if secrets.is_file():

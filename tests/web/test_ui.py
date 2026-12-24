@@ -20,6 +20,7 @@ SHOTS = os.environ.get("SPINALATLAS_SHOTS")
 
 
 def start(ws, *extra, env=None):
+    env = {"SPINALATLAS_LEARN": str(ws.parent / "learn"), **(env or {})}
     port, orch = free_port(), free_port()
     (ws / "server.yaml").write_text(f"port: {port}\norchestrator_port: {orch}\ncpu_slots: 2\nnets: false\n" + "".join(extra), encoding="utf-8")
     p = subprocess.Popen([sys.executable, "-m", "spinalatlas", "up"], env={**os.environ, ENV: str(ws), "PYTHONIOENCODING": "utf-8", **(env or {})},
@@ -196,6 +197,7 @@ def test_contour_and_points_on_section(local, page, tmp_path):
     assert len(ring) == 4
     page.get_by_role("link", name="Назад").click()
     page.get_by_role("link", name="Разметка нейронов").click()
+    expect(page.locator(".canvas svg")).to_be_visible()
     page.mouse.click(c[0], c[1])
     page.get_by_role("button", name="Спорная").click()
     page.mouse.click(c[0] + 60, c[1])
@@ -243,3 +245,72 @@ def test_two_people_with_different_rights(browser, tmp_path):
     finally:
         p.kill()
         p.wait()
+
+
+def test_course_quiz_and_code_lesson(local, page):
+    """Ошибка объясняется и исправляется, код запускается и проверяется, успехи видны в программе курса."""
+    from spinalatlas.learn import catalog
+    from tests.learn.solutions import FILES
+    _, url = local
+    units = catalog.load()["units"]
+
+    def answer(uid, wrong=0):
+        for i, q in enumerate(units[uid]["quiz"]):
+            o = next(o for o in q["options"] if bool(o.get("right")) != (i < wrong))
+            page.locator("#quiz fieldset").nth(i).get_by_label(o["text"], exact=True).check()
+        page.get_by_role("button", name="Ответить").click()
+
+    page.goto(url)
+    page.get_by_role("link", name="Курс", exact=True).click()
+    expect(page.get_by_text(re.compile("^Пройдено 0 из"))).to_be_visible()
+    expect(page.get_by_text("не просмотрел гистолог")).to_be_visible()
+    shot(page, "learn")
+    page.get_by_role("link", name=re.compile("^Начать:")).click()
+    expect(page.locator(".lesson figure img").first).to_be_visible()
+    page.wait_for_function("[...document.querySelectorAll('.lesson img')].every(i => { i.loading = 'eager'; return i.complete && i.naturalWidth > 0 })")  # все рисунки нашлись
+    page.locator(".term").first.hover()
+    expect(page.locator(".term-tip:not([hidden])")).to_be_visible()
+    shot(page, "lesson")
+    answer("b1_segments", wrong=1)
+    expect(page.locator(".answer-bad")).to_have_count(1)
+    expect(page.get_by_text("верно", exact=True)).to_have_count(0)
+    answer("b1_segments")
+    expect(page.locator("#quiz .mark-done")).to_be_visible()
+    shot(page, "quiz")
+    page.goto(f"{url}/learn/p2_python")
+    page.get_by_role("button", name="Запустить").click()
+    expect(page.locator(".code-box .log")).to_contain_text("ничего не возвращает", timeout=60000)
+    page.get_by_role("button", name="Проверить").click()
+    expect(page.locator(".line-bad").first).to_be_visible(timeout=60000)
+    page.get_by_role("button", name=re.compile("^Подсказка 1")).click()
+    expect(page.locator(".hints li")).to_have_count(1)
+    box = page.locator(".code-edit")
+    text = box.input_value()
+    for a, b in FILES["p2_python"][1]:
+        assert a in text
+        text = text.replace(a, b)
+    box.fill(text)
+    page.get_by_role("button", name="Запустить").click()  # правка сохраняется сама
+    expect(page.locator(".code-box .log")).to_contain_text("на мм²", timeout=60000)
+    page.get_by_role("button", name="Проверить").click()
+    expect(page.get_by_text("Задание выполнено.")).to_be_visible(timeout=60000)
+    page.locator("#task").scroll_into_view_if_needed()
+    shot(page, "code")
+    answer("p2_python")
+    expect(page.locator("#quiz .mark-done")).to_be_visible()
+    page.goto(f"{url}/learn")
+    expect(page.locator(".unit-done")).to_have_count(2 if page.locator('a[href="/learn/p2_python"]').count() else 1)
+    page.get_by_role("button", name="Разработчик").click()
+    expect(page.locator('a[href="/learn/p2_python"] .unit-done')).to_have_count(1)
+
+
+def test_every_lesson_opens(local, page):
+    from spinalatlas.learn import catalog
+    _, url = local
+    for uid, u in catalog.load()["units"].items():
+        page.goto(f"{url}/learn/{uid}")
+        expect(page.get_by_role("heading", name=u["title"], level=1)).to_be_visible()
+        page.wait_for_function("[...document.querySelectorAll('.lesson img')].every(i => { i.loading = 'eager'; return i.complete && i.naturalWidth > 0 })")
+        left = page.locator(".lesson").first.inner_text()
+        assert not re.search(r"\[\[|\]\]|^:::|\*\*|^\||\[!", left, re.M), (uid, left[:200])  # разметка разобрана целиком
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), uid

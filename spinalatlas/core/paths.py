@@ -25,6 +25,13 @@ def default_workspace() -> Path:
     return Path.home() / "spinalatlas"
 
 
+def learn_root() -> Path:
+    """Папка ученика на его собственной машине: успехи и программы."""
+    if os.environ.get("SPINALATLAS_LEARN"):
+        return Path(os.environ["SPINALATLAS_LEARN"]).expanduser().resolve()
+    return default_workspace().parent / "Learn" if sys.platform == "win32" else Path.home() / "spinalatlas-learn"
+
+
 def workspace() -> Path:
     """Явно выбранное пространство, затем SPINALATLAS_HOME, затем папка с меткой выше текущей, затем папка по умолчанию."""
     if (p := _current.get()) is not None:

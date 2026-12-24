@@ -143,7 +143,7 @@ def client(server: Optional[str] = typer.Option(None, "--server", help="Адре
         import threading
         import webbrowser
         threading.Timer(1.5, webbrowser.open, (f"http://127.0.0.1:{port}",)).start()
-    parts.serve(create_app(), "127.0.0.1", port)
+    parts.serve(create_app(port), "127.0.0.1", port)
 
 
 # --- подключения ---

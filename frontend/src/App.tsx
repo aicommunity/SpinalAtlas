@@ -9,6 +9,8 @@ import { ConnectionsPage } from './pages/Connections';
 import { GrayPage } from './pages/Gray';
 import { JobPage } from './pages/Job';
 import { JobsPage } from './pages/Jobs';
+import { LearnPage } from './pages/Learn';
+import { LessonPage } from './pages/Lesson';
 import { LogsPage } from './pages/Logs';
 import { PointsPage } from './pages/Points';
 import { SectionPage } from './pages/Section';
@@ -36,7 +38,7 @@ function Shell() {
       <div className="brand"><img src="/icon.svg" alt="" width="34" height="34" /><div><strong>SpinalAtlas</strong><span>{t('app.tagline')}</span></div></div>
       <nav>
         {online && <section><h2>{t('nav.work')}</h2>{link('/sections', 'nav.sections')}{link('/jobs', 'nav.jobs')}{link('/atlas', 'nav.atlas')}{link('/checks', 'nav.checks')}</section>}
-        <section><h2>{t('nav.learn')}</h2><a className="nav-link" href="/learn/">{t('nav.course')}</a></section>
+        <section><h2>{t('nav.learn')}</h2>{link('/learn', 'nav.course')}</section>
         <section><h2>{t('nav.system')}</h2>
           {client && link('/connections', 'nav.connections')}{online && link('/workers', 'nav.workers')}
           {can('admin') && me?.auth_required && link('/users', 'nav.users')}{can('admin') && link('/logs', 'nav.logs')}{!client && me?.auth_required && link('/account', 'nav.account')}
@@ -67,7 +69,7 @@ const router = createBrowserRouter([{
     { path: '/', element: <Home /> }, { path: '/sections', element: <SectionsPage /> }, { path: '/sections/:id', element: <SectionPage /> },
     { path: '/sections/:id/gray', element: <GrayPage /> }, { path: '/sections/:id/points', element: <PointsPage /> },
     { path: '/jobs', element: <JobsPage /> }, { path: '/jobs/:id', element: <JobPage /> }, { path: '/atlas', element: <AtlasPage /> }, { path: '/atlas/:id', element: <AtlasEditor /> },
-    { path: '/checks', element: <ChecksPage /> }, { path: '/workers', element: <WorkersPage /> }, { path: '/connections', element: <ConnectionsPage /> },
+    { path: '/learn', element: <LearnPage /> }, { path: '/learn/:id', element: <LessonPage /> }, { path: '/checks', element: <ChecksPage /> }, { path: '/workers', element: <WorkersPage /> }, { path: '/connections', element: <ConnectionsPage /> },
     { path: '/users', element: <UsersPage /> }, { path: '/logs', element: <LogsPage /> }, { path: '/account', element: <AccountPage /> }, { path: '*', element: <Missing /> },
   ],
 }]);

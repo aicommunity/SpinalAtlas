@@ -68,5 +68,10 @@ export const ru = {
   'account.tokens': 'Подключённые программы', 'account.tokensHint': 'Другие копии SpinalAtlas, которые входят от вашего имени.', 'account.none': 'Нет подключённых программ.',
   'log.pick': 'Журнал', 'log.refresh': 'Обновить',
 
+  'learn.intro': 'Короткий курс о спинном мозге кошки, работе в системе и собственных расчётах. Успехи сохраняются на этой машине или на вашей учётной записи.', 'learn.notReviewed': 'Анатомические уроки пока не просмотрел гистолог. Если заметите неточность, сообщите авторам.', 'learn.track': 'Маршрут',
+  'learn.progress': 'Пройдено {n} из {of}', 'learn.start': 'Начать: {title}', 'learn.continue': 'Продолжить: {title}', 'learn.finished': 'Маршрут пройден. Можно выбрать другой.', 'learn.updated': 'урок обновился', 'learn.done': 'пройден', 'learn.minutes': '{n} мин', 'learn.elsewhere': 'на своей машине', 'learn.all': 'Все уроки',
+  'learn.quiz': 'Вопросы', 'learn.quizDone': 'верно', 'learn.answer': 'Ответить', 'learn.task': 'Задание', 'learn.taskDone': 'выполнено', 'learn.taskPassed': 'Задание выполнено.', 'learn.check': 'Проверить', 'learn.hint': 'Подсказка {n} из {of}', 'learn.sample': 'Скачать {name}', 'learn.file': 'Файл', 'learn.run': 'Запустить', 'learn.reset': 'Начать заново', 'learn.resetAsk': 'Вернуть заготовку? Ваша папка сохранится рядом под другим именем.',
+  'learn.exitOk': 'Программа завершилась успешно.', 'learn.exitBad': 'Программа завершилась с кодом {n}.', 'learn.folder': 'Файлы лежат в папке {path}: их можно открыть и в своём редакторе.',
+
   'form.default': 'По умолчанию {v}', 'form.empty': 'не задано', 'form.number': 'Введите число', 'form.min': 'не меньше {v}', 'form.max': 'не больше {v}', 'form.more': 'больше {v}', 'form.less': 'меньше {v}', 'form.required': 'Заполните поле',
 };

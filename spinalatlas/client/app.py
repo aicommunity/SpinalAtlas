@@ -14,6 +14,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import __version__
+from ..core.paths import learn_root
+from ..learn.routes import PracticeError, make_router
 from ..server import web
 from . import connections
 
@@ -29,7 +31,7 @@ class NewConnection(BaseModel):
     verify: bool = True
 
 
-def create_app() -> FastAPI:
+def create_app(port: int = 8430) -> FastAPI:
     @asynccontextmanager
     async def life(app: FastAPI):
         app.state.http = {}
@@ -65,6 +67,18 @@ def create_app() -> FastAPI:
     @app.delete("/api/v1/local/connections/{name}", status_code=204)
     def remove(name: str):
         connections.remove(name)
+
+    @app.exception_handler(PracticeError)
+    async def practice_error(_, e):
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+
+    def learner() -> dict:
+        """Успехи не зависят от выбранного сервера; имя на нём нужно, чтобы проверка узнавала правки ученика."""
+        c = connections.current()
+        return {"name": "локально", "server_name": (c and c["user"]) or "локально"}
+
+    # Курс работает на этой машине и без сервера, поэтому стоит раньше пересылки
+    app.include_router(make_router(app, learn_root(), learner, True, lambda: {"SPINALATLAS_URL": f"http://127.0.0.1:{port}"}), prefix="/api/v1")
 
     def upstream(verify: bool) -> httpx.AsyncClient:
         if verify not in app.state.http:

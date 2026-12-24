@@ -12,11 +12,13 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
 from .. import __version__
-from ..core.paths import init_workspace
+from ..core.paths import init_workspace, learn_root
+from ..learn.routes import PracticeError, make_router
 from ..orchestrator.secrets import internal_token
 from ..orchestrator.store import QueueError
 from ..service.settings import Settings
 from . import web
+from .access import observer
 from .accounts import AccountError, Accounts, Throttle
 from .atlas_edit import AtlasEdits, EditError
 from .routes import atlas, auth, jobs, sections, system
@@ -69,11 +71,15 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     secret = json.loads((workspace / "state" / "secrets.json").read_text(encoding="utf-8"))["session"]
     app.add_middleware(SessionMiddleware, secret_key=secret, session_cookie=f"spinalatlas_{settings.port}", max_age=14 * 86400, same_site="lax", https_only=bool(settings.ssl_certfile))
 
-    for kind in (SectionError, EditError, QueueError):
+    for kind in (SectionError, EditError, QueueError, PracticeError):
         app.add_exception_handler(kind, _known)
     app.add_exception_handler(AccountError, lambda _, e: JSONResponse({"detail": str(e)}, status_code=422))
     for part in (auth, sections, jobs, atlas, system):
         app.include_router(part.router, prefix="/api/v1")
+    # Программы учеников запускаются, только если сервер открыт на этой же машине и им пользуется её хозяин
+    here = settings.local and not settings.auth_required
+    root = learn_root() if here else workspace / "state" / "learn"
+    app.include_router(make_router(app, root, observer, here, lambda: {"SPINALATLAS_URL": settings.url, "SPINALATLAS_TOKEN": token}), prefix="/api/v1")
     web.pages(app)
     return app
 

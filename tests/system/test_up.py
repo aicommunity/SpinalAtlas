@@ -18,7 +18,7 @@ def system(tmp_path_factory):
     ws = init_workspace(root / "Рабочее пространство")
     port, orch = free_port(), free_port()
     (ws / "server.yaml").write_text(f"port: {port}\norchestrator_port: {orch}\ncpu_slots: 1\nnets: false\n", encoding="utf-8")
-    env = {**os.environ, ENV: str(ws), "SPINALATLAS_CONFIG": str(root / "config"), "PYTHONIOENCODING": "utf-8"}
+    env = {**os.environ, ENV: str(ws), "SPINALATLAS_CONFIG": str(root / "config"), "SPINALATLAS_LEARN": str(root / "learn"), "PYTHONIOENCODING": "utf-8"}
     p = subprocess.Popen([sys.executable, "-m", "spinalatlas", "up"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     url = f"http://127.0.0.1:{port}"
 
