@@ -33,7 +33,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-worker = ["torch>=2.4", "cellpose>=4.0.6", "onnxruntime>=1.18"]
+worker = ["torch>=2.4", "cellpose>=4.0.6", "onnxruntime>=1.18", "stardist>=0.9.1"]
 desktop = ["napari[pyqt6]>=0.5"]
 build = ["pymupdf>=1.24", "cadquery-ocp>=7.7"]
 dev = ["pytest>=8", "ruff>=0.9", "Markdown>=3.7", "build>=1.2"]

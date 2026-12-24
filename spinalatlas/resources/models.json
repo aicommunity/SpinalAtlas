@@ -1,0 +1,20 @@
+{
+ "cellpose": {
+  "title": "Cellpose-SAM",
+  "file": "cpsam_v2",
+  "size": 1233586851,
+  "sha256": "0f1cc3f7ecdd8a037a57c6c48d9d8921391be4cbce3fa9f13c3e3a2e1253c667",
+  "url": "https://huggingface.co/mouseland/cellpose-sam/resolve/main/cpsam_v2",
+  "license": "BSD-3-Clause; обучающие данные CC BY-NC, поэтому только для некоммерческой работы",
+  "source": "Pachitariu, Rariden, Stringer, 2025, doi:10.1101/2025.04.28.651001"
+ },
+ "stardist": {
+  "title": "StarDist 2D_versatile_he",
+  "file": "stardist-he.onnx",
+  "size": 5733775,
+  "sha256": "98d6b195398f135530e26653e0241cbeea2519453bdc08f660d54adedf69da11",
+  "url": null,
+  "license": "BSD-3-Clause",
+  "source": "Schmidt et al., MICCAI 2018; Weigert, Schmidt, 2022"
+ }
+}
