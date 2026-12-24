@@ -89,3 +89,30 @@ def test_service_name_is_checked(monkeypatch, tmp_path):
     assert p.read_text(encoding="utf-8") == "SPINALATLAS_WORKER_TOKEN=saw_1\n"
     if os.name == "posix":
         assert p.stat().st_mode & 0o77 == 0
+
+
+def test_https_server_and_client(tmp_path):
+    """Система по HTTPS с самоподписанным сертификатом: клиент отказывается, пока проверка сертификата не отключена."""
+    import shutil
+    openssl = shutil.which("openssl") or next((p for p in ("C:/Program Files/Git/usr/bin/openssl.exe", "C:/Program Files/Git/mingw64/bin/openssl.exe") if os.path.exists(p)), None)
+    if not openssl:
+        pytest.skip("нет openssl")
+    ws = init_workspace(tmp_path / "ws")
+    crt, key = tmp_path / "s.crt", tmp_path / "s.key"
+    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(crt), "-days", "2", "-subj", "/CN=localhost",
+                    "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True, env={**os.environ, "MSYS_NO_PATHCONV": "1"})
+    (ws / "server.yaml").write_text(f"port: {free_port()}\norchestrator_port: {free_port()}\ncpu_slots: 1\nnets: false\nssl_certfile: '{crt.as_posix()}'\nssl_keyfile: '{key.as_posix()}'\n", encoding="utf-8")
+    p, d = launcher(ws)
+    try:
+        assert d["url"].startswith("https://")
+        assert httpx.get(d["url"] + "/api/v1/health", verify=str(crt)).status_code == 200
+        env = {**os.environ, "SPINALATLAS_CONFIG": str(tmp_path / "c"), "PYTHONIOENCODING": "utf-8"}
+        add = [sys.executable, "-m", "spinalatlas", "connection", "add", d["url"], "--name", "tls"]
+        assert subprocess.run(add, env=env, capture_output=True).returncode != 0
+        r = subprocess.run([*add, "--insecure"], env=env, capture_output=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        r = subprocess.run([sys.executable, "-m", "spinalatlas", "status", "--server", "tls"], env=env, capture_output=True)
+        assert r.returncode == 0 and "https://" in r.stdout.decode("utf-8"), r.stderr
+    finally:
+        p.stdin.close()
+        assert p.wait(40) == 0
