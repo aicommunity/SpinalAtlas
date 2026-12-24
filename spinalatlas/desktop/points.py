@@ -14,9 +14,11 @@ HELP = """Зелёные — уверенные клетки, голубые —
 
 def setup(viewer, tile: str, config: str = "configs/neurons.yaml") -> dict:
     cfg = io.load_yaml(config)
+    if str(cfg["labels"]).endswith(".json"):
+        raise SystemExit("эта разметка правится в браузере: Срезы → Разметка нейронов")
     (x, y), n = cfg["tiles"][tile]["xy"], cfg["size"]
     viewer.add_image(io.imread(cfg["image"])[y:y + n, x:x + n, ::-1], name="снимок", rgb=True)
-    pts, sure = evalneu.labels(cfg["labels"]).get(tile, (np.empty((0, 2)), np.empty(0, bool)))
+    pts, sure = evalneu.labels(cfg).get(tile, (np.empty((0, 2)), np.empty(0, bool)))
     layers = {k: viewer.add_points(pts[m][:, ::-1], name=t, size=9, face_color=c, ndim=2)
               for k, t, m, c in ((1, "уверенные", sure, "lime"), (0, "спорные", ~sure, "deepskyblue"))}
     return {"tile": tile, "path": cfg["labels"], "layers": layers}

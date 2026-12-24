@@ -47,6 +47,6 @@ def test_label_editor_changes_only_its_tile(tmp_path):
     s = points.setup(ViewerModel(), "A", tmp_path / "c.yaml")
     s["layers"][1].add(np.array([[40, 7]]))
     assert points.save(s) == 3
-    got = evalneu.labels(tmp_path / "l.csv")
+    got = evalneu.labels({"labels": tmp_path / "l.csv"})
     assert sorted(map(tuple, got["A"][0][got["A"][1]])) == [(7, 40), (10, 20)] and got["A"][0][~got["A"][1]].tolist() == [[30, 5]]
     assert got["B"][0].tolist() == [[1, 2]]
