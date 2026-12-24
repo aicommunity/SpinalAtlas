@@ -1,0 +1,91 @@
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+type Listener = () => void;
+const onUnauthorized = new Set<Listener>();
+export const watchUnauthorized = (f: Listener) => { onUnauthorized.add(f); return () => { onUnauthorized.delete(f); }; };
+
+function explain(detail: unknown, fallback: string): string {
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) return detail.map((d) => `${(d.loc ?? []).slice(1).join('.')}: ${d.msg}`).join('; ');
+  return fallback;
+}
+
+export async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  let res: Response;
+  const form = body instanceof FormData;
+  try {
+    res = await fetch(`/api/v1${path}`, {
+      method, signal, credentials: 'same-origin',
+      headers: body !== undefined && !form ? { 'Content-Type': 'application/json' } : undefined,
+      body: body === undefined ? undefined : form ? body : JSON.stringify(body),
+    });
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e;
+    throw new ApiError(0, 'offline');
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && !path.startsWith('/auth/')) onUnauthorized.forEach((f) => f());
+    throw new ApiError(res.status, explain((data as { detail?: unknown }).detail, res.statusText));
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const get = <T,>(path: string, signal?: AbortSignal) => call<T>('GET', path, undefined, signal);
+export const post = <T,>(path: string, body: unknown = {}) => call<T>('POST', path, body);
+export const put = <T,>(path: string, body: unknown) => call<T>('PUT', path, body);
+export const patch = <T,>(path: string, body: unknown) => call<T>('PATCH', path, body);
+export const del = <T = void,>(path: string) => call<T>('DELETE', path);
+export const url = (path: string) => `/api/v1${path}`;
+
+export type Role = 'observer' | 'researcher' | 'admin';
+export interface User { name: string; role: Role; must_change: boolean }
+export interface Me { auth_required: boolean; user: User | null; roles: Record<Role, string> }
+export interface Connection { name: string; url: string; user: string | null; role: Role | null; verify: boolean }
+export interface Health { version: string; mode: 'server' | 'client'; auth_required: boolean; server?: Connection | null }
+export type Stain = '' | 'myelin' | 'neun' | 'other';
+export interface SectionMeta {
+  name: string; animal: string; stain: Stain; um_per_px: number | null; segment: string; quarter_turns: number; note: string;
+}
+export interface Section extends SectionMeta {
+  id: string; image: string; width: number; height: number; original_name: string; created_by: string; created_at: number;
+  has_gray: boolean; has_points: boolean;
+}
+export type JobState = 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+export interface Job {
+  id: string; seq: number; type: string; title: string; params: Record<string, unknown>; state: JobState; progress: number; stage: string;
+  error: string | null; result: Record<string, unknown> | null; section: string | null; group_id: string | null; depends_on: string[];
+  created_by: string; created_at: number; started_at: number | null; finished_at: number | null; attempt: number; worker_name: string | null; cancel: boolean;
+}
+export interface JsonSchema {
+  type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]; anyOf?: JsonSchema[]; const?: unknown;
+  properties?: Record<string, JsonSchema>; required?: string[]; minimum?: number; maximum?: number; exclusiveMinimum?: number; exclusiveMaximum?: number;
+  maxLength?: number; format?: string;
+}
+export interface Pipeline { name: string; title: string; stain: Stain; about: string; params: JsonSchema; cells: JsonSchema | null }
+export interface FileEntry { path: string; size: number }
+export type XY = [number, number];
+export interface RegionName { name: string; color: string; title: string }
+export interface Region extends RegionName { polygon: XY[] }
+export interface AtlasRow {
+  id: string; segment: string; part: 'R' | 'M' | 'C'; gray_mm2: number; edited: boolean; status: string; reviewed: boolean; author: string | null; updated_at: number | null;
+}
+export interface AtlasPosition {
+  id: string; segment: string; part: 'R' | 'M' | 'C'; outline: XY[]; lines: XY[][]; virtual: XY[][]; labels: [string, number, number][]; regions: Region[];
+  status: string; reviewed: boolean; author: string | null; updated_at: number | null; revision: number; edited: boolean; names: RegionName[]; problems?: string[];
+}
+export interface CheckRow { name: string; value: unknown; low: number | null; high: number | null; ok: boolean | null }
+export interface Check {
+  name: string; title: string; about: string; needs: string; ready: boolean; active: string | null;
+  last: { rows: CheckRow[]; failed: number; limits: number; job: string; finished_at: number } | null;
+}
+export interface Worker {
+  id: string; name: string; host: string; caps: string[]; info: Record<string, string | number | null>; remote: boolean; online: boolean; last_seen: number; jobs: string[];
+}
+export interface Status {
+  version: string; workspace: string; disk_free: number; sections: number; queue_error?: string;
+  queue: { counts: Partial<Record<JobState, number>>; workers: Worker[] } | null;
+}

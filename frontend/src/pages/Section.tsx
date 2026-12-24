@@ -1,0 +1,94 @@
+import { useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { del, get, post, put, url, type Job, type Pipeline, type Section, type SectionMeta, type Status } from '../api';
+import { num, useT, type Key } from '../i18n';
+import { SchemaForm, valid, type Values } from '../SchemaForm';
+import { useSession } from '../session';
+import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
+import { JobTable } from './Jobs';
+import { MetaFields } from './Sections';
+
+const meta = ({ name, animal, stain, um_per_px, segment, quarter_turns, note }: Section): SectionMeta => ({ name, animal, stain, um_per_px, segment, quarter_turns, note });
+
+function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: Job[]; onClose: () => void; onDone: () => void }) {
+  const t = useT();
+  const { ok, fail } = useNotice();
+  const list = useLoad((s) => get<Pipeline[]>('/pipelines', s), []);
+  const status = useLoad((s) => get<Status>('/status', s), []);
+  const cells = jobs.filter((j) => j.type === 'cells.segment' && j.state === 'done');
+  const [chosen, setChosen] = useState('');
+  const [params, setParams] = useState<Values>({});
+  const [cellParams, setCellParams] = useState<Values>({});
+  const [cellsJob, setCellsJob] = useState(cells[0]?.id ?? '');
+  const [busy, setBusy] = useState(false);
+  const first = useMemo(() => list.data?.find((p) => p.stain === section.stain && (p.name !== 'neurons' || !cells.length))?.name ?? list.data?.[0]?.name ?? '', [list.data]); // eslint-disable-line
+  const p = list.data?.find((q) => q.name === (chosen || first));
+  const nets = status.data?.queue?.workers.some((w) => w.online && w.caps.includes('nets'));
+  const good = !!p && valid(p.params, params, t) && (!p.cells || valid(p.cells, cellParams, t)) && (p.name !== 'neurons-from-cells' || !!cellsJob);
+  const start = async () => {
+    setBusy(true);
+    try {
+      await post(`/sections/${section.id}/process`, { pipeline: p!.name, params, cells: cellParams, cells_job: cellsJob || null });
+      ok(t('process.queued')); onDone();
+    } catch (e) { fail(e); setBusy(false); }
+  };
+  return <Dialog title={t('process.title')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" disabled={!good || busy} onClick={() => void start()}>{t('process.start')}</Button></>}>
+    <Loaded state={list}>{(all) => <>
+      <fieldset className="choices"><legend>{t('process.what')}</legend>{all.map((q) => <label key={q.name} className="choice">
+        <input type="radio" name="pipeline" checked={p?.name === q.name} onChange={() => setChosen(q.name)} /><span><strong>{q.title}</strong><br /><span className="hint">{q.about}</span></span></label>)}</fieldset>
+      {p && section.stain && section.stain !== p.stain && <p className="warning">{t('process.stainWarn', { stain: t(`stain.${section.stain}` as Key) })}</p>}
+      {p?.stain === 'neun' && !section.has_gray && <p className="warning">{t('process.grayAuto')} <Link to={`/sections/${section.id}/gray`}>{t('section.gray')}</Link></p>}
+      {p?.name === 'neurons' && status.data && !nets && <p className="warning">{t('process.noNets')}</p>}
+      {p?.name === 'neurons-from-cells' && (cells.length ? <Field label={t('process.fromJob')}><select value={cellsJob} onChange={(e) => setCellsJob(e.target.value)}>
+        {cells.map((j) => <option key={j.id} value={j.id}>{`№ ${j.seq}: ${j.result?.cells ?? '?'}`}</option>)}</select></Field> : <p className="problem">{t('process.noCells')}</p>)}
+      {p && <details key={p.name}><summary>{t('process.more')}</summary>
+        {p.cells && <><h3>{t('process.cells')}</h3><SchemaForm schema={p.cells} values={cellParams} onChange={setCellParams} /><h3>{t('process.main')}</h3></>}
+        <SchemaForm schema={p.params} values={params} onChange={setParams} />
+      </details>}
+    </>}</Loaded>
+  </Dialog>;
+}
+
+export function SectionPage() {
+  const { id = '' } = useParams();
+  const t = useT();
+  const go = useNavigate();
+  const { can } = useSession();
+  const { ok, fail } = useNotice();
+  const section = useLoad((s) => get<Section>(`/sections/${id}`, s), [id]);
+  const jobs = useLoad((s) => get<Job[]>(`/jobs?section=${id}`, s), [id], (r) => (r.some((j) => ['waiting', 'queued', 'running'].includes(j.state)) ? 1500 : 10000));
+  const [open, setOpen] = useState<'edit' | 'process' | ''>('');
+  const [draft, setDraft] = useState<SectionMeta>();
+  return <Loaded state={section}>{(s) => <Page title={s.name} actions={can('researcher') && <>
+      <Button onClick={() => { setDraft(meta(s)); setOpen('edit'); }}>{t('section.edit')}</Button>
+      <Button kind="main" onClick={() => setOpen('process')}>{t('section.process')}</Button></>}>
+    <div className="split">
+      <a href={url(`/sections/${id}/image?turns=${s.quarter_turns}`)} target="_blank" rel="noreferrer"><img className="photo" src={url(`/sections/${id}/image?width=1200&turns=${s.quarter_turns}`)} alt={s.name} /></a>
+      <div>
+        <dl className="facts">
+          <dt>{t('section.stain')}</dt><dd>{t(`stain.${s.stain}` as Key)}</dd>
+          <dt>{t('section.animal')}</dt><dd>{s.animal || t('unknown')}</dd>
+          <dt>{t('section.segment')}</dt><dd>{s.segment || t('unknown')}</dd>
+          <dt>{t('section.scale')}</dt><dd>{s.um_per_px ? num(s.um_per_px, 3) : t('unknown')}</dd>
+          <dt>{t('section.size')}</dt><dd>{num(s.width)} × {num(s.height)}</dd>
+          <dt>{t('section.file')}</dt><dd>{s.original_name}</dd>
+          <dt>{t('section.by')}</dt><dd>{s.created_by}</dd>
+        </dl>
+        {s.note && <p className="note">{s.note}</p>}
+        <h2>{t('section.markup')}</h2>
+        <ul className="plain">
+          <li><Link to={`/sections/${id}/gray`}>{t('section.gray')}</Link> <span className="hint">{s.has_gray ? t('section.has') : t('section.hasNot')}</span></li>
+          <li><Link to={`/sections/${id}/points`}>{t('section.points')}</Link> <span className="hint">{s.has_points ? t('section.has') : t('section.hasNot')}</span></li>
+        </ul>
+      </div>
+    </div>
+    <h2>{t('section.jobs')}</h2>
+    <Loaded state={jobs}>{(all) => all.length ? <JobTable jobs={all} bare /> : <p className="empty">{t('section.noJobs')}</p>}</Loaded>
+    {open === 'process' && <Process section={s} jobs={jobs.data ?? []} onClose={() => setOpen('')} onDone={() => { setOpen(''); jobs.reload(); }} />}
+    {open === 'edit' && draft && <Dialog title={t('section.edit')} onClose={() => setOpen('')} actions={<>
+      <Button kind="danger" onClick={() => { if (confirm(t('section.deleteAsk', { name: s.name }))) del(`/sections/${id}`).then(() => go('/sections'), fail); }}>{t('delete')}</Button><span className="grow" />
+      <Button onClick={() => setOpen('')}>{t('cancel')}</Button>
+      <Button kind="main" disabled={!draft.name.trim()} onClick={() => put(`/sections/${id}`, draft).then(() => { ok(t('saved')); setOpen(''); section.reload(); }, fail)}>{t('save')}</Button></>}>
+      <MetaFields value={draft} onChange={setDraft} /></Dialog>}
+  </Page>}</Loaded>;
+}

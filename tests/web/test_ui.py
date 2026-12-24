@@ -1,0 +1,245 @@
+"""Сценарии в настоящем браузере: python -m playwright install chromium"""
+import os
+import re
+import subprocess
+import sys
+
+import httpx
+import pytest
+
+from spinalatlas.core import io, synthetic
+from spinalatlas.core.paths import ENV, init_workspace
+from spinalatlas.server.accounts import Accounts
+from tests.system.test_worker import free_port, wait
+
+pytest.importorskip("playwright")
+from playwright.sync_api import expect, sync_playwright  # noqa: E402
+
+pytestmark = pytest.mark.browser
+SHOTS = os.environ.get("SPINALATLAS_SHOTS")
+
+
+def start(ws, *extra, env=None):
+    port, orch = free_port(), free_port()
+    (ws / "server.yaml").write_text(f"port: {port}\norchestrator_port: {orch}\ncpu_slots: 2\nnets: false\n" + "".join(extra), encoding="utf-8")
+    p = subprocess.Popen([sys.executable, "-m", "spinalatlas", "up"], env={**os.environ, ENV: str(ws), "PYTHONIOENCODING": "utf-8", **(env or {})},
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    url = f"http://127.0.0.1:{port}"
+
+    def ready():
+        assert p.poll() is None
+        try:
+            return httpx.get(f"{url}/api/v1/health", timeout=2).status_code == 200
+        except httpx.TransportError:
+            return False
+    wait(ready, 60)
+    return p, url
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        yield b
+        b.close()
+
+
+@pytest.fixture(scope="module")
+def local(tmp_path_factory):
+    ws = init_workspace(tmp_path_factory.mktemp("ui") / "ws")
+    p, url = start(ws)
+    yield ws, url
+    p.kill()
+    p.wait()
+
+
+@pytest.fixture
+def page(browser):
+    c = browser.new_context(viewport={"width": 1440, "height": 900}, locale="ru-RU", color_scheme="light")
+    pg = c.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" and "Failed to load resource" not in m.text else None)
+    pg.set_default_timeout(15000)
+    yield pg
+    c.close()
+    assert not errors, errors
+
+
+def shot(page, name):
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/{name}.png")
+
+
+def test_section_from_upload_to_report(local, page, tmp_path):
+    ws, url = local
+    io.imwrite(tmp_path / "срез.png", synthetic.section("L4_M", "myelin", 3)[0])
+    page.goto(url)
+    expect(page.get_by_text("Срезов пока нет")).to_be_visible()
+    page.get_by_role("button", name="Загрузить снимок").click()
+    page.get_by_label("Файл снимка").set_input_files(tmp_path / "срез.png")
+    expect(page.get_by_label("Название")).to_have_value("срез")
+    page.get_by_label("Название").fill("Учебный L4")
+    page.get_by_label("Окраска").select_option("myelin")
+    page.get_by_label("Масштаб").fill("4,0")
+    shot(page, "upload")
+    page.get_by_role("dialog").get_by_role("button", name="Загрузить снимок").click()
+    expect(page.get_by_role("heading", name="Учебный L4")).to_be_visible()
+    page.get_by_role("button", name="Обработать").click()
+    d = page.get_by_role("dialog")
+    expect(d.get_by_role("radio", name=re.compile("Карта пластин"))).to_be_checked()  # окраска подсказывает конвейер
+    d.get_by_text("Параметры").click()
+    d.get_by_label("Сколько вариантов уровня").fill("99")
+    expect(d.get_by_role("button", name="Поставить в очередь")).to_be_disabled()
+    d.get_by_label("Сколько вариантов уровня").fill("2")
+    shot(page, "process")
+    d.get_by_role("button", name="Поставить в очередь").click()
+    page.get_by_role("link", name="Учебный L4: карта пластин").click()
+    expect(page.get_by_text("готово", exact=True)).to_be_visible(timeout=60000)
+    expect(page.frame_locator("iframe").get_by_role("heading", name=re.compile("уровень среза"))).to_be_visible()
+    shot(page, "report")
+    with page.expect_download() as f:
+        page.get_by_role("link", name="Скачать всё").click()
+    assert f.value.suggested_filename.endswith(".zip")
+    assert httpx.get(f"{url}/api/v1/sections").json()[0]["um_per_px"] == 4.0
+
+
+def test_job_can_be_stopped_and_repeated(local, page):
+    _, url = local
+    j = httpx.post(f"{url}/api/v1/jobs", json={"items": [{"type": "system.selftest", "title": "Долгая", "params": {"seconds": 300}}]}).json()[0]
+    page.goto(f"{url}/jobs")
+    page.get_by_role("link", name="Долгая").click()
+    expect(page.locator(".log")).to_contain_text("шаг 1", timeout=20000)
+    page.get_by_role("button", name="Остановить").click()
+    expect(page.get_by_text("отменено", exact=True)).to_be_visible(timeout=20000)
+    page.get_by_role("button", name="Повторить").click()
+    expect(page.get_by_text("идёт", exact=True)).to_be_visible(timeout=20000)
+    httpx.post(f"{url}/api/v1/jobs/{j['id']}/cancel")
+
+
+def screen(page, pid, url, x, y):
+    """Точка страницы атласа -> точка экрана, по настоящему преобразованию слоя."""
+    m = page.locator(".canvas svg > g").evaluate("g => { const m = g.getScreenCTM(); return [m.a, m.e, m.f]; }")
+    return x * m[0] + m[1], y * m[0] + m[2]
+
+
+def test_atlas_edit_draw_undo_and_review(local, page):
+    ws, url = local
+    page.goto(f"{url}/atlas")
+    expect(page.get_by_text("Проверено 0 из 84")).to_be_visible()
+    page.locator('a[href="/atlas/L5_C"]').click()
+    expect(page.get_by_text("Замечаний нет")).to_be_visible()
+    shot(page, "atlas")
+    p = httpx.get(f"{url}/api/v1/atlas/L5_C").json()
+    ix = min((r for r in p["regions"] if r["name"] == "IX"), key=lambda r: abs(max(q[1] for q in r["polygon"]) - min(q[1] for q in r["polygon"])))
+    label = next(q for q in p["labels"] if q[0] == "VII")
+    # выбрать линию щелчком и удалить: области сливаются, проверка это замечает
+    line = max((q for q in p["lines"] if q[0] != q[-1]), key=len)
+    a = screen(page, "L5_C", url, *line[len(line) // 2])
+    page.mouse.click(*a)
+    expect(page.locator(".border.picked")).to_have_count(1)
+    page.keyboard.press("Delete")
+    expect(page.locator(".problems li").first).to_be_visible()
+    expect(page.get_by_role("button", name="Проверено, сохранить")).to_be_disabled()
+    page.keyboard.press("Control+z")
+    expect(page.get_by_text("Замечаний нет")).to_be_visible()
+    # новое ядро: замкнутая линия и подпись
+    page.get_by_role("button", name="Условная линия").click()
+    cx, cy = label[1] + 85, label[2] - 5  # свободное место внутри VII
+    for dx, dy in ((-20, -20), (20, -20), (20, 20), (-20, 20), (-20, -20)):
+        page.mouse.click(*screen(page, "L5_C", url, cx + dx, cy + dy))
+    expect(page.locator(".border-virtual:not(.drafting)")).to_have_count(len(p["virtual"]) + 1)
+    page.get_by_role("button", name="Подпись").click()
+    page.get_by_label("Имя области").select_option("CN")
+    page.mouse.click(*screen(page, "L5_C", url, cx, cy))
+    expect(page.get_by_text("Замечаний нет")).to_be_visible()
+    page.get_by_role("button", name="Проверено, сохранить").click()
+    expect(page.get_by_text("проверено", exact=True)).to_be_visible()
+    saved = httpx.get(f"{url}/api/v1/atlas/L5_C").json()
+    assert saved["reviewed"] and "CN" in {r["name"] for r in saved["regions"]} and len(saved["regions"]) == len(p["regions"]) + 1 and ix
+    page.get_by_role("link", name="Атлас").click()
+    expect(page.get_by_text("Проверено 1 из 84")).to_be_visible()
+
+
+def test_leaving_with_changes_asks(local, page):
+    _, url = local
+    page.goto(f"{url}/atlas/L6_R")
+    expect(page.get_by_text("Замечаний нет")).to_be_visible()
+    page.get_by_role("button", name="Подпись").click()
+    page.mouse.click(700, 500)
+    expect(page.locator(".problems li").first).to_be_visible()
+    asked = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    page.get_by_role("link", name="Срезы").click()
+    page.wait_for_timeout(300)
+    assert asked and page.url.endswith("/atlas/L6_R")
+    page.once("dialog", lambda d: d.accept())
+    page.get_by_role("link", name="Срезы").click()
+    expect(page.get_by_role("heading", name="Срезы")).to_be_visible()
+
+
+def test_contour_and_points_on_section(local, page, tmp_path):
+    ws, url = local
+    io.imwrite(tmp_path / "neun.png", synthetic.section("L5_M", "neun", 1)[0])
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("neun.png", (tmp_path / "neun.png").read_bytes())}, data={"meta": '{"name": "Клетки", "stain": "neun"}'}).json()
+    page.goto(f"{url}/sections/{s['id']}/gray")
+    b = page.locator(".canvas svg").bounding_box()
+    c = (b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+    for dx, dy in ((-120, -90), (120, -90), (140, 100)):
+        page.mouse.click(c[0] + dx, c[1] + dy)
+    expect(page.locator(".warning", has_text="Контур не замкнут")).to_be_visible()
+    page.mouse.dblclick(c[0] - 140, c[1] + 100)
+    expect(page.locator(".border-gray.filled")).to_have_count(1)
+    page.get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
+    ring = httpx.get(f"{url}/api/v1/sections/{s['id']}/gray").json()["xy"]
+    assert len(ring) == 4
+    page.get_by_role("link", name="Назад").click()
+    page.get_by_role("link", name="Разметка нейронов").click()
+    page.mouse.click(c[0], c[1])
+    page.get_by_role("button", name="Спорная").click()
+    page.mouse.click(c[0] + 60, c[1])
+    expect(page.get_by_text("уверенных 1, спорных 1")).to_be_visible()
+    page.mouse.click(c[0], c[1])  # второй щелчок убирает точку
+    expect(page.get_by_text("уверенных 0, спорных 1")).to_be_visible()
+    page.get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
+    assert [p["sure"] for p in httpx.get(f"{url}/api/v1/sections/{s['id']}/points").json()["points"]] == [False]
+
+
+def test_two_people_with_different_rights(browser, tmp_path):
+    ws = init_workspace(tmp_path / "net")
+    a = Accounts(ws / "state")
+    a.create("Анна", "пароль Анны", "researcher", must_change=False)
+    a.create("Борис", "временный", "observer")
+    a.create("шеф", "пароль шефа", "admin", must_change=False)
+    a.close()
+    p, url = start(ws, "auth: true\n")
+    try:
+        one, two = (browser.new_context(locale="ru-RU").new_page() for _ in range(2))
+        for q in (one, two):
+            q.set_default_timeout(15000)
+            q.goto(url)
+        one.get_by_label("Имя").fill("Анна")
+        one.get_by_label("Пароль").fill("не тот")
+        one.get_by_role("button", name="Войти").click()
+        expect(one.get_by_text("неверное имя или пароль")).to_be_visible()
+        one.get_by_label("Пароль").fill("пароль Анны")
+        one.get_by_role("button", name="Войти").click()
+        expect(one.get_by_role("button", name="Загрузить снимок")).to_be_visible()
+        two.get_by_label("Имя").fill("Борис")
+        two.get_by_label("Пароль").fill("временный")
+        two.get_by_role("button", name="Войти").click()
+        two.get_by_label("Прежний пароль").fill("временный")
+        two.get_by_label("Новый пароль").fill("свой пароль")
+        two.get_by_role("button", name="Сменить пароль").click()
+        expect(two.get_by_text("Срезов пока нет")).to_be_visible()
+        expect(two.get_by_role("button", name="Загрузить снимок")).to_have_count(0)
+        two.goto(f"{url}/atlas/L4_M")
+        expect(two.get_by_text("нет прав на правку")).to_be_visible()
+        httpx.post(f"{url}/api/v1/auth/login", json={"name": "шеф", "password": "пароль шефа"}).raise_for_status()
+        one.get_by_role("button", name="Выйти").click()
+        expect(one.get_by_role("button", name="Войти")).to_be_visible()
+    finally:
+        p.kill()
+        p.wait()

@@ -1,0 +1,104 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { ApiError, type JobState } from './api';
+import { useT, type Key } from './i18n';
+
+export function Button({ kind = 'plain', small, className = '', type = 'button', ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: 'main' | 'plain' | 'danger' | 'quiet'; small?: boolean }) {
+  return <button type={type} className={`btn btn-${kind}${small ? ' btn-small' : ''} ${className}`} {...rest} />;
+}
+
+export function Page({ title, actions, children, wide }: { title: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean }) {
+  return <div className={wide ? 'page page-wide' : 'page'}>
+    <header className="page-head"><h1>{title}</h1>{actions && <div className="actions">{actions}</div>}</header>
+    {children}
+  </div>;
+}
+
+export function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: ReactNode }) {
+  return <label className="field"><span className="field-label">{label}</span>{children}
+    {error ? <span className="field-error">{error}</span> : hint ? <span className="field-hint">{hint}</span> : null}</label>;
+}
+
+export function StateMark({ state }: { state: JobState }) {
+  const t = useT();
+  return <span className={`mark mark-${state}`}>{t(`state.${state}` as Key)}</span>;
+}
+
+export function Dialog({ title, onClose, children, actions }: { title: string; onClose: () => void; children: ReactNode; actions?: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const t = useT();
+  useEffect(() => { const d = ref.current!; if (!d.open) d.showModal?.(); return () => d.close?.(); }, []);
+  return <dialog ref={ref} className="dialog" onCancel={(e) => { e.preventDefault(); onClose(); }}>
+    <header><h2>{title}</h2><Button kind="quiet" small onClick={onClose} aria-label={t('close')}>✕</Button></header>
+    <div className="dialog-body">{children}</div>
+    {actions && <footer>{actions}</footer>}
+  </dialog>;
+}
+
+type Notice = { id: number; text: string; bad: boolean };
+const Notices = createContext<{ ok: (s: string) => void; fail: (e: unknown) => void }>({ ok: () => {}, fail: () => {} });
+export const useNotice = () => useContext(Notices);
+
+export function NoticeProvider({ children }: { children: ReactNode }) {
+  const [list, setList] = useState<Notice[]>([]);
+  const t = useT();
+  const n = useRef(0);
+  const push = useCallback((text: string, bad: boolean) => {
+    const id = ++n.current;
+    setList((l) => [...l.filter((q) => q.text !== text), { id, text, bad }]);
+    setTimeout(() => setList((l) => l.filter((q) => q.id !== id)), bad ? 9000 : 3000);
+  }, []);
+  const ok = useCallback((s: string) => push(s, false), [push]);
+  const fail = useCallback((e: unknown) => push(errorText(e, t('app.offline')), true), [push, t]);
+  return <Notices.Provider value={{ ok, fail }}>{children}
+    <div className="notices" aria-live="polite">{list.map((q) => <div key={q.id} className={q.bad ? 'notice notice-bad' : 'notice'} role={q.bad ? 'alert' : 'status'}>{q.text}</div>)}</div>
+  </Notices.Provider>;
+}
+
+export const errorText = (e: unknown, offline: string) => (e instanceof ApiError && e.status === 0 ? offline : e instanceof Error ? e.message : String(e));
+
+/** Загружает данные и при every > 0 обновляет их, пока вкладка видна. */
+export function useLoad<R>(load: (signal: AbortSignal) => Promise<R>, deps: unknown[], every: number | ((r: R) => number) = 0) {
+  const [data, setData] = useState<R>();
+  const [error, setError] = useState<unknown>();
+  const [turn, setTurn] = useState(0);
+  const fn = useRef(load); fn.current = load;
+  const period = useRef(every); period.current = every;
+  useEffect(() => { setData(undefined); setError(undefined); /* другая страница — прежние данные не показывать */ }, deps); // eslint-disable-line
+  useEffect(() => {
+    const stop = new AbortController();
+    let timer = 0;
+    const run = async () => {
+      let wait = 0;
+      try {
+        if (document.hidden) wait = 1000;
+        else {
+          const r = await fn.current(stop.signal);
+          if (stop.signal.aborted) return;
+          setData(r); setError(undefined);
+          wait = typeof period.current === 'function' ? period.current(r) : period.current;
+        }
+      } catch (e) {
+        if (stop.signal.aborted) return;
+        setError(e);
+        wait = period.current ? 3000 : 0;
+      }
+      if (wait) timer = window.setTimeout(run, wait);
+    };
+    void run();
+    return () => { stop.abort(); clearTimeout(timer); };
+  }, [...deps, turn]); // eslint-disable-line
+  return { data, error, reload: useCallback(() => setTurn((n) => n + 1), []) };
+}
+
+export function Loaded<R>({ state, children }: { state: { data?: R; error?: unknown }; children: (r: R) => ReactNode }) {
+  const t = useT();
+  if (state.data !== undefined) return <>{children(state.data)}</>;
+  if (state.error) return <p className="problem">{errorText(state.error, t('app.offline'))}</p>;
+  return <p className="hint">{t('app.loading')}</p>;
+}
+
+export function CopyBox({ text }: { text: string }) {
+  const t = useT();
+  const [done, setDone] = useState(false);
+  return <div className="copybox"><code>{text}</code><Button small onClick={() => { void navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); }); }}>{done ? t('copied') : t('copy')}</Button></div>;
+}
