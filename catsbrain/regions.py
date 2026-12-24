@@ -8,12 +8,16 @@ from shapely.geometry import Polygon, box, shape
 from shapely.ops import unary_union
 
 from .io import resolve
-from .lamina import LAMINAE
+from .lamina import LAMINAE, NUCLEI, UNNAMED
 
-# Крупные области A1. CN и IMM лежат на границе дорсального рога и промежуточной зоны, отнесены к последней
+# Крупные области A1. CN, CCN и IMM лежат на границе дорсального рога и промежуточной зоны, отнесены к последней.
+# Ядра CDN, CoN и ON окружены пластинами VIII-IX, DGC лежит над каналом. LCN находится в белом веществе и рога не имеет
 A1 = {**{k: "дорсальный рог" for k in ("I", "II", "III", "IV", "V", "VI")},
-      **{k: "промежуточная зона" for k in ("VII", "CN", "IML", "IMM")},
-      **{k: "вентральный рог" for k in ("VIII", "IX")}, "X": "центральная область"}
+      **{k: "промежуточная зона" for k in ("VII", "CN", "CCN", "IML", "IMM", "SPN")},
+      **{k: "вентральный рог" for k in ("VIII", "IX", "CDN", "CoN", "ON")},
+      **{k: "центральная область" for k in ("X", "DGC")}}
+
+ORDER = [*LAMINAE, *NUCLEI, UNNAMED]
 
 
 def load(pid: str) -> list[dict] | None:

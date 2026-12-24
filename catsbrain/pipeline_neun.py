@@ -118,7 +118,7 @@ def run(cfg: dict):
            for i, w in zip(traced, weights) for r in maps[i]]
     (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px повёрнутого снимка", "quarter_turns": cfg["quarter_turns"],
                                                       "features": fs}, ensure_ascii=False), encoding="utf-8")
-    names = [n for n in [*regions.LAMINAE, "CN", "IML", "IMM", "?", OUT] if any(r["region"] == n for r in rows)]
+    names = [n for n in [*regions.ORDER, OUT] if any(r["region"] == n for r in rows)]
     share = {}
     for n in names:
         a = sum(w * sum(r["polygon"].area for r in maps[i] if r["name"] == n) for i, w in zip(traced, weights))

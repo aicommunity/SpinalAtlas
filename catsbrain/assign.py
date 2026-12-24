@@ -52,29 +52,36 @@ def panel_neurons(page: np.ndarray, pos: dict, up: int = 4) -> tuple[np.ndarray,
 
 
 def evaluate(cfg: dict, run) -> dict:
-    from .evalreg import TRACED
+    from .evalreg import TRACED, region_of
     at = atlas.load("atlas")
-    pages = {p.id: p.image for p in atlas.plates("data/atlas2022") if p.id in TRACED}
+    pages = {p.id: p.image for p in atlas.plates("data/atlas2022")}
     ok1, ok2, soft, rows, view = [], [], [], [], []
     names: dict[str, list] = {}
-    for i, pid in enumerate(TRACED):
+    whole: dict[str, list] = {}
+    ids = [i for i in at if regions.load(i)]
+    for i, pid in enumerate(ids):
         pts, share = panel_neurons(pages[pid], at[pid])
         truth_regs = regions.load(pid)
         truth = label_points(truth_regs, pts)
         body = regions.main_body(at[pid]["gray_matter"], truth_regs)
         votes = []
         for j in (i - 1, i + 1):  # пластины переносятся с соседних позиций, собственная схема — только ответ
-            if 0 <= j < len(TRACED):
-                src = regions.load(TRACED[j])
-                t = register.fit(regions.main_body(at[TRACED[j]]["gray_matter"], src), body)
+            if 0 <= j < len(ids):
+                main = pid in TRACED and ids[j] in TRACED  # критерий задан на L3-L6, остальное сообщается отдельно
+                src = regions.load(ids[j])
+                t = register.fit(regions.main_body(at[ids[j]]["gray_matter"], src), body)
                 got = label_points(regions.warp(src, t), pts)
-                votes.append(got)
+                if main:
+                    votes.append(got)
                 for a, b in zip(truth, got):
                     if a and a != "?" and b and b != "?":
+                        whole.setdefault(region_of(pid), []).append((A1[a] == A1[b], a == b))
+                        if not main:
+                            continue
                         ok1.append(A1[a] == A1[b])
                         ok2.append(a == b)
                         names.setdefault(a, []).append(a == b)
-                rows.append({"position": pid, "from": TRACED[j], "neurons": len(pts), "inside_share": share})
+                rows.append({"position": pid, "from": ids[j], "main": main, "neurons": len(pts), "inside_share": share})
         if len(votes) == 2:
             for a, b, c in zip(truth, *votes):
                 if a and a != "?" and b == c and b not in ("", "?"):
@@ -85,10 +92,14 @@ def evaluate(cfg: dict, run) -> dict:
         view.append((pid, v, pts))
     io.write_json(run / "positions.json", rows)
     both = len(soft)
-    out = {"нейронов (сумма по переносам)": len(ok1), "доля клеток внутри серого вещества, худшая": min(r["inside_share"] for r in rows),
+    out = {"нейронов (сумма по переносам)": len(ok1), "доля клеток внутри серого вещества, худшая": min(r["inside_share"] for r in rows if r["main"]),
            "A1 точность": float(np.mean(ok1)), "A2-A3 точность": float(np.mean(ok2)),
            "A2-A3, когда два соседа согласны": f"{np.mean(soft):.2f} (n={both})"}
-    for k in regions.LAMINAE + ["CN", "IML", "IMM"]:
+    for d, v in whole.items():
+        a, b = np.mean(v, axis=0)
+        out[f"весь атлас, {d}: A1; A2-A3"] = f"{a:.2f}; {b:.2f} (n={len(v)})"
+    out["весь атлас, доля клеток внутри, худшая"] = min((r["inside_share"], r["position"]) for r in rows)
+    for k in regions.ORDER:
         if k in names:
             out[f"{k}"] = f"{np.mean(names[k]):.2f} (n={len(names[k])})"
     return out

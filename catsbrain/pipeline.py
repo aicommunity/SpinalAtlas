@@ -77,7 +77,7 @@ def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
 
 def consensus(maps: dict, weights: dict, shape, z: float) -> tuple[list[str], np.ndarray, np.ndarray]:
     """Метка с наибольшим весом и её доля. maps: вариант -> области в пикселях снимка, z — уменьшение растра."""
-    names = sorted({r["name"] for m in maps.values() for r in m}, key=lambda n: (regions.LAMINAE + sorted(regions.A1) + ["?"]).index(n))
+    names = sorted({r["name"] for m in maps.values() for r in m}, key=lambda n: regions.ORDER.index(n))
     votes = np.zeros((len(names), *shape), np.float32)
     for pid, regs in maps.items():
         lab = np.full(shape, -1, np.int32)
