@@ -169,7 +169,7 @@ hints = ["Группа указывается в сведениях о прое�
 
 [[units]]
 id = "m11_trust"
-title = "Точность и ограничения на моих данных"
+title = "Точность на моих данных"
 group = "main"
 minutes = 10
 tracks = ["main", "intro"]
