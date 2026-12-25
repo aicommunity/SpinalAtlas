@@ -5,7 +5,9 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from ..core import compare, io, section_edit
+import numpy as np
+
+from ..core import compare, io, neurons, section_edit
 from ..core.paths import use_workspace
 from ..core.regions import current_edits
 from ..orchestrator.store import QueueError
@@ -106,6 +108,10 @@ class Results:
                 "params": {"name": s["name"], "image": s["image"], "um_per_px": s["um_per_px"], "quarter_turns": base["params"].get("quarter_turns", 0), "min_agreement": base["params"].get("min_agreement", 0.7),
                            "base": base["id"], "geometry": f"{run}/contours.geojson", "numbers": f"{run}/result.json", "neurons": f"{run}/neurons.csv" if (here / "neurons.csv").is_file() else None,
                            "borders": self.sections.freeze(s["id"], "borders")}}
+
+    def score(self, cells_job: str, control: dict, tol: float) -> dict:
+        xy, _ = neurons.centers(np.load(self.folder(cells_job) / "cells.npz")["labels"].astype(np.int32))
+        return neurons.by_areas(xy, control["points"], control["areas"], tol)
 
     def compare(self, a: str, b: str) -> dict:
         for i in (a, b):

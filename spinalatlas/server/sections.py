@@ -85,7 +85,9 @@ class Sections:
     def get(self, sid: str) -> dict:
         d = json.loads((self.folder(sid) / "section.json").read_text(encoding="utf-8"))
         a = self.ws / "annotations" / sid
-        return {"project": "", **d, "id": sid, "image": f"images/{sid}/{d['file']}", "has_gray": (a / "gray.json").is_file(), "has_points": (a / "points.json").is_file()}
+        points, end = self._read(sid, "points"), self._read(sid, "conclusion") or {}
+        return {"project": "", **d, "id": sid, "image": f"images/{sid}/{d['file']}", "has_gray": (a / "gray.json").is_file(), "has_points": bool(points and not points.get("areas")),
+                "has_control": (a / "control.json").is_file() or bool(points and points.get("areas")), "conclusion": end if end.get("job") else None, "conclusion_revision": end.get("revision", 0)}
 
     def all(self) -> list[dict]:
         found = [self.get(p.parent.name) for p in self.root.glob("*/section.json") if ID.match(p.parent.name)]
@@ -178,10 +180,18 @@ class Sections:
         return {**contour.neun(np.array(rotate(xy, d["quarter_turns"], d["width"], d["height"])), img.shape[:2]), "quarter_turns": d["quarter_turns"]}
 
     # --- разметка ---
-    def annotation(self, sid: str, kind: str) -> dict | None:
-        self.folder(sid)
+    def _read(self, sid: str, kind: str) -> dict | None:
         p = self.ws / "annotations" / sid / f"{kind}.json"
         return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+
+    def annotation(self, sid: str, kind: str) -> dict | None:
+        """gray — контуры, points — нейроны всего снимка, control — участки, размеченные целиком для оценки программы,
+        borders — границы на срезе, conclusion — принятый результат."""
+        self.folder(sid)
+        d = self._read(sid, kind)
+        if d is None and kind == "control" and (old := self._read(sid, "points") or {}).get("areas"):
+            return {**old, "revision": 0}  # прежние сборки хранили участки вместе с точками
+        return d
 
     def save_annotation(self, sid: str, kind: str, data: dict, author: str, base: int | None) -> dict:
         old = self.annotation(sid, kind)

@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider, useLocation } from 'react-router-dom';
+import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider, useLocation, useRouteError } from 'react-router-dom';
 import { HereProvider, useHere } from './here';
 import { I18n, useT, type Key } from './i18n';
 import { AccessPage } from './pages/Access';
 import { AccountPage } from './pages/Account';
 import { AtlasEditor } from './pages/AtlasEditor';
 import { BordersPage } from './pages/Borders';
+import { ComparePage } from './pages/Compare';
 import { AtlasPage } from './pages/Atlas';
 import { ChecksPage } from './pages/Checks';
 import { ConnectionsPage } from './pages/Connections';
@@ -22,7 +23,7 @@ import { SectionPage } from './pages/Section';
 import { UsersPage } from './pages/Users';
 import { WorkersPage } from './pages/Workers';
 import { SessionProvider, useSession } from './session';
-import { Button, NoticeProvider } from './ui';
+import { Button, NoticeProvider, Page } from './ui';
 
 function useTheme() {
   const [dark, setDark] = useState(() => (localStorage.getItem('spinalatlas.theme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark');
@@ -49,7 +50,7 @@ function Shell() {
       <nav>
         {online && <section>{link('/projects', 'nav.projects', true)}
           {here && <div className="nav-project"><span className="nav-here">{here.name}</span>
-            {link(`/projects/${here.id}`, 'nav.overview', true)}<NavLink to={`/projects/${here.id}/sections`} className={({ isActive }) => (isActive || ours || at.startsWith('/sections/') ? 'nav-link active' : 'nav-link')}>{t('nav.sections')}</NavLink>
+            {link(`/projects/${here.id}`, 'nav.overview', true)}<NavLink to={`/projects/${here.id}/sections`} className={({ isActive }) => (isActive || ours || (!!here && at.startsWith('/compare/')) || at.startsWith('/sections/') ? 'nav-link active' : 'nav-link')}>{t('nav.sections')}</NavLink>
             {soon('nav.series')}{soon('nav.summary')}</div>}
           {soon('nav.compare')}{link('/atlas', 'nav.atlas')}</section>}
         <section><h2>{t('nav.learn')}</h2>{link('/learn', 'nav.course')}{soon('nav.help')}</section>
@@ -78,16 +79,22 @@ function Home() {
 }
 function Missing() { return <div className="page"><p className="problem">{useT()('app.notFound')}</p></div>; }
 
+/** Ошибка на одной странице не должна уносить меню: остальное продолжает работать. */
+function Broken() {
+  const t = useT(), e = useRouteError();
+  return <Page title={t('error')}><p className="problem">{t('app.broken')}</p><pre className="summary">{e instanceof Error ? e.message : String(e)}</pre><Button kind="main" onClick={() => location.reload()}>{t('app.reload')}</Button></Page>;
+}
+
 const router = createBrowserRouter([{
   element: <Shell />,
-  children: [
+  children: [{ errorElement: <Broken />, children: [
     { path: '/', element: <Home /> }, { path: '/projects', element: <ProjectsPage /> }, { path: '/projects/:pid', element: <ProjectPage /> }, { path: '/projects/:pid/sections', element: <ProjectSectionsPage /> },
     { path: '/sections', element: <Navigate to="/projects" replace /> }, { path: '/sections/:id', element: <SectionPage /> },
-    { path: '/sections/:id/gray', element: <GrayPage /> }, { path: '/sections/:id/points', element: <PointsPage /> },
+    { path: '/sections/:id/gray', element: <GrayPage /> }, { path: '/sections/:id/points', element: <PointsPage kind="points" /> }, { path: '/sections/:id/control', element: <PointsPage kind="control" /> }, { path: '/compare/:a/:b', element: <ComparePage /> },
     { path: '/jobs', element: <JobsPage /> }, { path: '/jobs/:id', element: <JobPage /> }, { path: '/jobs/:id/borders', element: <BordersPage /> }, { path: '/atlas', element: <AtlasPage /> }, { path: '/atlas/:id', element: <AtlasEditor /> },
     { path: '/learn', element: <LearnPage /> }, { path: '/learn/:id', element: <LessonPage /> }, { path: '/checks', element: <ChecksPage /> }, { path: '/workers', element: <WorkersPage /> }, { path: '/connections', element: <ConnectionsPage /> },
     { path: '/users', element: <UsersPage /> }, { path: '/access', element: <AccessPage /> }, { path: '/logs', element: <LogsPage /> }, { path: '/account', element: <AccountPage /> }, { path: '*', element: <Missing /> },
-  ],
+  ] }],
 }]);
 
 export const App = () => <I18n><NoticeProvider><SessionProvider><HereProvider><RouterProvider router={router} /></HereProvider></SessionProvider></NoticeProvider></I18n>;

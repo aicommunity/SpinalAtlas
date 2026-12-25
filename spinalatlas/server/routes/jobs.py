@@ -14,8 +14,10 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from ...core import evals, report, section_edit
+from ... import __version__
+from ...core import evals, figure, io, report, section_edit
 from ...core.paths import use_workspace
+from ...core.pipeline import turned
 from ...core.regions import ORDER
 from ...orchestrator.store import QueueError, inside
 from .. import view
@@ -233,6 +235,21 @@ async def result_map(request: Request, job_id: str):
     return await run_in_threadpool(view.read, p.parent, p.stat().st_mtime, s["width"], s["height"])
 
 
+@router.get("/jobs/{job_id}/figure.svg", dependencies=[Depends(observer)])
+async def drawn(request: Request, job_id: str, width_mm: float = Query(170, ge=30, le=400), lang: Literal["ru", "en"] = "ru", crop: Literal["gray", "cord"] = "gray", photo: bool = True, fill: bool = True,
+                names: bool = True, cells: bool = True, legend: bool = True, scale: bool = True):
+    """Рисунок для статьи. Линии и подписи — векторные, их можно править в любом редакторе."""
+    st = request.app.state
+    m = await result_map(request, job_id)
+    s = st.sections.get((await st.queue.call("GET", f"/jobs/{job_id}"))["section"])
+    mine = s["conclusion"] and s["conclusion"]["job"] == job_id
+
+    def make() -> str:
+        img = turned(io.imread(st.workspace / s["image"]), m["quarter_turns"])
+        return figure.build(m, img, __version__, s["conclusion"]["level"] if mine else "", width_mm, lang, crop, photo, fill, names, cells, legend, scale)
+    return Response(await run_in_threadpool(make), media_type="image/svg+xml", headers={"Content-Security-Policy": REPORT_CSP})
+
+
 @router.get("/jobs/{job_id}/doubt.png", dependencies=[Depends(observer)])
 def doubt(request: Request, job_id: str, limit: float = Query(0.7, ge=0, le=1)):
     p = _folder(request, job_id) / "agreement.tif"
@@ -249,7 +266,13 @@ def compare(request: Request, a: str, b: str):
 
 @router.delete("/jobs/{job_id}", status_code=204)
 async def delete(request: Request, job_id: str, user: dict = Depends(researcher)):
-    await request.app.state.queue.call("DELETE", f"/jobs/{await _own(request, job_id, user)}")
+    st = request.app.state
+    await _own(request, job_id, user)
+    j = await st.queue.call("GET", f"/jobs/{job_id}")
+    s = next((q for q in st.sections.all() if q["id"] == j["section"]), None)
+    if s and s["conclusion"] and s["conclusion"]["job"] == job_id:
+        raise HTTPException(409, "этот результат принят: сначала отзовите заключение по срезу")
+    await st.queue.call("DELETE", f"/jobs/{job_id}")
 
 
 @router.get("/jobs/{job_id}/log", dependencies=[Depends(observer)])

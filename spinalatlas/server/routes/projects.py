@@ -20,6 +20,14 @@ async def _work(request: Request) -> dict | None:
         return None
 
 
+def _stale(st, s: dict, edits: dict) -> list | None:
+    """Не изменились ли входы принятого расчёта."""
+    try:
+        return st.results.stale(s["conclusion"]["job"], s, edits)
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def _sections(request: Request, work: dict | None) -> list[dict]:
     st = request.app.state
     animal, edits, out = {p["id"]: p["animal"] for p in st.projects.all()}, st.results.edits(), []
@@ -27,6 +35,8 @@ def _sections(request: Request, work: dict | None) -> list[dict]:
         w = None if work is None else work.get(s["id"], {"done": None, "open": 0, "failed": None})
         if w and w["done"]:
             w["done"]["stale"] = st.results.stale(w["done"]["id"], s, edits)
+        if s["conclusion"]:
+            s = {**s, "conclusion": {**s["conclusion"], "stale": _stale(st, s, edits)}}
         out.append({**s, "animal": animal.get(s["project"], ""), "work": w})
     return out
 
@@ -34,7 +44,7 @@ def _sections(request: Request, work: dict | None) -> list[dict]:
 def _count(rows: list[dict]) -> dict:
     known = [s["work"] for s in rows if s["work"] is not None]
     return {"sections": len(rows), "contours": sum(s["has_gray"] for s in rows), "computed": sum(w["done"] is not None for w in known), "open": sum(w["open"] for w in known),
-            "stale": sum(bool(w["done"] and w["done"].get("stale")) for w in known), "refused": sum(bool(w["done"] and (w["done"]["result"] or {}).get("refused")) for w in known), "no_stain": sum(not s["stain"] for s in rows)}
+            "accepted": sum(s["conclusion"] is not None for s in rows), "stale": sum(bool(w["done"] and w["done"].get("stale")) for w in known), "refused": sum(bool(w["done"] and (w["done"]["result"] or {}).get("refused")) for w in known), "no_stain": sum(not s["stain"] for s in rows)}
 
 
 @router.get("/projects", dependencies=[Depends(observer)])

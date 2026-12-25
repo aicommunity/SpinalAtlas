@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from ... import tasks
 from ...core.segment import NotFound
+from ...tasks.builtin import Segment
 from ..access import observer, researcher
 from ..sections import Meta
 
@@ -46,6 +47,14 @@ class Area(BaseModel):
 class Points(BaseModel):
     points: list[Point] = Field(..., max_length=200_000)
     areas: list[Area] = Field(default_factory=list, max_length=1000)
+    base: Optional[int] = None
+
+
+class Conclusion(BaseModel):
+    """Какой расчёт принят и какой уровень человек считает верным. Пустой job отзывает заключение."""
+    job: str = Field("", max_length=32)
+    level: Optional[Segment] = None
+    note: str = Field("", max_length=4000)
     base: Optional[int] = None
 
 
@@ -150,6 +159,44 @@ def save_points(request: Request, sid: str, body: Points, user: dict = Depends(r
     return request.app.state.sections.save_annotation(sid, "points", body.model_dump(exclude={"base"}), user["name"], body.base)
 
 
+@router.get("/sections/{sid}/control", dependencies=[Depends(observer)])
+def control(request: Request, sid: str):
+    return request.app.state.sections.annotation(sid, "control")
+
+
+@router.put("/sections/{sid}/control")
+def save_control(request: Request, sid: str, body: Points, user: dict = Depends(researcher)):
+    """Участки, где человек отметил все нейроны: по ним видно, насколько программа права на этом снимке."""
+    return request.app.state.sections.save_annotation(sid, "control", body.model_dump(exclude={"base"}), user["name"], body.base)
+
+
+@router.get("/sections/{sid}/score", dependencies=[Depends(observer)])
+async def scored(request: Request, sid: str, job: Optional[str] = None, tol: float = Query(15.0, gt=0, le=200)):
+    """Точность, полнота и F1 поиска нейронов на размеченных участках. Без job — по последнему поиску."""
+    st = request.app.state
+    d = st.sections.annotation(sid, "control")
+    if not d or not d.get("areas"):
+        raise HTTPException(409, "сначала выделите участок и отметьте в нём все нейроны")
+    found = await st.queue.call("GET", "/jobs", params={"section": sid, "type": "cells.segment", "state": "done", "limit": 100})
+    j = next((q for q in found if not job or q["id"] == job), None)
+    if j is None:
+        raise HTTPException(409, "на этом срезе ещё нет законченного поиска нейронов")
+    return {"job": j["id"], "jobs": [{"id": q["id"], "seq": q["seq"], "cells": (q["result"] or {}).get("cells")} for q in found], **await run_in_threadpool(st.results.score, j["id"], d, tol)}
+
+
+@router.put("/sections/{sid}/conclusion")
+async def conclude(request: Request, sid: str, body: Conclusion, user: dict = Depends(researcher)):
+    st = request.app.state
+    s = st.sections.get(sid)
+    if body.job:
+        j = await st.queue.call("GET", f"/jobs/{body.job}") if body.job.isalnum() else {}
+        if j.get("section") != sid or j.get("state") != "done" or not j.get("type", "").startswith("section."):
+            raise HTTPException(422, "принять можно только готовую карту этого среза")
+        if body.level is None:
+            raise HTTPException(422, "укажите окончательный уровень")
+    return st.sections.save_annotation(s["id"], "conclusion", body.model_dump(exclude={"base"}), user["name"], body.base)
+
+
 @router.get("/sections/{sid}/contour", dependencies=[Depends(observer)])
 async def found(request: Request, sid: str):
     """Контуры, которые находит программа: с них удобно начинать правку. Ничего не сохраняет."""
@@ -163,14 +210,14 @@ async def found(request: Request, sid: str):
 
 
 @router.get("/sections/{sid}/versions/{kind}", dependencies=[Depends(observer)])
-def versions(request: Request, sid: str, kind: Literal["gray", "points", "borders"]):
+def versions(request: Request, sid: str, kind: Literal["gray", "points", "control", "borders", "conclusion"]):
     """Все сохранённые версии разметки: кто, когда, сколько точек. Сама версия — по её номеру."""
     return [{"revision": v.get("revision", 0), "author": v.get("author"), "updated_at": v.get("updated_at"), "note": v.get("note", ""), "count": len(v.get("points") or v.get("xy") or v.get("lines") or [])}
             for v in request.app.state.sections.versions(sid, kind)]
 
 
 @router.get("/sections/{sid}/versions/{kind}/{revision}", dependencies=[Depends(observer)])
-def version(request: Request, sid: str, kind: Literal["gray", "points", "borders"], revision: int):
+def version(request: Request, sid: str, kind: Literal["gray", "points", "control", "borders", "conclusion"], revision: int):
     found = next((v for v in request.app.state.sections.versions(sid, kind) if v.get("revision", 0) == revision), None)
     if found is None:
         raise HTTPException(404, "нет такой версии разметки")

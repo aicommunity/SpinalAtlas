@@ -78,6 +78,7 @@ export function SectionPage() {
       <li className="path-done"><strong>{t('step.image')}</strong><span>{t(`stain.${s.stain}` as Key)}</span></li>
       <li className={s.has_gray ? 'path-done' : 'path-part'}><strong><Link to={`/sections/${id}/gray`}>{t('step.contour')}</Link></strong><span>{t(s.has_gray ? 'step.contourOwn' : 'step.contourAuto')}</span></li>
       <li className={last ? 'path-done' : ''}><strong>{last ? <Link to={`/jobs/${last.id}`}>{t('step.compute')}</Link> : t('step.compute')}</strong><span>{last ? (last.result?.refused ? t('work.refused') : t('work.level', { level: String(last.result?.level ?? '?') })) : t('work.none')}</span></li>
+      <li className={s.conclusion ? 'path-done' : ''}><strong>{s.conclusion ? <Link to={`/jobs/${s.conclusion.job}`}>{t('step.accept')}</Link> : t('step.accept')}</strong><span>{s.conclusion ? t('conclusion.level', { level: s.conclusion.level }) : t('step.acceptNone')}</span></li>
     </ol>
     <div className="split">
       <div>{last && map.data ? <Link to={`/jobs/${last.id}`} title={t('section.openMap')}><MiniMap map={map.data} section={s} /></Link>
@@ -97,7 +98,8 @@ export function SectionPage() {
         <h2>{t('section.markup')}</h2>
         <ul className="plain">
           <li><Link to={`/sections/${id}/gray`}>{t('section.gray')}</Link> <span className="hint">{s.has_gray ? t('section.has') : t('section.hasNot')}</span></li>
-          <li><Link to={`/sections/${id}/points`}>{t('section.points')}</Link> <span className="hint">{s.has_points ? t('section.has') : t('section.hasNot')}</span></li>
+          {s.stain !== 'myelin' && <li><Link to={`/sections/${id}/points`}>{t('section.points')}</Link> <span className="hint">{s.has_points ? t('section.has') : t('section.hasNot')}</span></li>}
+          {s.stain === 'neun' && <li><Link to={`/sections/${id}/control`}>{t('control.title')}</Link> <span className="hint">{s.has_control ? t('section.has') : t('section.hasNot')}</span></li>}
         </ul>
       </div>
     </div>

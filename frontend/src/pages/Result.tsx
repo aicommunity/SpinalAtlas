@@ -22,7 +22,7 @@ export function MiniMap({ map, section }: { map: ResultMap; section: Section }) 
   const regions = map.regions[map.candidates[0].id] ?? [], size = map.width / 60;
   return <svg className="photo minimap" viewBox={`0 0 ${map.width} ${map.height}`} role="img" aria-label={section.name}>
     <image href={url(`/sections/${section.id}/image?width=1200&turns=${map.quarter_turns}`)} width={map.width} height={map.height} preserveAspectRatio="none" />
-    {regions.map((r, i) => <path key={i} d={shapeOf(r.rings)} fill={color[r.name]} fillOpacity={0.45} fillRule="evenodd" className="border" />)}
+    {regions.map((r, i) => <path key={i} d={shapeOf(r.rings)} style={{ fill: color[r.name] }} fillOpacity={0.45} fillRule="evenodd" className="border" />)}
     {regions.map((r, i) => { const [x, y] = r.at; return <text key={i} x={x} y={y} fontSize={size} strokeWidth={size / 5} className="region-name">{r.name}</text>; })}</svg>;
 }
 

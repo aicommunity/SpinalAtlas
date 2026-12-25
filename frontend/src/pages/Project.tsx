@@ -10,11 +10,11 @@ import { staleText } from './Result';
 import { Upload } from './Upload';
 
 type Row = Section & { work: Work | null };
-type Filter = 'all' | 'noStain' | 'new' | 'refused' | 'stale' | 'done';
+type Filter = 'all' | 'noStain' | 'new' | 'refused' | 'stale' | 'done' | 'accept' | 'spoiled';
 const isNew = (s: Row) => !!s.work && !s.work.done && !s.work.open;
 const refused = (s: Row) => !!s.work?.done?.result?.refused;
 const isStale = (s: Row) => !!s.work?.done?.stale?.length;
-const FILTERS: Record<Filter, (s: Row) => boolean> = { all: () => true, noStain: (s) => !s.stain, new: isNew, refused, stale: isStale, done: (s) => !!s.work?.done };
+const FILTERS: Record<Filter, (s: Row) => boolean> = { all: () => true, noStain: (s) => !s.stain, new: isNew, refused, stale: isStale, done: (s) => !!s.work?.done, accept: (s) => !!s.work?.done && !s.conclusion, spoiled: (s) => !!s.conclusion?.stale?.length };
 
 const useFull = (id: string) => useLoad((s) => get<FullProject>(`/projects/${id}`, s), [id], (p) => (p.counts.open ? 2000 : 15000));
 
@@ -31,7 +31,7 @@ export function WorkMark({ work }: { work: Work | null }) {
 /** Путь от снимков до выводов: сколько срезов прошло каждый шаг. */
 function Path({ c }: { c: Counts }) {
   const t = useT();
-  const steps: [Key, number][] = [['path.sections', c.sections], ['path.contours', c.contours], ['path.computed', c.computed]];
+  const steps: [Key, number][] = [['path.sections', c.sections], ['path.contours', c.contours], ['path.computed', c.computed], ['path.accepted', c.accepted]];
   return <ol className="path" aria-label={t('path.title')}>{steps.map(([k, n], i) => <li key={k} className={c.sections > 0 && n >= c.sections ? 'path-done' : n ? 'path-part' : ''}>
     <strong>{i ? t('path.of', { n, of: c.sections }) : n}</strong><span>{t(k)}</span></li>)}</ol>;
 }
@@ -50,6 +50,7 @@ function Next({ p, reload }: { p: FullProject; reload: () => void }) {
     if (n) ok(t('next.started', { n }));
     setBusy(false); reload();
   };
+  const spoiled = p.sections.filter((s) => FILTERS.spoiled(s));
   const old = p.sections.filter((s) => isStale(s) && !s.work?.open);
   const renew = async () => {
     setBusy(true);
@@ -68,7 +69,9 @@ function Next({ p, reload }: { p: FullProject; reload: () => void }) {
     {c.no_stain > 0 && line(t('next.stain', { n: c.no_stain }), list('noStain', 'next.showStain'))}
     {old.length > 0 && line(t('next.stale', { n: old.length }), can('researcher') && <Button disabled={busy} onClick={() => void renew()}>{t('fix.start')}</Button>)}
     {c.refused > 0 && line(t('next.refused', { n: c.refused }), list('refused', 'next.showStain'))}
-    {c.sections > 0 && c.computed === c.sections && !c.open && !c.refused && !c.stale && line(t('next.look'), list('done', 'next.check'))}
+    {c.sections > 0 && c.computed === c.sections && !c.open && !c.refused && !c.stale && c.accepted < c.sections && line(t('next.accept', { n: c.sections - c.accepted }), list('accept', 'next.check'))}
+    {spoiled.length > 0 && line(t('next.spoiled', { n: spoiled.length }), list('spoiled', 'next.showStain'))}
+    {c.sections > 0 && c.accepted === c.sections && !spoiled.length && line(t('next.done'))}
   </ul>{adding && <Upload project={p} onClose={() => setAdding(false)} onDone={reload} />}</section>;
 }
 
@@ -104,7 +107,7 @@ function Tiles({ rows }: { rows: Row[] }) {
   const t = useT();
   return <div className="tiles">{rows.map((s) => <Link key={s.id} to={`/sections/${s.id}`} className="tile">
     <img src={url(`/sections/${s.id}/image?width=480&turns=${s.quarter_turns}`)} alt="" loading="lazy" />
-    <strong>{s.name}</strong><span className="tile-line">{t(`stain.${s.stain}` as Key)} <WorkMark work={s.work} /></span></Link>)}</div>;
+    <strong>{s.name}</strong><span className="tile-line">{t(`stain.${s.stain}` as Key)} <WorkMark work={s.work} />{s.conclusion && <span className="mark mark-done">{t('list.accepted', { level: s.conclusion.level })}</span>}</span></Link>)}</div>;
 }
 
 export function ProjectSectionsPage() {
@@ -120,7 +123,7 @@ export function ProjectSectionsPage() {
   const trail = useProjectTrail(state.data?.id, state.data?.name);
   return <Loaded state={state}>{(p) => {
     const rows = p.sections.filter(FILTERS[filter]).filter((s) => `${s.name} ${s.note} ${s.original_name}`.toLowerCase().includes(text.trim().toLowerCase()));
-    const names: [Filter, Key][] = [['all', 'list.all'], ['new', 'list.new'], ['done', 'list.done'], ['refused', 'list.refused'], ['stale', 'list.stale'], ['noStain', 'list.noStain']];
+    const names: [Filter, Key][] = [['all', 'list.all'], ['new', 'list.new'], ['done', 'list.done'], ['refused', 'list.refused'], ['stale', 'list.stale'], ['noStain', 'list.noStain'], ['accept', 'list.accept'], ['spoiled', 'list.spoiled']];
     return <Page title={t('nav.sections')} trail={trail} actions={can('researcher') && <Button kind="main" onClick={() => setAdding(true)}>{t('section.upload')}</Button>}>
       {p.sections.length === 0 ? <p className="empty">{t('section.empty')}</p> : <>
         <div className="filters"><input type="search" value={text} aria-label={t('list.search')} placeholder={t('list.search')} onChange={(e) => setText(e.target.value)} />

@@ -1,8 +1,10 @@
 """Сценарии в настоящем браузере: python -m playwright install chromium"""
+import json
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import httpx
 import psutil
@@ -131,7 +133,7 @@ def test_project_from_empty_to_report(local, page, tmp_path):
     expect(page.get_by_text("уровень L4").first).to_be_visible()
     shot(page, "section")
     page.get_by_role("link", name="Обзор").click()
-    expect(page.get_by_text("Все срезы рассчитаны")).to_be_visible()
+    expect(page.get_by_text("Осталось проверить карты и принять их: 1")).to_be_visible()
     shot(page, "project")
     assert httpx.get(f"{url}/api/v1/projects").json()[0]["counts"]["computed"] == 1
 
@@ -272,6 +274,90 @@ def test_mode_b_moves_a_border(local, page, tmp_path):
     expect(page.get_by_role("link", name="Для границ: карта с правкой границ").first).to_be_visible()
 
 
+def test_accept_compare_and_draw(local, page, tmp_path):
+    """Принять результат, сравнить с другим расчётом, сохранить рисунок для статьи."""
+    _, url = local
+    io.imwrite(tmp_path / "c.png", synthetic.section("L4_M", "myelin", 51)[0])
+    pid = httpx.post(f"{url}/api/v1/projects", json={"name": "Кошка 21", "stain": "myelin"}).json()["id"]
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("c.png", (tmp_path / "c.png").read_bytes())}, data={"meta": json.dumps({"name": "Принятый", "stain": "myelin", "um_per_px": 4, "project": pid})}).json()
+    go = lambda **p: httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1, **p}}).json()[0]["id"]
+    a, b = go(), go(level_from="L6", level_to="L7")
+    page.goto(f"{url}/jobs/{a}")
+    page.get_by_role("button", name="Принять результат").click(timeout=60000)
+    expect(page.get_by_label("Окончательный уровень")).to_have_value("L4")
+    page.get_by_label("Окончательный уровень").select_option("L5")
+    page.get_by_label("Замечание").fill("виден столб Кларка")
+    page.get_by_role("button", name="Принять результат").click()
+    expect(page.locator(".conclusion")).to_contain_text("уровень L5 — виден столб Кларка")
+    shot(page, "accepted")
+    # рисунок: предпросмотр и оба файла
+    page.get_by_role("button", name="Рисунок для статьи").click()
+    d = page.get_by_role("dialog")
+    expect(d.get_by_role("img", name="Предпросмотр рисунка")).to_be_visible()
+    page.wait_for_function("() => { const i = document.querySelector('.figure-preview'); return i.complete && i.naturalWidth > 0; }")
+    d.get_by_label("Ширина").select_option("85")
+    shot(page, "figure")
+    with page.expect_download() as f:
+        d.get_by_role("button", name="Сохранить PNG").click()
+    png = Path(f.value.path()).read_bytes()
+    assert f.value.suggested_filename == "Принятый.png" and png[1:4] == b"PNG"
+    width, at = int.from_bytes(png[16:20], "big"), png.index(b"pHYs")
+    assert abs(width - 85 / 25.4 * 300) < 2 and int.from_bytes(png[at + 4:at + 8], "big") == 11811  # 300 точек на дюйм
+    with page.expect_download() as f:
+        d.get_by_role("button", name="Сохранить SVG").click()
+    svg = Path(f.value.path()).read_text(encoding="utf-8")
+    words = " ".join(re.sub("<[^>]+>", " ", svg).split())
+    assert [w for w in ("Уровень L5", "Veshchitskii", "край серого вещества") if w not in words] == [] and re.search(r"\b\d+ (мкм|мм)\b", words)
+    if SHOTS:
+        Path(SHOTS, "figure_file.png").write_bytes(png)
+    page.keyboard.press("Escape")
+    # сравнение
+    wait(lambda: httpx.get(f"{url}/api/v1/jobs/{b}").json()["state"] == "done", 60)
+    page.reload()
+    page.get_by_label("Сравнить с…").select_option(b)
+    expect(page.get_by_role("heading", name="Сравнение расчётов")).to_be_visible()
+    expect(page.get_by_text("Уровень от: L6 → —")).to_be_visible()
+    expect(page.locator("tr.changed").first).to_be_visible()
+    shot(page, "compare")
+    page.goto(f"{url}/projects/{pid}")
+    expect(page.locator(".path li").nth(3)).to_contain_text("1 из 1")
+    expect(page.get_by_text("Все срезы рассчитаны и приняты")).to_be_visible()
+
+
+def test_areas_and_cells_from_a_table(local, page, tmp_path):
+    """Участок для оценки выделяют мышью; клетки берут из таблицы QuPath в микрометрах."""
+    _, url = local
+    img, truth = synthetic.section("L5_M", "neun", 52)
+    io.imwrite(tmp_path / "n.png", img)
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("n.png", (tmp_path / "n.png").read_bytes())}, data={"meta": '{"name": "Для таблицы", "stain": "neun", "um_per_px": 2}'}).json()
+    page.goto(f"{url}/sections/{s['id']}")
+    page.get_by_role("link", name="Оценка на моей разметке").click()
+    b = page.locator(".canvas svg").bounding_box()
+    x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+    page.mouse.move(x - 120, y - 80)
+    page.mouse.down()
+    page.mouse.move(x + 60, y + 90, steps=5)
+    page.mouse.up()
+    expect(page.locator(".area text")).to_have_text("У1")
+    page.mouse.click(x, y)
+    expect(page.get_by_text("уверенных 1, спорных 0")).to_be_visible()
+    page.get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_text("ещё нет законченного поиска нейронов")).to_be_visible()
+    d = httpx.get(f"{url}/api/v1/sections/{s['id']}/control").json()
+    assert len(d["areas"]) == 1 and d["areas"][0]["width"] > 20 and len(d["points"]) == 1
+    page.get_by_role("link", name="Назад", exact=True).click()
+    page.get_by_role("link", name="Разметка нейронов").click()
+    rows = [f"срез\tНейрон\t{q['x'] * 2:.1f}\t{q['y'] * 2:.1f}" for q in truth["neurons"]] + ["срез\tНейрон\t99999\t5"]
+    page.locator("input[type=file]").set_input_files({"name": "cells.txt", "mimeType": "text/plain", "buffer": ("Image\tClass\tCentroid X µm\tCentroid Y µm\n" + "\n".join(rows)).encode()})
+    expect(page.get_by_text(f"Строк в таблице: {len(rows)}, на снимок попало точек: {len(rows) - 1}")).to_be_visible()
+    shot(page, "import")
+    page.get_by_role("button", name="Взять эти клетки").click()
+    page.get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
+    p = httpx.get(f"{url}/api/v1/sections/{s['id']}/points").json()["points"]
+    assert len(p) == len(truth["neurons"]) and abs(p[0]["x"] - truth["neurons"][0]["x"]) < 0.2
+
+
 def test_network_page_before_opening(local, page):
     """Сеть не открывается без пароля. Само открытие проверяется в tests/system и в приёмке: здесь адрес не меняется."""
     _, url = local
@@ -394,8 +480,8 @@ def test_contour_and_points_on_section(local, page, tmp_path):
     assert [p["sure"] for p in httpx.get(f"{url}/api/v1/sections/{s['id']}/points").json()["points"]] == [False]
     # размеченный участок: переход приближает снимок, сохранение точек его не теряет
     area = {"name": "Угол", "x": 10, "y": 10, "width": 80, "height": 60}
-    httpx.put(f"{url}/api/v1/sections/{s['id']}/points", json={"points": [], "areas": [area], "base": 1}).raise_for_status()
-    page.reload()
+    httpx.put(f"{url}/api/v1/sections/{s['id']}/control", json={"points": [], "areas": [area]}).raise_for_status()
+    page.goto(f"{url}/sections/{s['id']}/control")
     expect(page.locator(".area rect")).to_have_count(1)
     wide = page.locator(".area rect").bounding_box()["width"]
     page.get_by_label("Размеченный участок").select_option("Угол")
@@ -404,7 +490,7 @@ def test_contour_and_points_on_section(local, page, tmp_path):
     page.mouse.click(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
     page.get_by_role("button", name="Сохранить").click()
     expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
-    d = httpx.get(f"{url}/api/v1/sections/{s['id']}/points").json()
+    d = httpx.get(f"{url}/api/v1/sections/{s['id']}/control").json()
     assert d["areas"] == [area] and 10 < d["points"][0]["x"] < 90
 
 

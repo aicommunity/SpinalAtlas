@@ -52,14 +52,15 @@ export interface SectionMeta {
 }
 export interface Section extends SectionMeta {
   id: string; image: string; width: number; height: number; original_name: string; created_by: string; created_at: number;
-  has_gray: boolean; has_points: boolean; animal: string; project_name?: string;
+  has_gray: boolean; has_points: boolean; has_control: boolean; animal: string; project_name?: string;
+  conclusion: { job: string; level: string; note: string; author: string; updated_at: number; stale?: Inputs['stale'] } | null; conclusion_revision: number;
 }
 /** Что уже посчитано по срезу. null — очередь расчётов сейчас недоступна. */
 export interface Work { done: { id: string; type: string; result: Record<string, unknown> | null; finished_at: number; stale: Inputs['stale'] } | null; open: number; failed: { id: string; error: string } | null }
 export interface ProjectMeta {
   name: string; animal: string; group: string; sex: '' | 'female' | 'male'; age: string; protocol: string; note: string; stain: Stain; um_per_px: number | null; quarter_turns: number;
 }
-export interface Counts { sections: number; contours: number; computed: number; open: number; stale: number; refused: number; no_stain: number }
+export interface Counts { sections: number; contours: number; computed: number; accepted: number; open: number; stale: number; refused: number; no_stain: number }
 export interface Project extends ProjectMeta { id: string; created_by: string; created_at: number; counts: Counts; covers: string[] }
 export interface FullProject extends Omit<Project, 'covers'> { sections: (Section & { work: Work | null })[] }
 export interface Access { open: boolean; port: number; https: boolean; urls: string[]; firewall: string; windows: boolean; has_admin: boolean; changeable: boolean; seen: { address: string; at: number } | null }
@@ -80,7 +81,13 @@ export interface ResultMap {
   names: { name: string; color: string; title: string; group: string }[]; doubt: boolean;
   hand: XY[][]; manual: { share: number; author: string | null; at: number | null; note: string; base: string } | null;
 }
-export interface Comparison { same: boolean; numbers: boolean; files: string[]; inputs: string[]; params: { what: string; a: unknown; b: unknown }[] }
+interface Two<V> { a: V; b: V }
+interface AreaRow { area: number | null; area_mm2: number | null; neurons: number | null; density_per_mm2: number | null }
+export interface Comparison {
+  same: boolean; numbers: boolean; files: string[]; inputs: string[]; params: { what: string; a: unknown; b: unknown }[];
+  level: Two<{ segment: string | null; refused: boolean | null; mass_within_1: number | null; candidates: string[] }>; sure_share: Two<number | null>; neurons: Two<number | null>; gray_mm2: Two<number | null>;
+  regions: { name: string; a: AreaRow | null; b: AreaRow | null }[]; program: Two<{ version: string; build: string } | null>;
+}
 export interface Inputs {
   recorded: { type: string; params: Record<string, unknown>; files: Record<string, { path: string | null; sha256: string; copy?: string }>; program: { version: string; build: string } } | null;
   stale: { what: 'quarter_turns' | 'um_per_px' | 'gray' | 'points' | 'atlas' | 'borders'; positions?: string[] }[] | null; repeat_of: string | null; repeat: Comparison | null;

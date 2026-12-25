@@ -112,19 +112,48 @@ def match(lab: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float = 15
 
     Спорные точки не считаются: найденный на такой точке объект — не ошибка, не найденный — не пропуск.
     """
-    from scipy.optimize import linear_sum_assignment
     c, _ = centers(lab)
     if not len(c) or not len(points):
         return {"tp": 0, "fp": len(c), "fn": int(sure.sum())}
-    d = np.linalg.norm(c[:, None] - points[None], axis=2)
     xy = np.clip(np.round(points).astype(int), 0, np.array(lab.shape[::-1]) - 1)
-    own = lab[xy[:, 1], xy[:, 0]]
-    ok = (d <= tol) | (own[None] == np.arange(1, len(c) + 1)[:, None])
-    cost = np.where(ok, d - 1e3 - 1e3 * sure[None], 0)
-    i, j = linear_sum_assignment(cost)
+    i, j = pairs(c, points, sure, tol, lab[xy[:, 1], xy[:, 0]][None] == np.arange(1, len(c) + 1)[:, None])
+    tp = int(sure[j].sum())
+    return {"tp": tp, "fp": len(c) - len(i), "fn": int(sure.sum()) - tp}
+
+
+def pairs(c: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float, inside: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Номера клеток и точек, которые соответствуют друг другу. inside — лежит ли точка внутри самой клетки."""
+    from scipy.optimize import linear_sum_assignment
+    if not len(c) or not len(points):
+        return np.zeros(0, int), np.zeros(0, int)
+    d = np.linalg.norm(c[:, None] - points[None], axis=2)
+    ok = d <= tol if inside is None else (d <= tol) | inside
+    i, j = linear_sum_assignment(np.where(ok, d - 1e3 - 1e3 * sure[None], 0))
     good = ok[i, j]
-    tp = int((good & sure[j]).sum())
-    return {"tp": tp, "fp": int(len(c) - good.sum()), "fn": int(sure.sum()) - tp}
+    return i[good], j[good]
+
+
+def by_areas(c: np.ndarray, marked: list[dict], areas: list[dict], tol: float = 15.0) -> dict:
+    """Насколько найденные клетки c совпали с разметкой человека внутри участков, которые он разметил целиком.
+
+    Клетки ищутся и чуть за краем участка: иначе пара, разделённая его границей, считалась бы и пропуском, и ошибкой.
+    """
+    pts, sure = np.array([[p["x"], p["y"]] for p in marked], float).reshape(-1, 2), np.array([p["sure"] for p in marked], bool)
+    rows, missed, extra = [], [], []
+    for a in areas:
+        def within(q, by=0.0, a=a):
+            return (q[:, 0] >= a["x"] - by) & (q[:, 0] < a["x"] + a["width"] + by) & (q[:, 1] >= a["y"] - by) & (q[:, 1] < a["y"] + a["height"] + by)
+        k, n = np.where(within(c, tol))[0], np.where(within(pts, tol))[0]
+        i, j = pairs(c[k], pts[n], sure[n], tol)
+        real = np.zeros(len(pts), bool)
+        real[n[j]] = True
+        paired = np.zeros(len(c), bool)
+        paired[k[i]] = True
+        lost, wrong = within(pts) & sure & ~real, within(c) & ~paired
+        rows.append({"name": a["name"], "tp": int((within(pts) & sure & real).sum()), "fp": int(wrong.sum()), "fn": int(lost.sum())})
+        missed += pts[lost].tolist()
+        extra += c[wrong].tolist()
+    return {"areas": [{**r, **score([r])} for r in rows], "total": score(rows) | {k: sum(r[k] for r in rows) for k in ("tp", "fp", "fn")}, "missed": missed, "extra": extra}
 
 
 def score(rows: list[dict]) -> dict:

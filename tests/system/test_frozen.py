@@ -267,3 +267,52 @@ def test_borders_moved_on_the_section(live, ws, stain):
     e = c.get(f"{A}/jobs/{n['id']}/borders").json()
     assert e["other"] and not e["changed"] and e["other"]["lines"][longest][0] == pytest.approx([img.shape[1] - 1 - lines[longest][0][0], img.shape[0] - 1 - lines[longest][0][1]], abs=0.1)
     assert [v["revision"] for v in c.get(f"{A}/sections/{sid}/versions/borders").json()] == [1]
+
+
+def test_accepted_result_is_kept_and_counted(live, ws):
+    """Заключение: принят один расчёт, уровень назвал человек; принятое нельзя удалить, пока заключение не отозвано."""
+    c = live
+    io.imwrite(ws / "a.png", synthetic.section("L4_M", "myelin", 3)[0])
+    s = upload(c, ws / "a.png", stain="myelin", um_per_px=4.0).json()
+    sid, url = s["id"], f"{A}/sections/{s['id']}/conclusion"
+    j = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"])
+    assert s["conclusion"] is None and c.put(url, json={"job": j["id"]}).status_code == 422 and c.put(url, json={"job": "нет", "level": "L4"}).status_code == 404
+    assert c.put(url, json={"job": j["id"], "level": "Z1"}).status_code == 422
+    assert c.put(url, json={"job": j["id"], "level": "L5", "note": "по протоколу"}).json()["revision"] == 1
+    p = c.get(f"{A}/projects/{s['project']}").json()
+    assert p["counts"]["accepted"] == 1 and p["sections"][0]["conclusion"]["level"] == "L5" and p["sections"][0]["conclusion"]["stale"] == []
+    assert c.delete(f"{A}/jobs/{j['id']}").status_code == 409
+    svg = c.get(f"{A}/jobs/{j['id']}/figure.svg?width_mm=85&lang=en")
+    assert svg.headers["content-type"].startswith("image/svg+xml") and "Level L5" in svg.text and "script" not in svg.text
+    assert c.put(url, json={"base": 1}).status_code == 200  # отозвано
+    assert c.get(f"{A}/sections/{sid}").json()["conclusion"] is None and c.delete(f"{A}/jobs/{j['id']}").status_code == 204
+    assert [v["revision"] for v in c.get(f"{A}/sections/{sid}/versions/conclusion").json()] == [2, 1]
+
+
+def test_own_areas_show_how_good_the_search_is(c, ws, tmp_path, monkeypatch):
+    img, truth = synthetic.section("L5_M", "neun", 11)
+    io.imwrite(tmp_path / "n.png", img)
+    sid = upload(c, tmp_path / "n.png", stain="neun").json()["id"]
+    lab = np.zeros(img.shape[:2], np.int32)
+    for n, q in enumerate(truth["neurons"][5:], 1):  # пять нейронов программа пропустила
+        lab[round(q["y"]), round(q["x"])] = n
+    (ws / "runs" / "abc").mkdir(parents=True)
+    np.savez_compressed(ws / "runs" / "abc" / "cells.npz", labels=lab, source=np.zeros(len(truth["neurons"]), np.uint8))
+
+    async def queue(method, path, body=None, params=None):
+        return [{"id": "abc", "seq": 7, "result": {"cells": 1}}]
+    monkeypatch.setattr(c.app.state.queue, "call", queue)
+    url = f"{A}/sections/{sid}"
+    assert c.get(f"{url}/score").status_code == 409
+    whole = {"name": "весь", "x": 0, "y": 0, "width": img.shape[1], "height": img.shape[0]}
+    pts = [{"x": q["x"], "y": q["y"]} for q in truth["neurons"]]
+    c.put(f"{url}/control", json={"points": pts, "areas": [whole]})
+    r = c.get(f"{url}/score").json()
+    lost = len(truth["neurons"]) - len(np.unique(lab)) + 1  # пять пропущенных и те, что нарисованы в одном пикселе
+    assert r["total"]["fn"] == lost >= 5 and r["total"]["fp"] == 0 and len(r["missed"]) == lost and r["total"]["precision"] == 1
+    d = c.get(url).json()
+    assert d["has_control"] and not d["has_points"]
+    # участки прежних сборок лежат вместе с точками: читаются как разметка для оценки, а не как нейроны среза
+    other = upload(c, png(tmp_path, "b.png", 5), stain="neun").json()["id"]
+    c.put(f"{A}/sections/{other}/points", json={"points": [{"x": 1, "y": 1}], "areas": [whole]})
+    assert c.get(f"{A}/sections/{other}/control").json()["revision"] == 0 and c.get(f"{A}/sections/{other}").json()["has_control"]
