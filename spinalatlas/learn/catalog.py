@@ -15,10 +15,12 @@ else:
     import tomli as tomllib
 
 COURSES = Path(__file__).resolve().parents[1] / "courses"
-TRACKS = {"researcher": "Исследователь", "developer": "Разработчик"}
-KINDS = {"quiz", "system", "code"}
+TRACKS = {"main": "Работа в SpinalAtlas", "intro": "С анатомией среза", "developer": "Разработчику"}
+DEFAULT = "main"
+KINDS = {"quiz", "system", "code", "training"}
 SECTIONS = ("Зачем это нужно", "Типичные ошибки", "Источники")  # есть в каждом уроке
-MIN_PROSE = {"quiz": 2000, "system": 2000, "code": 1500}  # знаков без кода: в уроках с кодом часть объяснения — сам код
+STEPS = ("Шаги", "Что важно знать")  # урок в учебной копии короткий: шаги и пределы, без лекции
+MIN_PROSE = {"quiz": 2000, "system": 2000, "code": 1500, "training": 500}  # знаков без кода: в уроках с кодом часть объяснения — сам код
 MIN_QUESTIONS, MIN_OPTIONS = 4, 3
 _ID = re.compile(r"^[a-z0-9_]+$")
 
@@ -48,22 +50,25 @@ def load() -> dict:
         need(u["group"] in groups and set(u["tracks"]) <= set(TRACKS) and u["tracks"], "неизвестный раздел или маршрут")
         need(u["kind"] in KINDS, "неизвестный вид задания")
         text = (COURSES / "lessons" / f"{uid}.md").read_text(encoding="utf-8")
-        for s in SECTIONS:
+        short = u["kind"] == "training"
+        for s in STEPS if short else SECTIONS:
             need(f"\n## {s}\n" in f"\n{text}", f"нет раздела «{s}»")
         need(prose_length(text) >= MIN_PROSE[u["kind"]], f"слишком коротко: {prose_length(text)} знаков")
         for g in glossary_refs(text):
             need(g in glossary, f"нет термина {g} в глоссарии")
         for alt, path in image_refs(text):
             need(alt.strip() and path.startswith("illustrations/") and (COURSES / path).is_file(), f"рисунок {path} без подписи или файла")
-        quiz = _toml(COURSES / "quizzes" / f"{uid}.toml")["questions"]
-        need(len(quiz) >= MIN_QUESTIONS and len({q["id"] for q in quiz}) == len(quiz), "мало вопросов или повтор")
+        file = COURSES / "quizzes" / f"{uid}.toml"
+        quiz = _toml(file)["questions"] if file.is_file() or not short else []
+        need(len(quiz) <= 3 if short else len(quiz) >= MIN_QUESTIONS, "вопросов мало или, в коротком уроке, слишком много")
+        need(len({q["id"] for q in quiz}) == len(quiz), "повтор вопроса")
         for q in quiz:
             need(len(q["options"]) >= MIN_OPTIONS and sum(bool(o.get("right")) for o in q["options"]) == 1, f"вопрос {q['id']}: нужен один верный ответ из трёх и более")
             need(all(o.get("why") for o in q["options"]), f"вопрос {q['id']}: у каждого ответа должно быть пояснение")
         if u["kind"] == "code":
             need((COURSES / "starters" / uid / "main.py").is_file(), "нет заготовки main.py")
         if u["kind"] != "quiz":
-            need(u.get("task") and u.get("hints"), "нет описания задания или подсказок")
+            need(u.get("task") and (u.get("hints") or short), "нет описания задания или подсказок")
         units[uid] = {**u, "version": u.get("version", 1), "text": text, "quiz": quiz}
     return {"groups": groups, "units": units, "glossary": glossary, "reviewed": raw.get("reviewed", False)}
 

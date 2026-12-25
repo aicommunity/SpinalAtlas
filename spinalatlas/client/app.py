@@ -10,18 +10,16 @@ from typing import Optional
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .. import __version__
 from .._build import build
 from ..core.paths import learn_root
 from ..learn.routes import PracticeError, make_router
-from ..server import web
+from ..server import help, web
+from ..server.relay import relay
 from . import connections
-
-PASS_REQUEST = ("content-type", "accept", "range", "if-none-match")
-PASS_RESPONSE = ("content-type", "content-length", "content-disposition", "content-range", "accept-ranges", "etag", "cache-control", "content-security-policy", "last-modified")
 
 
 class NewConnection(BaseModel):
@@ -37,6 +35,7 @@ def create_app(port: int = 8430) -> FastAPI:
     async def life(app: FastAPI):
         app.state.http = {}
         yield
+        await run_in_threadpool(app.state.sandboxes.close)
         for c in app.state.http.values():
             await c.aclose()
 
@@ -78,6 +77,7 @@ def create_app(port: int = 8430) -> FastAPI:
         c = connections.current()
         return {"name": "локально", "server_name": (c and c["user"]) or "локально"}
 
+    app.include_router(help.router, prefix="/api/v1")
     # Курс работает на этой машине и без сервера, поэтому стоит раньше пересылки
     app.include_router(make_router(app, learn_root(), learner, True, lambda: {"SPINALATLAS_URL": f"http://127.0.0.1:{port}"}), prefix="/api/v1")
 
@@ -93,26 +93,10 @@ def create_app(port: int = 8430) -> FastAPI:
         c = await run_in_threadpool(connections.current)
         if c is None:
             raise HTTPException(409, "сервер не выбран: добавьте подключение")
-        headers = {k: request.headers[k] for k in PASS_REQUEST if k in request.headers}
-        if c["token"]:
-            headers["authorization"] = f"Bearer {c['token']}"
-        http = upstream(c["verify"])
-        # Адрес собирается заново, чтобы имя пути не могло увести запрос на другой сервер
-        url = httpx.URL(c["url"]).copy_with(raw_path=request.scope["raw_path"] + (b"?" + request.scope["query_string"] if request.scope["query_string"] else b""))
-        req = http.build_request(request.method, url, headers=headers, content=request.stream() if request.method in ("POST", "PUT", "PATCH") else None)
         try:
-            r = await http.send(req, stream=True)
+            return await relay(upstream(c["verify"]), request, c["url"], token=c["token"])
         except httpx.TransportError as e:
             raise HTTPException(502, f"сервер {c['name']} не отвечает") from e
-
-        async def body():
-            try:
-                async for block in r.aiter_raw():
-                    yield block
-            finally:
-                await r.aclose()
-        keep = {k: r.headers[k] for k in (*PASS_RESPONSE, "content-encoding") if k in r.headers}
-        return StreamingResponse(body(), status_code=r.status_code, headers=keep)
 
     web.pages(app)
     return app

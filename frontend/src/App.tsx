@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider, useLocation, useRouteError } from 'react-router-dom';
+import { TRAINING } from './api';
 import { HereProvider, useHere } from './here';
 import { I18n, useT, type Key } from './i18n';
+import { LessonDock } from './LessonDock';
 import { AccessPage } from './pages/Access';
 import { AccountPage } from './pages/Account';
 import { AnimalsPage } from './pages/Animals';
@@ -12,6 +14,7 @@ import { AtlasPage } from './pages/Atlas';
 import { ChecksPage } from './pages/Checks';
 import { ConnectionsPage } from './pages/Connections';
 import { GrayPage } from './pages/Gray';
+import { HelpPage } from './pages/Help';
 import { JobPage } from './pages/Job';
 import { JobsPage } from './pages/Jobs';
 import { LearnPage } from './pages/Learn';
@@ -44,11 +47,10 @@ function Shell() {
   const here = useHere();
   const at = useLocation().pathname;
   const link = (to: string, key: Key, exact = false) => <NavLink key={to} to={to} end={exact} className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>{t(key)}</NavLink>;
-  const soon = (key: Key) => <span key={key} className="nav-link nav-soon">{t(key)} <small>{t('nav.soon')}</small></span>;
   const ours = !!here && at.startsWith('/jobs/'); // результат среза открыт внутри проекта, а не из очереди
   const manage = !ours && ['/jobs', '/workers', '/access', '/users', '/checks', '/logs', '/account'].some((p) => at.startsWith(p));
   const [open, setOpen] = useState(() => localStorage.getItem('spinalatlas.manage') === '1');
-  return <div className="shell">
+  return <>{TRAINING && <div className="training-bar"><strong>{t('training.title')}</strong><span>{t('training.bar')}</span><a href="/projects">{t('training.leave')}</a></div>}<div className="shell">
     <aside className="side">
       <div className="brand"><img src="/icon.svg" alt="" width="34" height="34" /><div><strong>SpinalAtlas</strong><span>{t('app.tagline')}</span></div></div>
       <nav>
@@ -57,7 +59,7 @@ function Shell() {
             {link(`/projects/${here.id}`, 'nav.overview', true)}<NavLink to={`/projects/${here.id}/sections`} className={({ isActive }) => (isActive || ours || (!!here && at.startsWith('/compare/')) || at.startsWith('/sections/') ? 'nav-link active' : 'nav-link')}>{t('nav.sections')}</NavLink>
             {link(`/projects/${here.id}/series`, 'nav.series')}{link(`/projects/${here.id}/summary`, 'nav.summary')}</div>}
           {link('/animals', 'nav.compare')}{link('/atlas', 'nav.atlas')}</section>}
-        <section><h2>{t('nav.learn')}</h2>{link('/learn', 'nav.course')}{soon('nav.help')}</section>
+        <section><h2>{t('nav.learn')}</h2>{TRAINING ? <a className="nav-link" href="/learn">{t('nav.course')}</a> : link('/learn', 'nav.course')}{link('/help', 'nav.help')}</section>
         {client && <section>{link('/connections', 'nav.connections')}</section>}
         {online && <details className="nav-manage" open={open || manage} onToggle={(e) => { const now = e.currentTarget.open; if (now !== (open || manage)) { setOpen(now); localStorage.setItem('spinalatlas.manage', now ? '1' : ''); } }}>
           <summary>{t('nav.manage')}</summary>
@@ -74,7 +76,7 @@ function Shell() {
       </footer>
     </aside>
     <main><Outlet /></main>
-  </div>;
+  </div>{TRAINING && <LessonDock />}</>;
 }
 
 function Home() {
@@ -97,8 +99,8 @@ const router = createBrowserRouter([{
     { path: '/sections/:id/gray', element: <GrayPage /> }, { path: '/sections/:id/points', element: <PointsPage kind="points" /> }, { path: '/sections/:id/control', element: <PointsPage kind="control" /> }, { path: '/compare/:a/:b', element: <ComparePage /> },
     { path: '/jobs', element: <JobsPage /> }, { path: '/jobs/:id', element: <JobPage /> }, { path: '/jobs/:id/borders', element: <BordersPage /> }, { path: '/atlas', element: <AtlasPage /> }, { path: '/atlas/:id', element: <AtlasEditor /> },
     { path: '/learn', element: <LearnPage /> }, { path: '/learn/:id', element: <LessonPage /> }, { path: '/checks', element: <ChecksPage /> }, { path: '/workers', element: <WorkersPage /> }, { path: '/connections', element: <ConnectionsPage /> },
-    { path: '/users', element: <UsersPage /> }, { path: '/access', element: <AccessPage /> }, { path: '/logs', element: <LogsPage /> }, { path: '/account', element: <AccountPage /> }, { path: '*', element: <Missing /> },
+    { path: '/users', element: <UsersPage /> }, { path: '/access', element: <AccessPage /> }, { path: '/logs', element: <LogsPage /> }, { path: '/help', element: <HelpPage /> }, { path: '/help/:topic', element: <HelpPage /> }, { path: '/account', element: <AccountPage /> }, { path: '*', element: <Missing /> },
   ] }],
-}]);
+}], { basename: TRAINING ? '/training' : '/' });
 
 export const App = () => <I18n><NoticeProvider><SessionProvider><HereProvider><RouterProvider router={router} /></HereProvider></SessionProvider></NoticeProvider></I18n>;

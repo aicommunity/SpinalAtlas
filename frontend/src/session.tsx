@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { get, post, watchUnauthorized, type Health, type Me, type Role } from './api';
+import { ApiError, get, post, TRAINING, watchUnauthorized, type Health, type Me, type Role } from './api';
 import { useT } from './i18n';
+import { Wake } from './training';
 import { Button, Field, errorText } from './ui';
 
 const RANK: Record<Role, number> = { observer: 0, researcher: 1, admin: 2 };
@@ -21,8 +22,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } catch (e) { setError(e); }
   }, []);
   useEffect(() => { void refresh(); return watchUnauthorized(() => void refresh()); }, [refresh]);
-  useEffect(() => { if (!error) return; const n = setTimeout(() => void refresh(), 2000); return () => clearTimeout(n); }, [error, refresh]);
+  useEffect(() => { if (!error || (error instanceof ApiError && error.status === 410)) return; const n = setTimeout(() => void refresh(), 2000); return () => clearTimeout(n); }, [error, refresh]);
   const logout = useCallback(async () => { await post('/auth/logout'); await refresh(); }, [refresh]);
+  if (TRAINING && error instanceof ApiError && error.status === 410) return <Wake />;
   if (!health) return <div className="gate"><p className={error ? 'problem' : 'hint'}>{error ? errorText(error, t('app.offline')) : t('app.loading')}</p></div>;
   const can = (r: Role) => !!me?.user && RANK[me.user.role] >= RANK[r];
   const value = { health, me, can, refresh, logout };

@@ -20,7 +20,7 @@ export function FigureDialog({ job, map, name, onClose }: { job: Job; map: Resul
   const save = async (kind: 'svg' | 'png') => {
     setBusy(true);
     try {
-      const r = await fetch(src, { credentials: 'same-origin' });
+      const r = await fetch(`${src}&save=${kind}`, { credentials: 'same-origin' });
       if (!r.ok) throw new Error(r.statusText);
       const svg = await r.text();
       saveAs(kind === 'svg' ? new Blob([svg], { type: 'image/svg+xml' }) : await rasterize(svg, 300), `${file}.${kind}`);

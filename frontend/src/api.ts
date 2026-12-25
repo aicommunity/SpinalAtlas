@@ -2,6 +2,10 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+/** Учебная копия — те же страницы под /training. Её запросы идут в копию, а курс и справка всегда берутся из основной программы. */
+export const TRAINING = location.pathname === '/training' || location.pathname.startsWith('/training/');
+const base = (path: string) => (TRAINING && !/^\/(learn|help)(\/|\?|$)/.test(path) ? '/training/api/v1' : '/api/v1');
+
 type Listener = () => void;
 const onUnauthorized = new Set<Listener>();
 export const watchUnauthorized = (f: Listener) => { onUnauthorized.add(f); return () => { onUnauthorized.delete(f); }; };
@@ -16,7 +20,7 @@ export async function call<T>(method: string, path: string, body?: unknown, sign
   let res: Response;
   const form = body instanceof FormData;
   try {
-    res = await fetch(`/api/v1${path}`, {
+    res = await fetch(`${base(path)}${path}`, {
       method, signal, credentials: 'same-origin',
       headers: body !== undefined && !form ? { 'Content-Type': 'application/json' } : undefined,
       body: body === undefined ? undefined : form ? body : JSON.stringify(body),
@@ -27,6 +31,7 @@ export async function call<T>(method: string, path: string, body?: unknown, sign
   }
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
+    if (res.status === 410 && TRAINING) onUnauthorized.forEach((f) => f());
     if (res.status === 401 && !path.startsWith('/auth/')) onUnauthorized.forEach((f) => f());
     throw new ApiError(res.status, explain((data as { detail?: unknown }).detail, res.statusText));
   }
@@ -39,13 +44,13 @@ export const post = <T,>(path: string, body: unknown = {}) => call<T>('POST', pa
 export const put = <T,>(path: string, body: unknown) => call<T>('PUT', path, body);
 export const patch = <T,>(path: string, body: unknown) => call<T>('PATCH', path, body);
 export const del = <T = void,>(path: string) => call<T>('DELETE', path);
-export const url = (path: string) => `/api/v1${path}`;
+export const url = (path: string) => `${base(path)}${path}`;
 
 export type Role = 'observer' | 'researcher' | 'admin';
 export interface User { name: string; role: Role; must_change: boolean }
 export interface Me { auth_required: boolean; user: User | null; roles: Record<Role, string> }
 export interface Connection { name: string; url: string; user: string | null; role: Role | null; verify: boolean }
-export interface Health { version: string; build?: string; mode: 'server' | 'client'; auth_required: boolean; server?: Connection | null }
+export interface Health { version: string; build?: string; mode: 'server' | 'client'; training?: boolean; auth_required: boolean; server?: Connection | null }
 export type Stain = '' | 'myelin' | 'neun' | 'other';
 export interface SectionMeta {
   name: string; project: string; stain: Stain; um_per_px: number | null; segment: string; quarter_turns: number; note: string;

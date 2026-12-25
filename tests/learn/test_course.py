@@ -25,9 +25,9 @@ def right(unit):
 
 def test_course_is_complete():
     c = catalog.load()
-    assert len(c["units"]) == 16
-    for track in catalog.TRACKS:
-        assert sum(track in u["tracks"] for u in c["units"].values()) >= 8
+    assert len(c["units"]) == 24 and list(catalog.TRACKS)[0] == catalog.DEFAULT == "main"
+    count = {t: sum(t in u["tracks"] for u in c["units"].values()) for t in catalog.TRACKS}
+    assert count == {"main": 14, "intro": 19, "developer": 5}
     used = {t for u in c["units"].values() for t in catalog.glossary_refs(u["text"])}
     assert set(c["glossary"]) == used, set(c["glossary"]) - used
 
@@ -50,6 +50,8 @@ def test_answers_do_not_leak_and_mistakes_can_be_fixed(api):
     u = catalog.load()["units"]["b1_segments"]
     page = api.get("/api/v1/learn/units/b1_segments").json()
     assert "right" not in json.dumps(page["quiz"]) and "why" not in json.dumps(page["quiz"])
+    assert api.get("/api/v1/learn").json()["next"] == "m1_first"  # по умолчанию — работа в программе, а не анатомия
+    api.put("/api/v1/learn/track", json={"track": "intro"})
     good = right(u)
     bad = dict(good)
     bad["q1"] = next(o["id"] for o in u["quiz"][0]["options"] if o["id"] != good["q1"])

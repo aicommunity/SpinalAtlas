@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -15,10 +17,16 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from ..server.relay import relay
+from ..server.sections import write_json
 from ..worker import process_tree
 from . import catalog, checks, samples
+from .lessons import LESSONS, Copy, Trouble
 from .practice import Practice, PracticeError
 from .progress import Progress, complete
+from .sandbox import SandboxError, Sandboxes
+
+log = logging.getLogger("spinalatlas.learn")
 
 CODE_ELSEWHERE = "Задания с кодом выполняются только на вашей машине: установите SpinalAtlas (роль «клиент и обучение») и откройте курс там"
 
@@ -55,6 +63,8 @@ def make_router(app: FastAPI, root: Path, user: Callable, code: bool, env: Calla
     """user — зависимость, возвращающая ученика; code — разрешён ли запуск программ на этой машине."""
     r = APIRouter(prefix="/learn")
     runner: dict[str, Practice] = {}
+    training = app.state.sandboxes = Sandboxes(root)
+    http = httpx.AsyncClient(timeout=httpx.Timeout(300, connect=8))
 
     def practice() -> Practice:
         if not code:
@@ -79,11 +89,12 @@ def make_router(app: FastAPI, root: Path, user: Callable, code: bool, env: Calla
     def program(me: dict = Depends(user)):
         c, p = catalog.load(), Progress(root, me["name"])
         track = p.load()["track"]
+        track = track if track in catalog.TRACKS else catalog.DEFAULT  # маршруты прежних сборок
         rows = []
         for u in c["units"].values():
             m = p.unit(u)
             rows.append({k: u[k] for k in ("id", "title", "group", "minutes", "tracks", "goal", "kind")} |
-                        {"quiz_done": bool(m.get("quiz_at")), "task_done": bool(m.get("task_at")), "done": complete(u, m), "updated": bool(m.get("before")), "started": bool(m.get("answers") or m.get("hints"))})
+                        {"quiz_done": bool(m.get("quiz_at")), "task_done": bool(m.get("task_at")), "done": complete(u, m), "updated": bool(m.get("before")), "started": bool(m.get("answers") or m.get("hints") or m.get("begun_at"))})
         following = next((x["id"] for x in rows if track in x["tracks"] and not x["done"]), None)
         return {"groups": c["groups"], "tracks": catalog.TRACKS, "track": track, "units": rows, "next": following, "code": code, "reviewed": c["reviewed"]}
 
@@ -118,7 +129,12 @@ def make_router(app: FastAPI, root: Path, user: Callable, code: bool, env: Calla
         u = unit(uid)
         if u["kind"] == "quiz":
             raise HTTPException(404, "в этом уроке только вопросы")
-        if u["kind"] == "code":
+        if u["kind"] == "training":
+            c = training.copy(me["name"])
+            if not c.alive:
+                raise HTTPException(409, "учебная копия остановлена: откройте урок заново, сделанное сохранилось")
+            lines = await run_in_threadpool(lambda: LESSONS[uid].check(Copy(c.url, root, seen=lambda: training.seen(me["name"]))))
+        elif u["kind"] == "code":
             p = practice()
             if p.running:
                 raise HTTPException(409, "программа ещё выполняется: дождитесь её конца")
@@ -136,9 +152,73 @@ def make_router(app: FastAPI, root: Path, user: Callable, code: bool, env: Calla
             await run_in_threadpool(lambda: Progress(root, me["name"]).update(u, task_at=time.time()))
         return {"passed": passed, "lines": lines}
 
+    # --- учебная копия ---
+    def prepare(uid: str, me: dict) -> None:
+        """В отдельном потоке: запустить копию и приготовить материалы урока. Ход виден в stage."""
+        c = training.copy(me["name"])
+        try:
+            training.ensure(me["name"])
+            c.stage = {"state": "preparing", "text": "Готовлю материалы урока", "unit": uid}
+
+            def say(text: str) -> None:
+                c.used, c.stage = time.monotonic(), {"state": "preparing", "text": text, "unit": uid}
+            les = LESSONS[uid]
+            links = les.prepare(Copy(c.url, root, say))
+            c.stage = {"state": "ready", "text": "", "unit": uid, "links": links, "start": les.start.format(**links), "files": [f"{n}.png" for n in les.files]}
+            write_json(c.folder / "lesson.json", c.stage)
+        except (SandboxError, Trouble, httpx.HTTPError, OSError, KeyError) as e:
+            log.exception("урок %s", uid)
+            c.stage = {"state": "failed", "text": str(e) or "учебная копия не запустилась", "unit": uid}
+
+    @r.post("/units/{uid}/begin", status_code=202)
+    def begin(uid: str, me: dict = Depends(user)):
+        """Открыть урок в учебной копии. Материалы, которые уже есть, заново не готовятся."""
+        if unit(uid)["kind"] != "training":
+            raise HTTPException(404, "этот урок проходит без учебной копии")
+        c = training.copy(me["name"])
+        with c.lock:
+            if c.stage["state"] in ("starting", "preparing"):
+                if c.stage["unit"] == uid:
+                    return c.stage
+                raise HTTPException(409, "ещё готовятся материалы другого урока: подождите немного")
+            c.stage = {"state": "starting", "text": "Запускаю учебную копию", "unit": uid}
+        Progress(root, me["name"]).update(unit(uid), begun_at=time.time())
+        threading.Thread(target=prepare, args=(uid, me), daemon=True, name=f"lesson-{uid}").start()
+        return c.stage
+
+    @r.get("/training")
+    def stage(me: dict = Depends(user)):
+        c = training.copy(me["name"])
+        c.used = time.monotonic()
+        if c.stage["state"] == "ready" and not c.alive:
+            c.stage = {"state": "off", "text": "", "unit": c.stage["unit"]}
+        return {**c.stage, "alive": c.alive}
+
+    @r.post("/training/reset", status_code=204)
+    def restart(me: dict = Depends(user)):
+        try:
+            training.reset(me["name"])
+        except SandboxError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.api_route("/training/api/v1/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+    async def inside(request: Request, path: str, me: dict = Depends(user)):
+        """Запросы страниц учебной копии. Копия у каждого своя: чужую открыть нельзя."""
+        c = training.copy(me["name"])
+        if not c.alive:
+            raise HTTPException(410, "учебная копия остановлена: откройте урок заново")
+        if path.startswith(("learn", "remote/", "help")):
+            raise HTTPException(404, "нет такого адреса")
+        q = request.scope["query_string"].decode("latin-1")
+        training.note(c, request.method, f"/{path}{'?' + q if q else ''}")
+        try:
+            return await relay(http, request, c.url, "/training")
+        except httpx.TransportError as e:
+            raise HTTPException(503, "учебная копия не отвечает") from e
+
     @r.get("/samples/{name}")
     def sample(name: str, _: dict = Depends(user)):
-        if name not in samples.SAMPLES:
+        if name not in samples.names():
             raise HTTPException(404, "нет такого файла")
         return FileResponse(samples.sample(root, name), filename=name)
 
@@ -168,9 +248,15 @@ def make_router(app: FastAPI, root: Path, user: Callable, code: bool, env: Calla
         return practice().save(uid, body.path, body.text, body.sha)
 
     @r.post("/code/{uid}/run", status_code=204)
-    def run(uid: str, _: dict = Depends(user)):
-        coding(uid)
-        practice().start(uid)
+    def run(uid: str, me: dict = Depends(user)):
+        u = coding(uid)
+        p = practice()
+        if u.get("copy"):  # команды этого урока работают в учебной копии: в настоящие проекты учебный срез не попадёт
+            try:
+                p.env = {**p.env, "SPINALATLAS_URL": training.ensure(me["name"]).url, "SPINALATLAS_TOKEN": ""}
+            except SandboxError as e:
+                raise HTTPException(503, str(e)) from e
+        p.start(uid)
 
     @r.post("/code/{uid}/stop", status_code=204)
     def stop(uid: str, _: dict = Depends(user)):

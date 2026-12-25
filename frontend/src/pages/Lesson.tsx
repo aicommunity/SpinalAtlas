@@ -4,21 +4,23 @@ import { get, post, put, url } from '../api';
 import { useT } from '../i18n';
 import { renderLesson, type Glossary } from '../markdown';
 import { Button, Loaded, Page, useLoad, useNotice } from '../ui';
+import { enter, useBegin } from '../training';
 import type { Program } from './Learn';
 
-interface Lesson {
-  id: string; title: string; minutes: number; goal: string; kind: 'quiz' | 'system' | 'code'; text: string; task: string | null; glossary: Glossary; quiz: { id: string; text: string; options: { id: string; text: string }[] }[];
+export interface Lesson {
+  id: string; title: string; minutes: number; goal: string; kind: 'quiz' | 'system' | 'code' | 'training'; text: string; task: string | null; glossary: Glossary; quiz: { id: string; text: string; options: { id: string; text: string }[] }[];
   answers: Record<string, string>; quiz_done: boolean; task_done: boolean; hints: string[]; hints_total: number; code_elsewhere: string | null; sample?: string | null;
 }
 interface Line { ok: boolean; text: string; detail?: string }
 
-function Text({ markdown, glossary }: { markdown: string; glossary: Glossary }) {
+export function Text({ markdown, glossary, open }: { markdown: string; glossary: Glossary; open?: (target: string) => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { renderLesson(ref.current!, markdown, glossary, (p) => url(`/learn/${p}`)); }, [markdown, glossary]);
+  const visit = useRef(open); visit.current = open;
+  useEffect(() => { renderLesson(ref.current!, markdown, glossary, (p) => url(`/learn/${p}`), visit.current && ((q) => visit.current!(q))); }, [markdown, glossary]);
   return <div ref={ref} className="lesson" />;
 }
 
-function Quiz({ lesson, onPass }: { lesson: Lesson; onPass: () => void }) {
+export function Quiz({ lesson, onPass }: { lesson: Lesson; onPass: () => void }) {
   const t = useT();
   const { fail } = useNotice();
   const [chosen, setChosen] = useState<Record<string, string>>(lesson.answers);
@@ -73,7 +75,7 @@ function Code({ id }: { id: string }) {
     <p className="hint">{t('learn.folder', { path: d.folder })}</p></div>}</Loaded>;
 }
 
-function Task({ lesson, onPass }: { lesson: Lesson; onPass: () => void }) {
+export function Task({ lesson, onPass }: { lesson: Lesson; onPass: () => void }) {
   const t = useT();
   const { fail } = useNotice();
   const [hints, setHints] = useState(lesson.hints);
@@ -91,6 +93,16 @@ function Task({ lesson, onPass }: { lesson: Lesson; onPass: () => void }) {
   </section>;
 }
 
+/** Урок основного курса до начала: что будет, сколько займёт, два способа войти. */
+function Entry({ lesson }: { lesson: Lesson }) {
+  const t = useT();
+  const { begin, busy, text } = useBegin(enter);
+  const start = (short: boolean) => { localStorage.setItem('spinalatlas.short', short ? '1' : '0'); localStorage.setItem('spinalatlas.dock', '1'); void begin(lesson.id); };
+  return <section className="card"><p>{lesson.task}</p><p className="hint">{t('training.where')}</p>
+    {busy && <p className="note" role="status">{text}</p>}
+    <div className="actions"><Button kind="main" disabled={busy} onClick={() => start(false)}>{t(lesson.task_done ? 'training.again' : 'training.start')}</Button><Button disabled={busy} onClick={() => start(true)}>{t('training.iKnow')}</Button></div></section>;
+}
+
 export function LessonPage() {
   const { id = '' } = useParams();
   const t = useT();
@@ -99,8 +111,8 @@ export function LessonPage() {
   const mine = program.data?.units.filter((u) => u.tracks.includes(program.data!.track)) ?? [];
   const i = mine.findIndex((u) => u.id === id);
   return <Loaded state={state}>{(l) => <Page title={l.title} actions={<Link className="btn btn-plain" to="/learn">{t('learn.all')}</Link>}>
-    <p className="lead">{l.goal}</p><Text markdown={l.text} glossary={l.glossary} />
-    {l.kind !== 'quiz' && <Task key={`t${id}`} lesson={l} onPass={program.reload} />}<Quiz key={`q${id}`} lesson={l} onPass={program.reload} />
+    <p className="lead">{l.goal}</p>{l.kind === 'training' && <Entry lesson={l} />}<Text markdown={l.text} glossary={l.glossary} />
+    {(l.kind === 'system' || l.kind === 'code') && <Task key={`t${id}`} lesson={l} onPass={program.reload} />}{l.kind !== 'training' && <Quiz key={`q${id}`} lesson={l} onPass={program.reload} />}
     <nav className="actions lesson-nav">{i > 0 && <Link className="btn btn-plain" to={`/learn/${mine[i - 1].id}`}>← {mine[i - 1].title}</Link>}<span className="grow" />{i >= 0 && mine[i + 1] && <Link className={mine[i].done ? 'btn btn-main' : 'btn btn-plain'} to={`/learn/${mine[i + 1].id}`}>{mine[i + 1].title} →</Link>}</nav>
   </Page>}</Loaded>;
 }

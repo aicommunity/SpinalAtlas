@@ -19,7 +19,7 @@ router = APIRouter()
 @router.get("/health")
 def health(request: Request):
     st = request.app.state
-    return {"service": "spinalatlas", "version": __version__, "build": build(), "mode": "server", "auth_required": st.settings.auth_required, "workspace_id": workspace_id(st.workspace)}
+    return {"service": "spinalatlas", "version": __version__, "build": build(), "mode": "server", "auth_required": st.settings.auth_required, "workspace_id": workspace_id(st.workspace), **({"training": True} if st.settings.training else {})}
 
 
 @router.get("/status", dependencies=[Depends(observer)])

@@ -52,6 +52,7 @@ class Register(BaseModel):
 class Lease(BaseModel):
     worker_id: str
     caps: list[str]
+    only: Optional[list[str]] = None
     wait_s: float = Field(0, ge=0, le=25)
 
 
@@ -204,7 +205,7 @@ def create_app(workspace: Path) -> FastAPI:
         await run_in_threadpool(own, body.worker_id, token_id)
         end = asyncio.get_running_loop().time() + body.wait_s
         while True:
-            got = await run_in_threadpool(q.lease, body.worker_id, body.caps)
+            got = await run_in_threadpool(q.lease, body.worker_id, body.caps, body.only)
             if got or asyncio.get_running_loop().time() >= end:
                 return got or {}
             await asyncio.sleep(0.5)

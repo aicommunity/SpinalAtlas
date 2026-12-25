@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -19,7 +20,7 @@ from ..learn.routes import PracticeError, make_router
 from ..orchestrator.secrets import internal_token
 from ..orchestrator.store import QueueError
 from ..service.settings import Settings
-from . import network, web
+from . import help, network, web
 from .access import LOCAL_HOSTS, observer
 from .accounts import AccountError, Accounts, Throttle
 from .atlas_edit import AtlasEdits, EditError
@@ -60,6 +61,8 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     @asynccontextmanager
     async def life(app: FastAPI):
         yield
+        if hasattr(app.state, "sandboxes"):
+            await run_in_threadpool(app.state.sandboxes.close)
         await app.state.queue.http.aclose()
         app.state.accounts.close()
 
@@ -91,8 +94,12 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
         app.add_exception_handler(kind, _known)
     app.add_exception_handler(NoBorders, lambda _, e: JSONResponse({"detail": str(e)}, status_code=409))
     app.add_exception_handler(AccountError, lambda _, e: JSONResponse({"detail": str(e)}, status_code=422))
+    app.include_router(help.router, prefix="/api/v1")
     for part in (auth, projects, series, sections, jobs, atlas, access, system):
         app.include_router(part.router, prefix="/api/v1")
+    if settings.training:  # в учебной копии курса нет: он работает снаружи, и программы учеников здесь не запускаются
+        web.pages(app)
+        return app
     # Программы учеников запускаются, только если сервер открыт на этой же машине и им пользуется её хозяин
     here = settings.local and not settings.auth_required
     root = learn_root() if here else workspace / "state" / "learn"

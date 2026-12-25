@@ -30,7 +30,7 @@ class Progress:
                     continue
                 except (OSError, ValueError):  # файл повреждён: берём предыдущую копию
                     continue
-            return {"schema": 1, "learner": self.learner, "track": "researcher", "units": {}}
+            return {"schema": 1, "learner": self.learner, "track": "main", "units": {}}
 
     def change(self, f) -> dict:
         """Изменение целиком: прочитать, исправить, записать. Прошлая версия остаётся рядом."""
@@ -76,4 +76,4 @@ class Progress:
 
 
 def complete(unit: dict, u: dict) -> bool:
-    return bool(u.get("quiz_at")) and (unit["kind"] == "quiz" or bool(u.get("task_at")))
+    return (bool(u.get("quiz_at")) or not unit["quiz"]) and (unit["kind"] == "quiz" or bool(u.get("task_at")))

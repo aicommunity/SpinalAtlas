@@ -227,8 +227,8 @@ class Queue:
                 raise QueueError("вычислитель занят задачей", 409)
             db.execute("DELETE FROM workers WHERE id=?", (worker_id,))
 
-    def lease(self, worker_id: str, caps: list[str]) -> dict | None:
-        """Следующая задача, которую может выполнить вычислитель, или None."""
+    def lease(self, worker_id: str, caps: list[str], only: list[str] | None = None) -> dict | None:
+        """Следующая задача, которую может выполнить вычислитель, или None. only — типы задач, кроме которых он ничего не умеет."""
         self.sweep()
         now = self.clock()
         with self._tx() as db:
@@ -238,7 +238,7 @@ class Queue:
             db.execute("UPDATE workers SET last_seen=? WHERE id=?", (now, worker_id))
             # Задачи, которым нужны редкие возможности, вперёд: обычные может взять кто угодно
             rows = db.execute("SELECT * FROM jobs WHERE state=? ORDER BY priority DESC, needs='[]', seq", (QUEUED,)).fetchall()
-            r = next((r for r in rows if set(json.loads(r["needs"])) <= set(caps) and not (r["local_only"] and w["remote"])), None)
+            r = next((r for r in rows if set(json.loads(r["needs"])) <= set(caps) and not (r["local_only"] and w["remote"]) and (not only or r["type"] in only)), None)
             if r is None:
                 return None
             lease_id = uuid.uuid4().hex

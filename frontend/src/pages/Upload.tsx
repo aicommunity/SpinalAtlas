@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { call, type ProjectMeta, type Section, type SectionMeta, type Stain } from '../api';
+import { call, get, TRAINING, url, type ProjectMeta, type Section, type SectionMeta, type Stain } from '../api';
 import { useT, type Key } from '../i18n';
 import { NumberInput } from '../SchemaForm';
-import { Button, Dialog, errorText, Field, useNotice } from '../ui';
+import type { Stage } from '../training';
+import { Button, Dialog, errorText, Field, useLoad, useNotice } from '../ui';
 
 const title = (f: File) => f.name.replace(/\.[^.]+$/, '').slice(0, 120);
 
@@ -20,6 +21,16 @@ export function MetaFields({ value, onChange, single = true }: { value: SectionM
     </div>
     <Field label={t('section.note')} hint={t('section.unknownHint')}><textarea rows={3} maxLength={4000} value={value.note} onChange={(e) => set('note', e.target.value)} /></Field>
   </>;
+}
+
+/** Учебные снимки урока: берутся в окно загрузки без скачивания. */
+function Samples({ taken, onPick }: { taken: string[]; onPick: (f: File) => void }) {
+  const t = useT();
+  const { fail } = useNotice();
+  const stage = useLoad((s) => get<Stage>('/learn/training', s), []);
+  const take = async (name: string) => { try { const r = await fetch(url(`/learn/samples/${name}`)); if (!r.ok) throw new Error(r.statusText); onPick(new File([await r.blob()], name, { type: 'image/png' })); } catch (e) { fail(e); } };
+  if (!stage.data?.files?.length) return null;
+  return <div className="samples"><strong>{t('training.files')}</strong> {stage.data.files.map((f) => <Button key={f} small disabled={taken.includes(f)} onClick={() => void take(f)}>{f}</Button>)}</div>;
 }
 
 /** Снимок с выбранным поворотом ещё до загрузки. TIFF браузер показать не умеет, о нём говорится словами. */
@@ -45,8 +56,9 @@ export function Upload({ project, onClose, onDone }: { project: ProjectMeta & { 
   const [meta, setMeta] = useState<SectionMeta>({ name: '', project: project.id, stain: project.stain, um_per_px: project.um_per_px, segment: '', quarter_turns: project.quarter_turns, note: '' });
   const [at, setAt] = useState(0);
   const one = files.length === 1;
-  const pick = (list: FileList | null) => {
-    const q = [...(list ?? [])].map((file) => ({ file }));
+  const pick = (list: FileList | null) => take([...(list ?? [])]);
+  const take = (list: File[]) => {
+    const q = list.map((file) => ({ file }));
     setFiles(q);
     if (q.length === 1 && !meta.name) setMeta({ ...meta, name: title(q[0].file) });
   };
@@ -68,6 +80,7 @@ export function Upload({ project, onClose, onDone }: { project: ProjectMeta & { 
     <form id="upload" onSubmit={(e) => void submit(e)}>
       <Field label={t('section.file')} hint={t('section.fileHint')}><input ref={input} className="visually-hidden" type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.bmp" onChange={(e) => pick(e.target.files)} />
         <span className="picker"><Button onClick={() => input.current?.click()}>{t('section.pick')}</Button><span className="hint">{files.length > 1 ? t('section.picked', { n: files.length }) : files[0]?.file.name}</span></span></Field>
+      {TRAINING && <Samples taken={files.map((f) => f.file.name)} onPick={(f) => take([...files.map((q) => q.file), f])} />}
       {(files.length > 1 || files.some((f) => f.error)) && <ul className="picked">{files.map((f) => <li key={f.file.name}><span className="grow">{f.file.name}{f.error && <span className="field-error">{f.error}</span>}</span>
         <Button small kind="quiet" aria-label={`${t('section.remove')}: ${f.file.name}`} onClick={() => setFiles(files.filter((q) => q !== f))}>✕</Button></li>)}</ul>}
       <Previews files={files.map((f) => f.file)} turns={meta.quarter_turns} />

@@ -20,6 +20,7 @@ class Settings(BaseModel):
     auth: Optional[bool] = Field(None, description="Требовать вход. Без значения — требуется, когда сервер доступен из сети")
     ssl_certfile: Optional[str] = None
     ssl_keyfile: Optional[str] = None
+    training: bool = Field(False, description="Учебная копия: доступ из сети только изображается")
     max_upload_mb: int = Field(2048, ge=1)
 
     @property

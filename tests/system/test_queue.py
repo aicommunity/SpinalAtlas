@@ -185,3 +185,12 @@ def test_work_by_section(q):
     assert q.by_section() == {"s1": {"done": None, "open": 1, "failed": None}}
     q.finish(q.lease("worker-local", [])["lease_id"], False, error="плохой снимок")
     assert q.by_section()["s1"]["failed"] == {"id": a["id"], "error": "плохой снимок"}
+
+
+def test_worker_that_can_do_only_one_thing(q):
+    """Учебный поиск нейронов берёт только его, а не любую задачу, которой не нужны нейросети."""
+    q.register_worker("w" * 8, "учебный", "h", ["nets"], {}, False)
+    a = q.submit([{"type": "system.selftest", "params": {"seconds": 0}}, {"type": "cells.segment", "params": {"image": "x.png"}}], "кто-то")
+    got = q.lease("w" * 8, ["nets"], ["cells.segment"])
+    assert got["job"]["id"] == a[1]["id"] and q.lease("w" * 8, ["nets"], ["cells.segment"]) is None
+    assert q.lease("w" * 8, ["nets"])["job"]["id"] == a[0]["id"]

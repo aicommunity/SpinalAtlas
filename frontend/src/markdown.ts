@@ -4,7 +4,7 @@
  * сворачиваемые блоки (::: details …) и термины глоссария ([[id]] или [[id|текст]]).
  */
 export type Glossary = Record<string, { term: string; definition: string }>;
-interface Ctx { glossary: Glossary; asset: (path: string) => string; used: Set<string>; terms: number }
+interface Ctx { glossary: Glossary; asset: (path: string) => string; open?: (target: string) => void; used: Set<string>; terms: number }
 
 const CALLOUTS: Record<string, [string, string]> = {
   ACTION: ['tip', 'Ваш ход'], NOTE: ['note', 'Важно'], TIP: ['tip', 'Совет'], WARNING: ['warning', 'Внимание'], EXAMPLE: ['example', 'Пример'], MISTAKE: ['mistake', 'Типичная ошибка'],
@@ -76,7 +76,11 @@ function inline(parent: HTMLElement, source: string, ctx: Ctx) {
     if (m[1]) parent.append(term(m[1], m[2], ctx));
     else if (m[3]) parent.append(el('code', '', m[3]));
     else if (m[4]) { const n = el('strong'); inline(n, m[4], ctx); parent.append(n); } else if (m[5]) { const n = el('em'); inline(n, m[5], ctx); parent.append(n); }
-    else if (m[6]) { const a = el('a', '', m[6]); if (/^https?:\/\//i.test(m[7])) { a.href = m[7]; a.target = '_blank'; a.rel = 'noopener noreferrer'; } parent.append(a); }
+    else if (m[6] && m[7].startsWith('app:')) { // страница программы: в панели урока — ссылка, на странице чтения — просто название
+      const target = m[7].slice(4), open = ctx.open;
+      if (!open) parent.append(el('strong', '', m[6]));
+      else { const a = el('button', 'link', m[6]); a.type = 'button'; a.addEventListener('click', () => open(target)); parent.append(a); }
+    } else if (m[6]) { const a = el('a', '', m[6]); if (/^https?:\/\//i.test(m[7])) { a.href = m[7]; a.target = '_blank'; a.rel = 'noopener noreferrer'; } parent.append(a); }
     at = re.lastIndex;
   }
   if (at < source.length) parent.append(source.slice(at));
@@ -159,7 +163,7 @@ function blocks(lines: string[], target: HTMLElement, ctx: Ctx) {
   }
 }
 
-export function renderLesson(target: HTMLElement, markdown: string, glossary: Glossary, asset: (path: string) => string) {
+export function renderLesson(target: HTMLElement, markdown: string, glossary: Glossary, asset: (path: string) => string, open?: (target: string) => void) {
   target.replaceChildren();
-  blocks(markdown.split(/\r?\n/), target, { glossary, asset, used: new Set(), terms: 0 });
+  blocks(markdown.split(/\r?\n/), target, { glossary, asset, open, used: new Set(), terms: 0 });
 }
