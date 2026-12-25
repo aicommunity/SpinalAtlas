@@ -60,7 +60,7 @@ def main(span: str | None) -> int:
     else:
         seen = set()
         for c in git("rev-list", *span.split()).decode().split():
-            text = git("show", "-s", "--format=%B", c).decode()
+            text = re.sub(r"<[\w.+-]*noreply@[\w.-]+>", "", git("show", "-s", "--format=%B", c).decode())  # служебные адреса соавторов
             bad += [f"{c[:7]}, текст коммита: {m.group(0)}" for m in [PRIVATE_TEXT.search(text)] if m]
             for row in git("diff-tree", "-r", "-z", "--root", "--no-commit-id", "--no-renames", "--diff-filter=d", c).decode().split("\0:"):
                 head, _, name = row.strip("\0").lstrip(":").partition("\0")
