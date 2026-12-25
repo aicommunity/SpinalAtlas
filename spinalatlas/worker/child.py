@@ -32,6 +32,9 @@ def main() -> int:
     answer = Path(spec["answer"])
     try:
         params = task.params.model_validate(spec["params"])
+        if task.keep_inputs:
+            from ..tasks import inputs
+            inputs.record(task, params, ctx)
         result = task.run(params, ctx) or {}
         answer.write_text(json.dumps({"ok": True, "result": result}, ensure_ascii=False, default=float), encoding="utf-8")
         return 0

@@ -82,6 +82,33 @@ async def retry(request: Request, job_id: str, user: dict = Depends(researcher))
     return await request.app.state.queue.call("POST", f"/jobs/{await _own(request, job_id, user)}/retry")
 
 
+@router.post("/jobs/{job_id}/repeat", status_code=201)
+async def repeat(request: Request, job_id: str, user: dict = Depends(researcher)):
+    """Новый расчёт из тех же входов, даже если разметку или атлас с тех пор исправили."""
+    st = request.app.state
+    j = await st.queue.call("GET", f"/jobs/{_id(job_id)}")
+    item = await run_in_threadpool(st.results.repeat, j)
+    return (await st.queue.call("POST", "/jobs", {"items": [item], "created_by": user["name"]}))[0]
+
+
+@router.get("/jobs/{job_id}/inputs", dependencies=[Depends(observer)])
+async def inputs(request: Request, job_id: str):
+    """Из чего получен результат и что с тех пор изменилось. У повтора — ещё и совпал ли он с исходным расчётом."""
+    st = request.app.state
+    j = await st.queue.call("GET", f"/jobs/{_id(job_id)}")
+    got = st.results.frozen(job_id) if j["state"] == "done" else None
+    s = next((q for q in st.sections.all() if q["id"] == j["section"]), None) if got else None
+    first = j["extra"].get("repeat_of")
+    return {"recorded": got and got[0], "stale": st.results.stale(job_id, s) if s else None, "repeat_of": first,
+            "repeat": await run_in_threadpool(st.results.compare, first, job_id) if first and j["state"] == "done" else None}
+
+
+@router.get("/compare/{a}/{b}", dependencies=[Depends(observer)])
+def compare(request: Request, a: str, b: str):
+    """Чем отличаются два расчёта: входы, параметры, уровень, области."""
+    return request.app.state.results.compare(_id(a), _id(b))
+
+
 @router.delete("/jobs/{job_id}", status_code=204)
 async def delete(request: Request, job_id: str, user: dict = Depends(researcher)):
     await request.app.state.queue.call("DELETE", f"/jobs/{await _own(request, job_id, user)}")

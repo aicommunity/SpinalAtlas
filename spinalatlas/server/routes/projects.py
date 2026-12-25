@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 
 from ..access import observer, researcher
 from ..projects import ProjectMeta
@@ -21,19 +22,24 @@ async def _work(request: Request) -> dict | None:
 
 def _sections(request: Request, work: dict | None) -> list[dict]:
     st = request.app.state
-    animal = {p["id"]: p["animal"] for p in st.projects.all()}
-    return [{**s, "animal": animal.get(s["project"], ""), "work": None if work is None else work.get(s["id"], {"done": None, "open": 0, "failed": None})} for s in st.sections.all()]
+    animal, edits, out = {p["id"]: p["animal"] for p in st.projects.all()}, st.results.edits(), []
+    for s in st.sections.all():
+        w = None if work is None else work.get(s["id"], {"done": None, "open": 0, "failed": None})
+        if w and w["done"]:
+            w["done"]["stale"] = st.results.stale(w["done"]["id"], s, edits)
+        out.append({**s, "animal": animal.get(s["project"], ""), "work": w})
+    return out
 
 
 def _count(rows: list[dict]) -> dict:
     known = [s["work"] for s in rows if s["work"] is not None]
     return {"sections": len(rows), "contours": sum(s["has_gray"] for s in rows), "computed": sum(w["done"] is not None for w in known), "open": sum(w["open"] for w in known),
-            "refused": sum(bool(w["done"] and (w["done"]["result"] or {}).get("refused")) for w in known), "no_stain": sum(not s["stain"] for s in rows)}
+            "stale": sum(bool(w["done"] and w["done"].get("stale")) for w in known), "refused": sum(bool(w["done"] and (w["done"]["result"] or {}).get("refused")) for w in known), "no_stain": sum(not s["stain"] for s in rows)}
 
 
 @router.get("/projects", dependencies=[Depends(observer)])
 async def projects(request: Request):
-    rows = _sections(request, await _work(request))
+    rows = await run_in_threadpool(_sections, request, await _work(request))
     return [{**p, "counts": _count(mine := [s for s in rows if s["project"] == p["id"]]), "covers": [s["id"] for s in mine[:3]]} for p in request.app.state.projects.all()]
 
 
@@ -45,7 +51,7 @@ def add(request: Request, meta: ProjectMeta, user: dict = Depends(researcher)):
 @router.get("/projects/{pid}", dependencies=[Depends(observer)])
 async def project(request: Request, pid: str):
     p = request.app.state.projects.get(pid)
-    rows = [s for s in _sections(request, await _work(request)) if s["project"] == pid]
+    rows = [s for s in await run_in_threadpool(_sections, request, await _work(request)) if s["project"] == pid]
     return {**p, "counts": _count(rows), "sections": rows}
 
 

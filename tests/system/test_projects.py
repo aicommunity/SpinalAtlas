@@ -107,14 +107,14 @@ def test_contour_and_points_reach_the_queue(c, tmp_path, monkeypatch):
     assert sent[-1]["items"][0]["params"] | {"quarter_turns": 1, "um_per_px": 2, "gray": None} == sent[-1]["items"][0]["params"]
     c.put(f"{url}/gray", json={"xy": [[0, 0], [9, 0], [9, 9]], "quarter_turns": 1})
     c.post(f"{url}/process", json={"pipeline": "myelin"})
-    assert sent[-1]["items"][0]["params"]["gray"].endswith("gray.json")
+    assert sent[-1]["items"][0]["params"]["gray"].startswith(f"annotations/{s}/history/gray-0001-")
     assert c.post(f"{url}/process", json={"pipeline": "neurons-from-points"}).status_code == 422
     area = {"name": "A", "x": 0, "y": 0, "width": 5, "height": 5}
     c.put(f"{url}/points", json={"points": [{"x": 1, "y": 1}], "areas": [area]})
     assert "отдельные участки" in c.post(f"{url}/process", json={"pipeline": "neurons-from-points"}).json()["detail"]
     c.put(f"{url}/points", json={"points": [{"x": 1, "y": 1}], "base": 1})
     c.post(f"{url}/process", json={"pipeline": "neurons-from-points"})
-    assert sent[-1]["items"][0]["params"]["points"].endswith("points.json") and "cells" not in sent[-1]["items"][0]["params"]
+    assert sent[-1]["items"][0]["params"]["points"].startswith(f"annotations/{s}/history/points-0002-") and "cells" not in sent[-1]["items"][0]["params"]
 
 
 def test_only_reachable_addresses_are_offered(monkeypatch):

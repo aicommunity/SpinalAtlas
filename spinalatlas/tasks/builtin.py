@@ -45,18 +45,20 @@ def _atlas_edits(ws: Path) -> list[str]:
 
 
 GRAY = dict(title="Контур серого вещества", description="Обводка человеком. Без неё контур ищется автоматически", json_schema_extra={"format": "workspace-path"})
+ATLAS = dict(title="Правки атласа", description="Снимок правок на момент постановки. Без него берутся правки, действующие при запуске", json_schema_extra={"format": "workspace-path"})
 TURNS = dict(ge=0, le=3, title="Повороты на 90° против часовой стрелки", description="Чтобы дорсальная сторона оказалась сверху")
 
 
 class MyelinParams(LevelParams):
     gray: Optional[str] = Field(None, **GRAY)
+    atlas: Optional[str] = Field(None, **ATLAS)
     quarter_turns: int = Field(0, **TURNS)
 
 
 def run_myelin(p: MyelinParams, ctx: Context) -> dict:
     from ..core import pipeline
     r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "myelin", "um_per_px": p.um_per_px,
-                             "gray": str(ctx.path(p.gray)) if p.gray else None, "quarter_turns": p.quarter_turns, "level": p.level(),
+                             "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
                              "candidates": p.candidates, "min_agreement": p.min_agreement, "note": p.note}, ctx.out, ctx.say)
     print(r["text"])
     lev = r["result"]["level"]
@@ -67,6 +69,7 @@ class NeuronParams(LevelParams):
     cells: Optional[str] = Field(None, title="Найденные нейроны", description="Файл cells.npz задачи «Поиск нейронов»", json_schema_extra={"format": "workspace-path"})
     points: Optional[str] = Field(None, title="Разметка нейронов", description="Нейроны, отмеченные человеком. Заменяют найденные программой", json_schema_extra={"format": "workspace-path"})
     gray: Optional[str] = Field(None, **GRAY)
+    atlas: Optional[str] = Field(None, **ATLAS)
     quarter_turns: int = Field(0, **TURNS)
 
     @model_validator(mode="after")
@@ -83,7 +86,7 @@ def run_neurons(p: NeuronParams, ctx: Context) -> dict:
         notes.append("Масштаб снимка неизвестен, размеры в микрометрах не приводятся.")
     r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "neun", "um_per_px": p.um_per_px,
                              "cells": str(ctx.path(p.cells)) if p.cells else None, "points": str(ctx.path(p.points)) if p.points else None,
-                             "gray": str(ctx.path(p.gray)) if p.gray else None, "quarter_turns": p.quarter_turns, "level": p.level(),
+                             "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
                              "candidates": p.candidates, "min_agreement": p.min_agreement, "notes": notes}, ctx.out, ctx.say)
     print(r["text"])
     q = r["result"]
@@ -160,11 +163,11 @@ def run_selftest(p: SelftestParams, ctx: Context) -> dict:
 
 
 register(Task("section.myelin", "Карта пластин по миелину", "Контуры среза, уровень, пластины и ядра на снимке с окраской миелина", MyelinParams, run_myelin,
-              inputs=lambda p, ws: [p.image, *([p.gray] if p.gray else []), *_atlas_edits(ws)]))
+              inputs=lambda p, ws: [p.image, *([p.gray] if p.gray else []), *([p.atlas] if p.atlas else _atlas_edits(ws))], keep_inputs=True))
 register(Task("cells.segment", "Поиск нейронов", "Cellpose и StarDist на снимке NeuN. На видеокарте около минуты, без неё — десятки минут", CellParams, run_cells,
-              inputs=lambda p, ws: [p.image], needs=("nets",)))
+              inputs=lambda p, ws: [p.image], needs=("nets",), keep_inputs=True))
 register(Task("section.neurons", "Нейроны по пластинам", "Уровень, пластины и таблица нейронов на снимке NeuN", NeuronParams, run_neurons,
-              inputs=lambda p, ws: [p.image, *(q for q in (p.cells, p.points, p.gray) if q), *_atlas_edits(ws)]))
+              inputs=lambda p, ws: [p.image, *(q for q in (p.cells, p.points, p.gray) if q), *([p.atlas] if p.atlas else _atlas_edits(ws))], keep_inputs=True))
 register(Task("check.run", "Проверка качества", "Повторяет проверку и сравнивает показатели с заданными пределами", CheckParams, run_check, remote=False, max_attempts=1))
 register(Task("atlas.rebuild", "Пересборка правок атласа", "Заново собирает области из линий, сохранённых пользователями", RebuildParams, run_rebuild, remote=False, hidden=True))
 register(Task("system.selftest", "Самопроверка", "Ничего не считает: показывает, что очередь и вычислитель работают", SelftestParams, run_selftest,

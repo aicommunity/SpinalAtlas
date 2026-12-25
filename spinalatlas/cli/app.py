@@ -492,6 +492,21 @@ def job_retry(job: str, server: Optional[str] = SERVER) -> None:
         typer.echo(STATES[s.post(f"/jobs/{job}/retry")["state"]])
 
 
+@job_app.command("repeat")
+def job_repeat(job: str, wait: bool = typer.Option(False, "--wait", help="Дождаться и сравнить с исходным расчётом."), server: Optional[str] = SERVER) -> None:
+    """Повторить готовый расчёт с теми же входами, какими они были тогда."""
+    with _api(server) as s:
+        j = s.post(f"/jobs/{job}/repeat")
+        if not wait:
+            typer.echo(j["id"])
+            return
+        if _follow(s, [j]):
+            raise typer.Exit(1)
+        r = s.get(f"/jobs/{j['id']}/inputs")["repeat"]
+        typer.echo("совпал полностью" if r["same"] else "числа совпали, отличаются файлы: " + ", ".join(r["files"]) if r["numbers"] else "не совпал")
+        raise typer.Exit(0 if r["numbers"] else 1)
+
+
 @job_app.command("download")
 def job_download(job: str, folder: Path = typer.Argument(..., help="Куда сохранить файлы результата."), server: Optional[str] = SERVER) -> None:
     """Скачать результат."""

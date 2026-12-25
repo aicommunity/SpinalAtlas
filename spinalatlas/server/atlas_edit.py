@@ -1,10 +1,12 @@
 """Правка атласа через интерфейс. Координаты для экрана — пиксели страницы (x, y), в файлах — миллиметры."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
 import time
+import uuid
 from functools import lru_cache
 from pathlib import Path
 
@@ -123,6 +125,18 @@ class AtlasEdits:
             self._keep(pid)
             lamina.save(pid, pos, lines, labels, REVIEWED if reviewed else DRAFT, virtual, {"author": author, "updated_at": time.time(), "revision": revision + 1})
         return {**self.get(pid), "problems": problems}
+
+    def snapshot(self) -> str:
+        """Нынешние правки одним неизменяемым файлом: расчёт возьмёт их, даже если пока он ждёт, атлас изменят."""
+        with self._lock, use_workspace(self.ws):
+            text = json.dumps(regions.current_edits(), ensure_ascii=False, sort_keys=True)
+        p = self.ws / "atlas_edits" / "snapshots" / f"{hashlib.sha256(text.encode()).hexdigest()[:16]}.json"
+        if not p.is_file():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, p)
+        return p.relative_to(self.ws).as_posix()
 
     def _keep(self, pid: str) -> None:
         p = self.ws / "atlas_edits" / f"{pid}.json"

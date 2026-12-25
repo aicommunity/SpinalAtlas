@@ -1,0 +1,170 @@
+"""История разметки, замороженные входы, метка «Устарел» и точный повтор расчёта."""
+import json
+import random
+import sqlite3
+import threading
+
+import cv2
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from spinalatlas.core import io, segment, synthetic
+from spinalatlas.core.paths import RESOURCES, init_workspace
+from spinalatlas.orchestrator import secrets as tok
+from spinalatlas.orchestrator.store import Queue
+from spinalatlas.server.app import create_app
+from spinalatlas.service.settings import Settings
+from spinalatlas.worker.agent import Agent
+from tests.system.test_server import png, upload
+from tests.system.test_worker import Server, wait
+
+A = "/api/v1"
+
+
+@pytest.fixture
+def ws(tmp_path):
+    return init_workspace(tmp_path / "Рабочее пространство")
+
+
+@pytest.fixture
+def c(ws):
+    with TestClient(create_app(ws, Settings(orchestrator_port=1))) as c:
+        yield c
+
+
+@pytest.fixture
+def live(ws, monkeypatch):
+    """Сервер, очередь и вычислитель вместе."""
+    monkeypatch.setattr("spinalatlas.worker.agent.capabilities", lambda: ([], {}))
+    monkeypatch.setattr("spinalatlas.worker.agent.POLL_S", 0.3)
+    s = Server(ws)
+    a = Agent(s.url, tok.internal_token(ws), ws / "state" / "worker", ws, "тест", 3, False)
+    t = threading.Thread(target=a.run, daemon=True)
+    t.start()
+    with TestClient(create_app(ws, Settings(orchestrator_port=s.port))) as c:
+        yield c
+    a.stop()
+    t.join(20)
+    s.stop()
+
+
+def ring_of(img):
+    s = segment.myelin(img)
+    q = max(cv2.findContours(s["gm"], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0]
+    return (q[::4] / s["scale"]).round(1).tolist()
+
+
+def finished(c, job_id):
+    j = wait(lambda: (q := c.get(f"{A}/jobs/{job_id}").json())["state"] in ("done", "failed") and q, 90)
+    assert j["state"] == "done", j["error"]
+    return j
+
+
+def test_every_saved_version_is_kept(c, ws, tmp_path):
+    s = upload(c, png(tmp_path)).json()["id"]
+    old = {"xy": [[1, 1], [50, 1], [50, 40]], "quarter_turns": 0, "author": "прежняя сборка"}  # файл без номера, как раньше
+    (ws / "annotations" / s).mkdir(parents=True)
+    (ws / "annotations" / s / "gray.json").write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    for n in range(3):
+        r = c.put(f"{A}/sections/{s}/gray", json={"xy": [[n, 1], [50, 1], [50, 40]], "base": n})
+        assert r.status_code == 200 and r.json()["revision"] == n + 1
+    assert c.put(f"{A}/sections/{s}/gray", json={"xy": [[0, 1], [50, 1], [50, 40]], "base": 1}).status_code == 409
+    v = c.get(f"{A}/sections/{s}/versions/gray").json()
+    assert [q["revision"] for q in v] == [3, 2, 1, 0] and v[-1]["author"] == "прежняя сборка" and v[0]["count"] == 3
+    assert c.get(f"{A}/sections/{s}/versions/gray/0").json()["xy"] == old["xy"]
+    assert c.get(f"{A}/sections/{s}/versions/gray/9").status_code == 404 and c.get(f"{A}/sections/{s}/versions/points").json() == []
+
+
+def test_contour_turns_together_with_the_picture(c, tmp_path):
+    s = upload(c, png(tmp_path)).json()  # 90 × 60
+    xy = [[10, 5], [80, 5], [80, 50]]
+    c.put(f"{A}/sections/{s['id']}/gray", json={"xy": xy})
+    meta = {k: s[k] for k in ("name", "stain", "um_per_px", "segment", "note")}
+    for turns in (1, 2, 3, 0):
+        assert c.put(f"{A}/sections/{s['id']}", json={**meta, "quarter_turns": turns}).status_code == 200
+        g = c.get(f"{A}/sections/{s['id']}/gray").json()
+        assert g["quarter_turns"] == turns and g["note"]
+        # точка снимка остаётся той же точкой
+        mark = np.zeros((60, 90), np.uint8)
+        mark[5, 10] = 1
+        y, x = np.argwhere(np.rot90(mark, turns))[0]
+        assert g["xy"][0] == [x, y]
+    assert g["xy"] == xy and g["revision"] == 5
+
+
+def test_repeat_is_exact_after_any_edits(live, ws):
+    """Серия случайных правок контура, атласа и масштаба: повтор каждого прежнего расчёта совпадает до байта."""
+    c, rnd = live, random.Random(4)
+    img = synthetic.section("L4_M", "myelin", 3)[0]
+    io.imwrite(ws / "a.png", img)
+    s = upload(c, ws / "a.png", stain="myelin").json()
+    sid, ring = s["id"], ring_of(img)
+    meta = {k: s[k] for k in ("name", "stain", "segment", "quarter_turns", "note")}
+    go = lambda: c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
+    first = finished(c, go())
+    got = c.get(f"{A}/jobs/{first['id']}/inputs").json()
+    assert got["stale"] == [] and got["repeat"] is None
+    assert got["recorded"]["files"]["image"]["sha256"] == s["sha256"] and "gray" not in got["recorded"]["files"]
+    pid = c.get(f"{A}/jobs/{first['id']}/files/result.json").json()["candidates"][0]
+
+    c.put(f"{A}/sections/{sid}/gray", json={"xy": [[x + rnd.uniform(-3, 3), y + rnd.uniform(-3, 3)] for x, y in ring]})
+    c.put(f"{A}/sections/{sid}", json={**meta, "um_per_px": 4.0})
+    second = finished(c, go())
+    old = c.get(f"{A}/jobs/{first['id']}/inputs").json()["stale"]
+    assert {q["what"] for q in old} == {"um_per_px", "gray"}
+
+    # правка атласа в позиции, из которой построена карта, и ещё одна версия контура
+    regs = json.loads((RESOURCES / "atlas" / "regions" / f"{pid}.geojson").read_text(encoding="utf-8"))
+    regs["features"] = [f for f in regs["features"] if f["properties"]["name"] != "II"]
+    (ws / "atlas_edits" / "regions").mkdir(exist_ok=True)
+    (ws / "atlas_edits" / "regions" / f"{pid}.geojson").write_text(json.dumps(regs), encoding="utf-8")
+    c.put(f"{A}/sections/{sid}/gray", json={"xy": ring, "base": 1})
+    stale = c.get(f"{A}/jobs/{second['id']}/inputs").json()["stale"]
+    assert {q["what"] for q in stale} == {"gray", "atlas"} and next(q for q in stale if q["what"] == "atlas")["positions"] == [pid]
+    p = c.get(f"{A}/projects/{s['project']}").json()
+    assert p["counts"]["stale"] == 1 and p["sections"][0]["work"]["done"]["id"] == second["id"]
+
+    again = [c.post(f"{A}/jobs/{j['id']}/repeat").json() for j in (first, second)]
+    third = go()
+    for j, r in zip((first, second), again):
+        finished(c, r["id"])
+        q = c.get(f"{A}/jobs/{r['id']}/inputs").json()
+        assert q["repeat_of"] == j["id"] and q["repeat"]["same"] and q["repeat"]["numbers"], q["repeat"]["files"]
+    finished(c, third)
+    d = c.get(f"{A}/compare/{second['id']}/{third}").json()
+    assert not d["numbers"] and d["inputs"] == ["atlas", "gray"] and d["params"] == []
+    assert next(q for q in d["regions"] if q["name"] == "II")["b"] is None
+    assert c.get(f"{A}/projects/{s['project']}").json()["sections"][0]["work"]["done"]["id"] == third  # повтор не подменяет последний расчёт
+    assert c.delete(f"{A}/jobs/{first['id']}").status_code == 409  # на нём держится повтор
+
+
+def test_waiting_job_keeps_the_inputs_of_the_moment(c, ws, tmp_path, monkeypatch):
+    """Расчёт стоит в очереди, а контур уже исправили: в расчёт идёт тот, что был при постановке."""
+    sent = []
+
+    async def queue(method, path, body=None, params=None):
+        sent.append(body)
+        return []
+    monkeypatch.setattr(c.app.state.queue, "call", queue)
+    s = upload(c, png(tmp_path), stain="myelin").json()["id"]
+    c.put(f"{A}/sections/{s}/gray", json={"xy": [[1, 1], [50, 1], [50, 40]]})
+    c.post(f"{A}/sections/{s}/process", json={"pipeline": "myelin"})
+    c.put(f"{A}/sections/{s}/gray", json={"xy": [[9, 9], [50, 1], [50, 40]], "base": 1})
+    p = sent[-1]["items"][0]["params"]
+    assert json.loads((ws / p["gray"]).read_text(encoding="utf-8"))["xy"][0] == [1, 1]
+    assert json.loads((ws / p["atlas"]).read_text(encoding="utf-8")) == {}
+
+
+def test_queue_of_the_previous_build_opens(ws):
+    q = Queue(ws)
+    i = q.submit([{"type": "system.selftest", "params": {"seconds": 0}}], "кто-то")[0]["id"]
+    q.close()
+    db = sqlite3.connect(ws / "state" / "queue.sqlite")
+    db.execute("ALTER TABLE jobs DROP COLUMN extra")
+    db.commit()
+    db.close()
+    q = Queue(ws)
+    assert q.job(i)["extra"] == {} and q.by_section() == {}
+    assert q.submit([{"type": "system.selftest", "params": {"seconds": 0}, "extra": {"repeat_of": i}}], "кто-то")[0]["extra"] == {"repeat_of": i}
+    q.close()

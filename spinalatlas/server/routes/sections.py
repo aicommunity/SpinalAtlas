@@ -104,12 +104,12 @@ def section(request: Request, sid: str):
     return _view(request.app.state, request.app.state.sections.get(sid))
 
 
-@router.put("/sections/{sid}", dependencies=[Depends(researcher)])
-def update(request: Request, sid: str, meta: Meta):
+@router.put("/sections/{sid}")
+def update(request: Request, sid: str, meta: Meta, user: dict = Depends(researcher)):
     st = request.app.state
     if meta.project:
         st.projects.get(meta.project)
-    return _view(st, st.sections.update(sid, meta))
+    return _view(st, st.sections.update(sid, meta, user["name"]))
 
 
 @router.delete("/sections/{sid}", dependencies=[Depends(researcher)], status_code=204)
@@ -147,6 +147,21 @@ def save_points(request: Request, sid: str, body: Points, user: dict = Depends(r
     return request.app.state.sections.save_annotation(sid, "points", body.model_dump(exclude={"base"}), user["name"], body.base)
 
 
+@router.get("/sections/{sid}/versions/{kind}", dependencies=[Depends(observer)])
+def versions(request: Request, sid: str, kind: Literal["gray", "points"]):
+    """Все сохранённые версии разметки: кто, когда, сколько точек. Сама версия — по её номеру."""
+    return [{"revision": v.get("revision", 0), "author": v.get("author"), "updated_at": v.get("updated_at"), "note": v.get("note", ""), "count": len(v.get("points") or v.get("xy") or [])}
+            for v in request.app.state.sections.versions(sid, kind)]
+
+
+@router.get("/sections/{sid}/versions/{kind}/{revision}", dependencies=[Depends(observer)])
+def version(request: Request, sid: str, kind: Literal["gray", "points"], revision: int):
+    found = next((v for v in request.app.state.sections.versions(sid, kind) if v.get("revision", 0) == revision), None)
+    if found is None:
+        raise HTTPException(404, "нет такой версии разметки")
+    return found
+
+
 @router.get("/pipelines", dependencies=[Depends(observer)])
 def pipelines():
     """Что можно сделать со срезом. Поля, которые заполняет сервер, из форм убраны."""
@@ -154,8 +169,8 @@ def pipelines():
         s = tasks.schema(tasks.get(name))["params"]
         return {**s, "properties": {k: v for k, v in s["properties"].items() if k not in hidden}, "required": [k for k in s.get("required", []) if k not in hidden]}
     base = ("name", "image", "um_per_px")
-    n = form("section.neurons", (*base, "cells", "points", "gray", "quarter_turns"))
-    return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "quarter_turns")), "cells": None},
+    n = form("section.neurons", (*base, "cells", "points", "gray", "atlas", "quarter_turns"))
+    return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns")), "cells": None},
             {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем уровень, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
              "params": n, "cells": form("cells.segment", ("image",))},
             {"name": "neurons-from-cells", "title": "Нейроны по пластинам, клетки уже найдены", "stain": "neun", "about": "Повторяет расчёт на готовом результате поиска нейронов", "params": n, "cells": None},
@@ -172,7 +187,8 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
     turns = s["quarter_turns"]
     if g and g["quarter_turns"] != turns:
         raise HTTPException(409, "контур серого вещества обведён при другом повороте снимка: обведите его заново или верните прежний поворот")
-    base |= {"quarter_turns": turns, "gray": f"annotations/{sid}/gray.json" if g else None}
+    # Входы замораживаются сейчас: пока расчёт ждёт очереди, разметку и атлас могут исправить
+    base |= {"quarter_turns": turns, "gray": st.sections.freeze(sid, "gray"), "atlas": st.atlas.snapshot()}
     if body.pipeline == "myelin":
         items = [{"type": "section.myelin", "title": f"{s['name']}: карта пластин", "params": base, **common}]
     else:
@@ -186,7 +202,7 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
                 raise HTTPException(422, "на срезе нет уверенных точек: сначала разметьте нейроны")
             if p.get("areas"):
                 raise HTTPException(422, "размечены только отдельные участки, а не весь снимок: по ним можно оценить программу, но не посчитать нейроны среза")
-            items = [{**last, "params": {**base, "points": f"annotations/{sid}/points.json"}}]
+            items = [{**last, "params": {**base, "points": st.sections.freeze(sid, "points")}}]
         else:
             job = (await st.queue.call("GET", f"/jobs/{body.cells_job}")) if body.cells_job else None
             if not job or job["type"] != "cells.segment" or job["state"] != "done" or job["section"] != sid:

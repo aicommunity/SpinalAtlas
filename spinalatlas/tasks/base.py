@@ -61,6 +61,7 @@ class Task:
     timeout_s: int = 6 * 3600
     max_attempts: int = 2
     hidden: bool = False  # не показывать в списке обработки
+    keep_inputs: bool = False  # записывать рядом с результатом, из чего он получен: такой расчёт можно повторить
 
 
 _tasks: dict[str, Task] = {}

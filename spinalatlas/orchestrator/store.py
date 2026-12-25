@@ -24,7 +24,7 @@ from .. import tasks
 WAITING, QUEUED, RUNNING, DONE, FAILED, CANCELLED = "waiting", "queued", "running", "done", "failed", "cancelled"
 OPEN, FINAL = (WAITING, QUEUED, RUNNING), (DONE, FAILED, CANCELLED)
 LEASE_S = 30.0  # вычислитель отмечается раз в 2 секунды
-_JSON = ("params", "needs", "depends_on", "result")
+_JSON = ("params", "needs", "depends_on", "result", "extra")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   group_id TEXT, section TEXT, created_by TEXT NOT NULL, created_at REAL NOT NULL, started_at REAL, finished_at REAL,
   attempt INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL, timeout_s INTEGER NOT NULL,
   lease_id TEXT, lease_until REAL, worker_id TEXT, worker_name TEXT, cancel INTEGER NOT NULL DEFAULT 0,
-  progress REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT '', error TEXT, exit_code INTEGER, result TEXT);
+  progress REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT '', error TEXT, exit_code INTEGER, result TEXT, extra TEXT NOT NULL DEFAULT '{}');
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state, priority, seq);
 CREATE TABLE IF NOT EXISTS workers (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, caps TEXT NOT NULL, info TEXT NOT NULL, remote INTEGER NOT NULL,
@@ -75,6 +75,8 @@ class Queue:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.executescript(SCHEMA)
+        if "extra" not in {r["name"] for r in self._db.execute("PRAGMA table_info(jobs)")}:  # очередь прежней сборки
+            self._db.execute("ALTER TABLE jobs ADD COLUMN extra TEXT NOT NULL DEFAULT '{}'")
         # Оркестратор мог стоять дольше срока аренды. Вычислителям даётся время отметиться, прежде чем задачи вернутся в очередь
         self._db.execute("UPDATE jobs SET lease_until=? WHERE state=?", (self.clock() + 2 * LEASE_S, RUNNING))
 
@@ -114,7 +116,7 @@ class Queue:
         out: dict[str, dict] = {}
         at = lambda s: out.setdefault(s, {"done": None, "open": 0, "failed": None})
         with self._lock:
-            done = self._db.execute("SELECT id, section, type, result, finished_at, seq FROM jobs WHERE section IS NOT NULL AND state=? AND type LIKE 'section.%' ORDER BY seq", (DONE,)).fetchall()
+            done = self._db.execute("SELECT id, section, type, result, finished_at, seq FROM jobs WHERE section IS NOT NULL AND state=? AND type LIKE 'section.%' AND json_extract(extra, '$.repeat_of') IS NULL ORDER BY seq", (DONE,)).fetchall()
             openn = self._db.execute(f"SELECT section, COUNT(*) FROM jobs WHERE section IS NOT NULL AND state IN ({','.join('?' * len(OPEN))}) GROUP BY section", OPEN).fetchall()
             bad = self._db.execute("SELECT id, section, error, seq FROM jobs WHERE section IS NOT NULL AND state=? ORDER BY seq", (FAILED,)).fetchall()
         last: dict[str, int] = {}
@@ -190,10 +192,10 @@ class Queue:
                 if any(s in (FAILED, CANCELLED) for s in known.values()):
                     raise QueueError("задача, от которой зависит эта, не выполнена", 409)
                 state = QUEUED if all(s == DONE for s in known.values()) else WAITING
-                db.execute("INSERT INTO jobs (id,seq,type,title,params,needs,local_only,priority,state,depends_on,group_id,section,created_by,created_at,max_attempts,timeout_s)"
-                           " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO jobs (id,seq,type,title,params,needs,local_only,priority,state,depends_on,group_id,section,created_by,created_at,max_attempts,timeout_s,extra)"
+                           " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            (ids[n], seq + n, task.name, (it.get("title") or task.title)[:200], params.model_dump_json(), json.dumps(task.needs), int(not task.remote),
-                            int(it.get("priority") or 0), state, json.dumps(deps), group, it.get("section"), created_by, now, task.max_attempts, task.timeout_s))
+                            int(it.get("priority") or 0), state, json.dumps(deps), group, it.get("section"), created_by, now, task.max_attempts, task.timeout_s, json.dumps(it.get("extra") or {}, ensure_ascii=False)))
         return [self.job(i) for i in ids]
 
     # --- вычислители ---

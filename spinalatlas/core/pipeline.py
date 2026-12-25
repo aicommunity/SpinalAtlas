@@ -129,7 +129,8 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     lev = estimate_level(sides, ref, cfg["level"])
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
-    traced = [i for i in order if regions.load(i)][:cfg["candidates"]]
+    edits = json.loads(io.resolve(cfg["atlas"]).read_text(encoding="utf-8")) if cfg.get("atlas") else None
+    traced = [i for i in order if regions.load(i, edits)][:cfg["candidates"]]
     skipped = [i for i in order[:order.index(traced[-1])] if i not in traced]
     total = sum(prob[i] for i in traced)
     weights = {i: prob[i] / total for i in traced}
@@ -142,7 +143,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         target = poly_map(gm_px, fr.to_half).buffer(0).intersection(box(0, -1e5, 1e5, 1e5))
         target = max(getattr(target, "geoms", [target]), key=lambda g: g.area)
         for i in traced:
-            regs = regions.load(i)
+            regs = regions.load(i, edits)
             body = regions.main_body(at[i]["gray_matter"], regs)
             t = register.fit(body, target)
             reg[f"{i}_{side}"] = register.quality(t, body, target)

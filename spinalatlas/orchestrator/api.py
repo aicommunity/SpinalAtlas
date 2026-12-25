@@ -19,7 +19,7 @@ from . import secrets as tok
 from .store import Queue, QueueError, inside
 
 SWEEP_S = 2.0
-PROTOCOL = 1  # меняется, когда старый вычислитель не сможет работать с новым оркестратором
+PROTOCOL = 2  # меняется, когда старый вычислитель не сможет работать с новым оркестратором
 
 
 class Item(BaseModel):
@@ -30,6 +30,7 @@ class Item(BaseModel):
     section: Optional[str] = None
     after: list[int] = Field(default_factory=list)
     depends_on: list[str] = Field(default_factory=list)
+    extra: dict[str, Any] = Field(default_factory=dict)
 
 
 class Submit(BaseModel):

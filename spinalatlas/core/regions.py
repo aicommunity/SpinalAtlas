@@ -20,13 +20,24 @@ A1 = {**{k: "дорсальный рог" for k in ("I", "II", "III", "IV", "V",
 ORDER = [*LAMINAE, *NUCLEI, UNNAMED]
 
 
-def load(pid: str) -> list[dict] | None:
-    p = resolve("atlas_edits/regions") / f"{pid}.geojson"  # правка пользователя важнее встроенной обводки
-    if not p.exists():
+def current_edits() -> dict[str, dict]:
+    """Правки атласа, действующие сейчас: позиция -> её области."""
+    return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(resolve("atlas_edits/regions").glob("*.geojson"))}
+
+
+def load(pid: str, edits: dict[str, dict] | None = None) -> list[dict] | None:
+    """Области позиции: правка пользователя, а если её нет — встроенная обводка. edits — правки, записанные вместе с расчётом."""
+    if edits is None:
+        p = resolve("atlas_edits/regions") / f"{pid}.geojson"
+        got = json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+    else:
+        got = edits.get(pid)
+    if got is None:
         p = resolve("pkg:atlas/regions") / f"{pid}.geojson"
-    if not p.exists():
-        return None
-    return [{**f["properties"], "polygon": shape(f["geometry"])} for f in json.loads(p.read_text(encoding="utf-8"))["features"]]
+        if not p.exists():
+            return None
+        got = json.loads(p.read_text(encoding="utf-8"))
+    return [{**f["properties"], "polygon": shape(f["geometry"])} for f in got["features"]]
 
 
 def main_body(gray: Polygon, regs: list[dict] | None = None) -> Polygon:

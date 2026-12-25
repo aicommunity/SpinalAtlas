@@ -23,6 +23,7 @@ from .access import LOCAL_HOSTS, observer
 from .accounts import AccountError, Accounts, Throttle
 from .atlas_edit import AtlasEdits, EditError
 from .projects import Projects
+from .results import Results
 from .routes import access, atlas, auth, jobs, projects, sections, system
 from .sections import SectionError, Sections
 
@@ -66,6 +67,7 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     st.workspace, st.settings, st.internal = Path(workspace), settings, token
     st.accounts, st.throttle = Accounts(workspace / "state"), Throttle()
     st.sections, st.atlas, st.queue = Sections(workspace), AtlasEdits(workspace), QueueClient(settings.orchestrator_port, token)
+    st.results = Results(Path(workspace), st.sections)
     st.projects, st.seen = Projects(Path(workspace), st.sections), None  # seen — последнее обращение с другого компьютера
     if settings.auth_required and (note := st.accounts.bootstrap()):
         log.warning("создан администратор, пароль для первого входа — в файле %s", note)

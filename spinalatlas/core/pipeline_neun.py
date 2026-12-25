@@ -103,7 +103,8 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     lev = estimate_level({k: level.from_polygon(h) for k, h in halves.items()}, ref, cfg["level"])
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
-    traced = [i for i in order if regions.load(i)][:cfg["candidates"]]
+    edits = json.loads(io.resolve(cfg["atlas"]).read_text(encoding="utf-8")) if cfg.get("atlas") else None
+    traced = [i for i in order if regions.load(i, edits)][:cfg["candidates"]]
     skipped = [i for i in order[:order.index(traced[-1])] if i not in traced]
     total = sum(prob[i] for i in traced)
     weights = [prob[i] / total for i in traced]
@@ -112,7 +113,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     for step, (side, fr) in enumerate(frames.items()):
         say(0.45 + 0.2 * step, "Совмещение с атласом")
         for i in traced:
-            regs = regions.load(i)
+            regs = regions.load(i, edits)
             body = regions.main_body(at[i]["gray_matter"], regs)
             t = register.fit(body, halves[side])
             reg[f"{i}_{side}"] = register.quality(t, body, halves[side])

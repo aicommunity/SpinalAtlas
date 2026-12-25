@@ -48,6 +48,22 @@ def write_json(p: Path, data) -> None:
     os.replace(tmp, p)
 
 
+_ABOUT = ("author", "updated_at", "revision", "note")
+
+
+def content(d: dict | None) -> dict | None:
+    """Сама разметка, без сведений о том, кто и когда её сохранил: по ней видно, изменилась ли она."""
+    return None if d is None else {k: v for k, v in d.items() if k not in _ABOUT}
+
+
+def rotate(points: list, quarter: int, width: int, height: int) -> list:
+    """Точки снимка width × height после поворота на четверть оборота против часовой стрелки quarter раз."""
+    p, w, h = [tuple(q) for q in points], width, height
+    for _ in range(quarter % 4):
+        p, w, h = [(y, w - 1 - x) for x, y in p], h, w
+    return [[float(x), float(y)] for x, y in p]
+
+
 def slug(name: str) -> str:
     s = "".join(_RU.get(c, c) for c in name.lower())
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", s)).strip("-")[:40] or "section"
@@ -102,9 +118,16 @@ class Sections:
                                              "sha256": h.hexdigest(), "created_by": author, "created_at": time.time()})
         return self.get(sid)
 
-    def update(self, sid: str, meta: Meta) -> dict:
+    def update(self, sid: str, meta: Meta, author: str = "") -> dict:
         p = self.folder(sid) / "section.json"
         old = json.loads(p.read_text(encoding="utf-8"))
+        g = self.annotation(sid, "gray")
+        if g and (turn := (meta.quarter_turns - g["quarter_turns"]) % 4):  # контур поворачивается вместе со снимком
+            size = (old["width"], old["height"]) if g["quarter_turns"] % 2 == 0 else (old["height"], old["width"])
+            new = {**content(g), "xy": rotate(g["xy"], turn, *size), "quarter_turns": meta.quarter_turns, "note": "повёрнут вместе со снимком"}
+            if g.get("canal"):
+                new["canal"] = rotate([g["canal"]], turn, *size)[0]
+            self.save_annotation(sid, "gray", new, author or g.get("author", ""), g.get("revision", 0))
         write_json(p, {**old, **meta.model_dump(), "project": meta.project or old.get("project", "")})
         return self.get(sid)
 
@@ -147,6 +170,27 @@ class Sections:
         old = self.annotation(sid, kind)
         if (old or {}).get("revision", 0) != (base or 0):
             raise SectionError("разметку за это время изменил другой человек: откройте её заново", 409)
+        if old:
+            self.freeze(sid, kind)  # разметка, сделанная до появления истории
         new = {**data, "author": author, "updated_at": time.time(), "revision": (base or 0) + 1}
         write_json(self.ws / "annotations" / sid / f"{kind}.json", new)
+        self.freeze(sid, kind)
         return new
+
+    def freeze(self, sid: str, kind: str) -> str | None:
+        """Неизменяемая копия нынешней разметки в history. Возвращает путь внутри рабочего пространства."""
+        d = self.annotation(sid, kind)
+        if d is None:
+            return None
+        text = json.dumps(d, ensure_ascii=False, indent=1)
+        name = f"{kind}-{d.get('revision', 0):04d}-{hashlib.sha256(text.encode()).hexdigest()[:8]}.json"
+        p = self.ws / "annotations" / sid / "history" / name
+        if not p.is_file():
+            write_json(p, d)
+        return p.relative_to(self.ws).as_posix()
+
+    def versions(self, sid: str, kind: str) -> list[dict]:
+        """История разметки, новые версии первыми."""
+        self.folder(sid)
+        found = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((self.ws / "annotations" / sid / "history").glob(f"{kind}-*.json"))]
+        return sorted(found, key=lambda d: d.get("revision", 0), reverse=True)
