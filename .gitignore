@@ -7,13 +7,8 @@ __pycache__/
 node_modules/
 dist/
 .cache/
-# закрытое рабочее пространство лаборатории: в git только настройки, разметка и документы
-lab/data/
-lab/runs/
-lab/images/
-lab/projects/
-lab/models/
-lab/state/
+# данные лаборатории хранятся вне репозитория
+/lab/
 /build/
 installer/windows/**/bin/
 installer/windows/**/obj/

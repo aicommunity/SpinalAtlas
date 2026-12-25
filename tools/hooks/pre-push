@@ -1,0 +1,9 @@
+#!/bin/sh
+# Не отправлять закрытое. Включить один раз: git config core.hooksPath tools/hooks
+py=.venv/Scripts/python.exe; [ -x "$py" ] || py=.venv/bin/python; [ -x "$py" ] || py=python
+zero=0000000000000000000000000000000000000000
+while read -r _ new _ old; do
+  [ "$new" = "$zero" ] && continue
+  if [ "$old" = "$zero" ] || ! git cat-file -e "$old" 2>/dev/null; then span="$new --not --remotes"; else span="$old..$new"; fi
+  "$py" tools/check_open.py $span || { echo "Отправка остановлена: в коммитах есть закрытое."; exit 1; }
+done
