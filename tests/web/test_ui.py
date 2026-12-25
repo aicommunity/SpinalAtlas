@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -704,6 +705,16 @@ def test_course_quiz_and_code_lesson(local, page):
     expect(page.locator(".unit-done")).to_have_count(2 if page.locator('a[href="/learn/p2_python"]').count() else 1)
     page.get_by_role("button", name="Разработчик").click()
     expect(page.locator('a[href="/learn/p2_python"] .unit-done')).to_have_count(1)
+
+
+def test_slow_start_of_a_training_lesson(local, page):
+    """Запуск учебной копии ответил с задержкой: страница ждёт его, а не решает, что копия выключена."""
+    _, url = local
+    page.route("**/learn/units/*/begin", lambda r: (time.sleep(2), r.continue_()))
+    page.goto(f"{url}/learn/m13_team")
+    page.get_by_role("button", name="Начать урок").click()
+    expect(page.locator(".training-bar")).to_be_visible(timeout=90_000)
+    expect(page.locator(".dock").get_by_role("heading").first).to_be_visible()
 
 
 def test_every_lesson_opens(local, page):

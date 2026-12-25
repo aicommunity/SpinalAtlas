@@ -10,7 +10,9 @@ export function useBegin(onReady: (s: Stage) => void) {
   const { fail } = useNotice();
   const [stage, setStage] = useState<Stage>();
   const [unit, setUnit] = useState('');
-  const begin = useCallback(async (uid: string) => { try { setUnit(uid); setStage(await post<Stage>(`/learn/units/${uid}/begin`)); } catch (e) { setUnit(''); fail(e); } }, [fail]);
+  const [asking, setAsking] = useState(false);
+  // Спрашивать о ходе можно только после ответа о запуске: раньше сервер честно скажет, что копия выключена
+  const begin = useCallback(async (uid: string) => { try { setAsking(true); setStage(undefined); setStage(await post<Stage>(`/learn/units/${uid}/begin`)); setUnit(uid); } catch (e) { fail(e); } finally { setAsking(false); } }, [fail]);
   useEffect(() => {
     if (!unit) return;
     let live = true, timer = 0;
@@ -27,7 +29,7 @@ export function useBegin(onReady: (s: Stage) => void) {
     void look();
     return () => { live = false; clearTimeout(timer); };
   }, [unit, fail]); // eslint-disable-line
-  return { begin, busy: !!unit, text: unit ? stage?.text ?? '' : '' };
+  return { begin, busy: asking || !!unit, text: asking || unit ? stage?.text ?? '' : '' };
 }
 
 export const enter = (s: Stage) => { location.assign(`/training${s.start}`); };
