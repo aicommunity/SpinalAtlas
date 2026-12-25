@@ -106,7 +106,7 @@ class Learner:
     def accept(self, level=None):
         self.button("Принять результат").click()
         if level:
-            self.main.get_by_label("Окончательный уровень").select_option(level)
+            self.main.get_by_label("Окончательный сегмент").select_option(level)
         self.button("Принять результат").click()
         expect(self.p.locator(".conclusion")).to_contain_text("Отозвать")
 
@@ -187,7 +187,7 @@ def test_m1_first(page, base):
     shot(page, "lesson_upload")
     d.get_by_role("button", name="Загрузить снимки").click()
     w.compute()
-    w.verdict("уровень L4")
+    w.verdict("сегмент L4")
     shot(page, "lesson_dock")
     w.passes()
     page.reload()  # урок и зачёт переживают перезагрузку страницы
@@ -242,26 +242,26 @@ def test_m3_contour(page, base):
     w.fails("Контур сохранён, но карта ещё прежняя")
     w.main.get_by_role("link", name="Назад к результату").click()
     w.recount()
-    w.verdict("уровень C6")
+    w.verdict("сегмент C6")
     w.passes()
 
 
 def test_m4_level(page, base):
     w = Learner(page, base, "m4_level")
     w.go("карту среза А")
-    w.verdict("уровень L5")
+    w.verdict("сегмент L5")
     w.accept()
     w.go("карту среза Б")
-    w.verdict("уровень не определён")
+    w.verdict("сегмент не определён")
     w.go("срезу Б")
     expect(w.main.get_by_text("По протоколу взят из L2–L3")).to_be_visible()
     w.go("карту среза Б")
     w.button("Исправить").first.click()
-    w.dialog().get_by_role("checkbox", name="Уровень известен из протокола").check()
+    w.dialog().get_by_role("checkbox", name="Сегмент известен из протокола").check()
     w.dialog().get_by_role("combobox", name="до", exact=True).select_option("L3")
     w.dialog().get_by_role("combobox", name="от", exact=True).select_option("L2")
     w.recount()
-    expect(w.main.get_by_text("Уровень ограничен человеком: L2–L3")).to_be_visible()
+    expect(w.main.get_by_text("Выбор сегмента ограничен человеком: L2–L3")).to_be_visible()
     w.accept()
     w.passes()
 
@@ -397,7 +397,7 @@ def test_m10_animals(page, base):
     expect(w.dialog()).to_have_count(0)
     w.go("Сравнение животных")
     w.main.get_by_label("Показатель").select_option("density")
-    w.main.get_by_label("Уровни от").select_option("L5")
+    w.main.get_by_label("Сегменты от").select_option("L5")
     w.main.get_by_label(re.compile("^до")).select_option("L6")
     expect(w.main.locator(".small-plots .chart").first).to_be_visible()
     page.wait_for_timeout(500)
@@ -482,7 +482,7 @@ def test_m13_team(page, base):
     w.dialog().get_by_role("button", name="Сохранить").click()
     expect(w.dialog()).to_have_count(0)
     w.compute()
-    expect(page.locator(".verdict")).to_contain_text(re.compile("уровень L[345]"))
+    expect(page.locator(".verdict")).to_contain_text(re.compile("сегмент L[345]"))
     w.go("Доступ из сети")
     w.button("Открыть доступ").click()
     w.main.get_by_label("Имя").fill("хозяйка")

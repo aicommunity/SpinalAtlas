@@ -27,7 +27,7 @@ def test_figure_has_everything_a_paper_needs():
     root, svg = drawn(width_mm=85)
     assert root.get("width") == "85mm" and part(root, "regions") is not None and len(part(root, "regions")) == 2
     words = " ".join(root.itertext())
-    assert "Veshchitskii et al., 2022" in words and "CC BY 4.0" in words and "Уровень L4" in words and "ядро Кларка" in words and "граница проведена вручную" in words and "метка неуверенная" in words
+    assert "Veshchitskii et al., 2022" in words and "CC BY 4.0" in words and "Сегмент L4" in words and "ядро Кларка" in words and "граница проведена вручную" in words and "метка неуверенная" in words
     size = [float(v) for v in root.get("viewBox").split()]
     for g in part(root, "legend").findall("s:g", NS):  # подписи не выходят за край рисунка
         x = float(g.get("transform").split("(")[1].split(",")[0]) + float(g.find("s:text", NS).get("x"))

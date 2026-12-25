@@ -12,7 +12,7 @@ const TOPICS = [
   { id: 'cells', mark: 'good', numbers: ['0,945', '0,86'] },
   { id: 'area', mark: 'part', numbers: ['77'] },
 ] as const;
-const MARKS = { good: ['mark-done', '✓'], part: ['mark-waiting', '!'], weak: ['mark-failed', '✕'] } as const;
+const MARKS = { good: ['mark-done', '✓'], part: ['mark-waiting', '!'], weak: ['mark-waiting', '?'] } as const;
 
 /** Насколько верить результатам и правильно ли программа считает на этом компьютере. */
 export function TrustPage() {

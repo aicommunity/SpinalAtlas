@@ -1,4 +1,4 @@
-"""Сквозная обработка среза: контуры -> уровень -> совмещение -> карта пластин -> отчёт."""
+"""Сквозная обработка среза: контуры -> сегмент -> совмещение -> карта пластин -> отчёт."""
 from __future__ import annotations
 
 import json
@@ -86,7 +86,7 @@ def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
         f = p if np.isnan(q["fraction"]) else p * level.fraction_likelihood([q["fraction"]], frac, cfg["fraction_log_sd"])[0]
         by_side[k] = f / f.sum()
     free, extra = np.mean(list(by_side.values()), 0), {}
-    if cfg.get("limit"):  # уровень известен человеку: остальные позиции не рассматриваются
+    if cfg.get("limit"):  # сегмент известен человеку: остальные позиции не рассматриваются
         lo, hi = sorted(atlas.SEGMENTS.index(s) for s in cfg["limit"])
         allowed = np.array([lo <= atlas.SEGMENTS.index(i.split("_")[0]) <= hi for i in ids])
         best, mass = _best(level.by_segment(free, ids))
@@ -166,7 +166,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     rot = cv2.getRotationMatrix2D(s["canal"], tilt, 1)
     upright = {n: cv2.warpAffine(s[n], rot, s["gm"].shape[::-1], flags=cv2.INTER_NEAREST) for n in ("gm", "cord")}
 
-    say(0.2, "Уровень среза")
+    say(0.2, "Сегмент среза")
     at = atlas.load()
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     sides = {n: level.from_masks(upright["gm"], upright["cord"], s["canal"], n) for n in ("left", "right")}
@@ -239,7 +239,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         res["auto_contour_dice"] = float(2 * (a & s["gm"]).sum() / (a.sum() + s["gm"].sum())) if a is not None else None
     io.write_json(out / "result.json", res)
     page = report.build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, {i: at[i] for i in traced})
-    text = (f"уровень: {'отказ' if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
+    text = (f"сегмент: {'отказ' if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
             + ", ".join(f"{i} {prob[i]:.0%}" for i in traced) + f"\nуверенная часть карты: {res['sure_share']:.0%}")
     say(1.0, "Готово")
     return {"report": str(page), "text": text, "out": str(out), "result": res}

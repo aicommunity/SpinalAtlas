@@ -179,7 +179,7 @@ def build(base: Base, lines: list, labels: list) -> dict:
 
 
 def run(cfg: dict, out: Path, say) -> dict:
-    """Пересчитывает результат по границам человека. Уровень, контур и нейроны остаются из исходного расчёта."""
+    """Пересчитывает результат по границам человека. Сегмент, контур и нейроны остаются из исходного расчёта."""
     from .pipeline import consensus, feat, turned
     from .pipeline_neun import OUT, turn, vote
     say(0.05, "Границы на срезе")
@@ -245,6 +245,6 @@ def run(cfg: dict, out: Path, say) -> dict:
     io.write_json(out / "result.json", res)
     page = report.edited(out, cfg, res, img, gray, made)
     lev = res["level"]
-    text = f"уровень: {'отказ' if lev['refused'] else lev['best_segment']}, из исходного расчёта\nграницы правил {drawn.get('author') or 'человек'}: вручную проведено {100 * made['manual_share']:.0f} % их длины"
+    text = f"сегмент: {'отказ' if lev['refused'] else lev['best_segment']}, из исходного расчёта\nграницы правил {drawn.get('author') or 'человек'}: вручную проведено {100 * made['manual_share']:.0f} % их длины"
     say(1.0, "Готово")
     return {"report": page, "text": text, "result": res}

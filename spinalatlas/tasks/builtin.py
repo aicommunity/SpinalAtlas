@@ -11,9 +11,9 @@ from ..core.segments import SEGMENTS
 from .base import Context, Task, register
 
 NEUN_NOTES = [
-    "Границы пластин перенесены из атласа по форме бабочки, на снимке они не подтверждены. На панелях атласа такой перенос с соседнего уровня "
+    "Границы пластин перенесены из атласа по форме бабочки, на снимке они не подтверждены. На панелях атласа такой перенос с соседней позиции "
     "верно определял крупную область у 90 % нейронов, пластину или ядро у 81 %. Там животное то же самое, на другом животном ошибка вероятно больше.",
-    "Уровень по форме одного среза ненадёжен: на другой кошке ответ в пределах сегмента был верен в 71 % сечений утолщений.",
+    "Сегмент по форме одного среза определяется ненадёжно: на другой кошке верный или соседний сегмент получался в 71 % сечений утолщений.",
     "Обводка пластин в атласе черновая, пока её не проверил человек.",
     "NeuN слабо окрашивает нейроны ядра Кларка (CN) и пограничные клетки, их число может быть занижено.",
     "Это число профилей на одном срезе, а не число нейронов в объёме ткани.",
@@ -33,14 +33,14 @@ class LevelParams(Params):
     name: str = Field("срез", title="Название", max_length=120)
     image: str = Field(..., title="Снимок", description="Путь внутри рабочего пространства", json_schema_extra={"format": "workspace-path"})
     um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель", description="Оставьте пустым, если неизвестен")
-    candidates: int = Field(3, ge=1, le=9, title="Сколько вариантов уровня сравнивать")
+    candidates: int = Field(3, ge=1, le=9, title="Сколько вариантов уровня сравнивать", description="Уровень — место среза вдоль мозга: сегмент и его часть, например «L4, каудальная»")
     min_agreement: float = Field(0.7, gt=0.3, le=1, title="Порог уверенной метки", description="Доля веса вариантов, согласных о пластине")
-    fraction_log_sd: float = Field(0.25, gt=0, le=2, title="Разброс доли серого вещества", description="Насколько слабо доля влияет на уровень. Между животными не измерен, 0,25 — допущение")
+    fraction_log_sd: float = Field(0.25, gt=0, le=2, title="Разброс доли серого вещества", description="Насколько слабо доля влияет на сегмент. Между животными не измерен, 0,25 — допущение")
     min_mass: float = Field(0.5, ge=0, le=1, title="Порог отказа", description="Отказ, если на лучший сегмент и двух соседей приходится меньше")
     note: str = Field("", title="Примечание в отчёт", max_length=2000)
-    level_from: Optional[Segment] = Field(None, title="Уровень от", description="Если уровень известен из протокола. Остальные сегменты не рассматриваются")
-    level_to: Optional[Segment] = Field(None, title="Уровень до")
-    position: Optional[str] = Field(None, title="Вариант уровня", description="Позиция атласа, по которой строить карту. Пусто — выбирает программа", pattern=r"^(C[1-8]|T([1-9]|1[0-3])|L[1-7]|S[1-3]|Co[12])_[RMC]$")
+    level_from: Optional[Segment] = Field(None, title="Сегмент от", description="Если сегмент известен из протокола. Остальные сегменты не рассматриваются")
+    level_to: Optional[Segment] = Field(None, title="Сегмент до")
+    position: Optional[str] = Field(None, title="Вариант уровня", description="Уровень — сегмент и его часть, например «L4, каудальная». По этой позиции атласа строится карта. Пусто — выбирает программа", pattern=r"^(C[1-8]|T([1-9]|1[0-3])|L[1-7]|S[1-3]|Co[12])_[RMC]$")
 
     def level(self) -> dict:
         ends = [s for s in (self.level_from, self.level_to) if s]
@@ -65,7 +65,7 @@ class MyelinParams(LevelParams):
 
 
 def _said(res: dict) -> dict:
-    """Для списков: ограничен ли уровень человеком и не лежит ли срез набок."""
+    """Для списков: ограничен ли сегмент человеком и не лежит ли срез набок."""
     limit = res["level"].get("limit")
     return ({"limit": limit} if limit else {}) | {k: res[k] for k in ("position", "turn_hint") if k in res}
 
@@ -204,11 +204,11 @@ def run_selftest(p: SelftestParams, ctx: Context) -> dict:
     return {"steps": n, "seconds": round(time.monotonic() - start, 2), "input_bytes": len(data)}
 
 
-register(Task("section.myelin", "Карта пластин по миелину", "Контуры среза, уровень, пластины и ядра на снимке с окраской миелина", MyelinParams, run_myelin,
+register(Task("section.myelin", "Карта пластин по миелину", "Контуры среза, сегмент, пластины и ядра на снимке с окраской миелина", MyelinParams, run_myelin,
               inputs=lambda p, ws: [p.image, *([p.gray] if p.gray else []), *([p.atlas] if p.atlas else _atlas_edits(ws))], keep_inputs=True))
 register(Task("cells.segment", "Поиск нейронов", "Cellpose и StarDist на снимке NeuN. На видеокарте около минуты, без неё — десятки минут", CellParams, run_cells,
               inputs=lambda p, ws: [p.image], needs=("nets",), keep_inputs=True))
-register(Task("section.neurons", "Нейроны по пластинам", "Уровень, пластины и таблица нейронов на снимке NeuN", NeuronParams, run_neurons,
+register(Task("section.neurons", "Нейроны по пластинам", "Сегмент, пластины и таблица нейронов на снимке NeuN", NeuronParams, run_neurons,
               inputs=lambda p, ws: [p.image, *(q for q in (p.cells, p.points, p.gray) if q), *([p.atlas] if p.atlas else _atlas_edits(ws))], keep_inputs=True))
 register(Task("section.borders", "Карта с правкой границ", "Области, площади и нейроны по границам, которые человек передвинул на срезе", BorderParams, run_borders,
               inputs=lambda p, ws: [p.image, p.geometry, p.numbers, p.borders, *([p.neurons] if p.neurons else [])], keep_inputs=True))

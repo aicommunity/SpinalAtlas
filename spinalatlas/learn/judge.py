@@ -40,7 +40,7 @@ def p1_console(folder: Path) -> list[dict]:
     seg = r["level"]["best_segment"]
     return [line(r["id"] == "Из консоли", "Результат относится к вашему срезу.", "Срез должен называться «Из консоли»."),
             line((folder / "out" / "contours.geojson").is_file(), "Контуры скачаны.", "Нет файла out/contours.geojson: скачайте весь результат."),
-            line(seg in ("L3", "L4", "L5"), f"Уровень определён: {seg}, верный ответ L4.", f"Уровень {seg} далеко от верного L4: тот ли снимок загружен?")]
+            line(seg in ("L3", "L4", "L5"), f"Сегмент определён: {seg}, верный ответ L4.", f"Сегмент {seg} далеко от верного L4: тот ли снимок загружен?")]
 
 
 def density_truth(truth: dict) -> dict[str, float]:
@@ -121,7 +121,7 @@ def p3_task(folder: Path) -> list[dict]:
 
 
 def predict(position: str, seed: int, ws: Path) -> dict:
-    """Уровень синтетического среза: тот же расчёт, что делает система. Если расчёт не удался, ответа нет, но срез из серии не пропадает."""
+    """Сегмент синтетического среза: тот же расчёт, что делает система. Если расчёт не удался, ответа нет, но срез из серии не пропадает."""
     with use_workspace(ws):
         io.imwrite("images/s.png", synthetic.section(position, "myelin", seed)[0])
         try:
@@ -158,7 +158,7 @@ def p4_project(folder: Path) -> list[dict]:
         with tempfile.TemporaryDirectory() as t:
             ws = init_workspace(t)
             again = [r for r in (rows[0], rows[-1]) if predict(r["position"], int(r["seed"]), ws)["best_segment"] != r["predicted"]]
-        out.append(line(not again, "Повторный расчёт двух срезов дал те же ответы.", "Повторный расчёт дал другой уровень: записывайте то, что выдала программа, и seed каждого среза."))
+        out.append(line(not again, "Повторный расчёт двух срезов дал те же ответы.", "Повторный расчёт дал другой сегмент: записывайте то, что выдала программа, и seed каждого среза."))
     return out
 
 

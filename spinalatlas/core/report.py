@@ -58,7 +58,7 @@ def told(res: dict) -> str:
     L, out = res["level"], []
     if "limit" in L:
         a, b = L["limit"]
-        out.append(f"Уровень ограничен человеком: {a if a == b else f'от {a} до {b}'}. Без этого ограничения программа выбрала бы {L['unlimited']['best_segment']} "
+        out.append(f"Выбор сегмента ограничен человеком: {a if a == b else f'от {a} до {b}'}. Без этого ограничения программа выбрала бы {L['unlimited']['best_segment']} "
                    f"(вместе с соседними сегментами {100 * L['unlimited']['mass_within_1']:.0f} %). Вероятности ниже посчитаны внутри ограничения.")
     if "position" in res:
         out.append(f"Карта построена по варианту, который выбрал человек: {pos_name(res['position'])}. Сомнительными отмечены места, где другие варианты дают иное.")
@@ -107,9 +107,9 @@ def build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, at) -> st
     pct = lambda v: f"{100 * v:.0f} %"
     L = res["level"]
     if L["refused"]:
-        verdict = f"Уровень уверенно не определён. Вероятнее других {L['best_segment']}, но на него и соседние сегменты приходится только {pct(L['mass_within_1'])}."
+        verdict = f"Сегмент уверенно не определён. Вероятнее других {L['best_segment']}, но на него и соседние сегменты приходится только {pct(L['mass_within_1'])}."
     else:
-        verdict = (f"Предварительный уровень — {L['best_segment']} плюс-минус сегмент. Модель даёт этому {pct(L['mass_within_1'])}, "
+        verdict = (f"Предварительный сегмент — {L['best_segment']} плюс-минус один. Модель даёт этому {pct(L['mass_within_1'])}, "
                    f"но на проверочных срезах такие оценки оправдывались слабее, см. ограничения.")
     top = sorted(L["segments"].items(), key=lambda x: -x[1])[:6]
     seg_rows = "".join(f"<tr><td>{k}<td>{pct(v)}<td>{pct(L['shape_only'][k])}" for k, v in top)
@@ -125,9 +125,9 @@ def build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, at) -> st
     notes = [("Серое вещество обведено человеком. " if "auto_contour_dice" in res else "Внешний контур, бабочка и канал найдены на снимке. ") + "Все внутренние границы перенесены из атласа по форме контура, на самом снимке они не подтверждены.",
              f"Обводка пластин в атласе: {'; '.join(drafts)}.",
              "Масштаб снимка неизвестен, поэтому размеры в микрометрах не приводятся." if not cfg["um_per_px"] else f"Масштаб: {cfg['um_per_px']} мкм/пиксель.",
-             f"Вероятности уровня откалиброваны всего на 7 срезах L1–L7 одного животного (Рексед, 1954). При проверке по одному верный сегмент получал в среднем {pct(np.mean(cal['held_out_true_segment']))}, вместе с соседними {pct(np.mean(cal['held_out_within_1']))}. Для других отделов калибровки нет.",
+             f"Вероятности сегмента откалиброваны всего на 7 срезах L1–L7 одного животного (Рексед, 1954). При проверке по одному верный сегмент получал в среднем {pct(np.mean(cal['held_out_true_segment']))}, вместе с соседними {pct(np.mean(cal['held_out_within_1']))}. Для других отделов калибровки нет.",
              f"Поправка на долю серого вещества использует допущение о разбросе между животными ({cfg['level']['fraction_log_sd']}), он не измерен.",
-             "Атлас построен по одной кошке. Уверенная часть карты — это согласие вариантов уровня между собой, а не доказанная точность границы."]
+             "Атлас построен по одной кошке. Уверенная часть карты — это согласие вариантов уровня (сегмента и его части) между собой, а не доказанная точность границы."]
     if res["higher_but_not_traced"]:
         notes.insert(1, "Вероятнее некоторых показанных вариантов, но без оцифрованных пластин: " + ", ".join(f"{pos_name(i)} ({pct(L['positions'][i])})" for i in res["higher_but_not_traced"]) + ".")
     if any(r["virtual_border"] for i in traced for r in maps[i]):
@@ -139,13 +139,13 @@ def build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, at) -> st
 .lead{{font-size:18px;margin:0 0 18px}}img{{width:100%;height:auto;display:block;border:1px solid #ddd}}figure{{margin:0}}figcaption{{font-size:14px;color:#444;margin-top:6px}}
 .warn{{background:#fff4d6;border:1px solid #d9b44a;padding:10px 14px;margin:0 0 18px}}.three{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:5px 18px 5px 0;border-bottom:1px solid #e3e3e3}}
 th{{font-weight:600;font-size:14px}}td i{{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:1px solid #777}}li{{margin-bottom:6px}}</style>
-<h1>{escape(cfg['id'])}: уровень среза и карта пластин</h1>
+<h1>{escape(cfg['id'])}: сегмент среза и карта пластин</h1>
 <p class="lead">{verdict} Варианты согласны между собой на {pct(res['sure_share'])} площади серого вещества.</p>
 {told(res)}{f'<p class="warn">{escape(cfg["level"]["validation"])}</p>' if cfg["level"].get("validation") else ''}
 <h2>Карта пластин и ядер</h2><figure>{_img(best[crop], 'Карта пластин')}<figcaption>Цвет — {'метка из варианта, выбранного человеком' if 'position' in res else f'метка с наибольшим весом по {len(traced)} вариантам уровня'}. Штриховка — зоны, где за метку меньше {pct(cfg['min_agreement'])} веса. Тонкие линии и подписи — лучший вариант, {pos_name(traced[0])}.</figcaption></figure>
 <table><tr><th>Область<th>Доля серого вещества{'<th>Площадь, мм²' if 'gray_mm2' in res else ''}<th>Уверенная часть{reg_rows}</table>
 <h2>Что найдено на снимке</h2><figure>{_img(contour, 'Контуры')}<figcaption>Красный — внешний контур, зелёный — серое вещество, синий — канал и срединная линия. Серое вещество занимает {100 * res['fraction']:.1f} % среза, наклон оси {res['tilt_deg']:.1f}°, симметрия половин {res['symmetry']:.2f}.</figcaption></figure>
-<h2>Уровень</h2><table><tr><th>Сегмент<th>Вероятность<th>Только по форме{seg_rows}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}.</p>
+<h2>Сегмент</h2><table><tr><th>Сегмент<th>Вероятность<th>Только по форме{seg_rows}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}.</p>
 <h2>Три варианта совмещения</h2><div class="three">{cand}</div>
 <h2>Ограничения</h2><ul>{''.join(f'<li>{escape(n)}' for n in notes)}</ul></html>"""
     p = out / "report.html"
@@ -180,7 +180,7 @@ th{{font-size:14px}}td i{{display:inline-block;width:14px;height:14px;margin-rig
 <p class="lead">Границы правил человек: {escape(m['author'] or 'имя не указано')}. Вручную проведено {pct(m['share'])} длины границ, остальные перенесены из атласа программой.</p>
 {told(res)}<figure>{_img(v, 'Карта пластин с правкой границ')}<figcaption>Толстые линии провёл человек, тонкие перенесены из атласа. Зелёная линия — край серого вещества.</figcaption></figure>
 <h2>Области</h2><table><tr><th>Область<th>Границы<th>Доля серого вещества{'<th>Площадь, мм²' if mm else ''}{'<th>Нейронов' if cells else ''}{'<th>Плотность, на мм²' if mm and cells else ''}<th>Согласны варианты программы{rows}</table>
-<h2>Ограничения</h2><ul><li>Уровень ({'не определён, ближе всего ' if L['refused'] else ''}{L['best_segment']}), контур{' и нейроны' if cells else ''} взяты из исходного расчёта {escape(m['base'])}.<li>Правка отражает суждение того, кто её сделал. Программа проверяет только то, что области замкнуты и подписаны.<li>Границы, которых человек не касался, по-прежнему предположение программы: они перенесены из атласа по форме контура.</ul></html>"""
+<h2>Ограничения</h2><ul><li>Сегмент ({'не определён, ближе всего ' if L['refused'] else ''}{L['best_segment']}), контур{' и нейроны' if cells else ''} взяты из исходного расчёта {escape(m['base'])}.<li>Правка отражает суждение того, кто её сделал. Программа проверяет только то, что области замкнуты и подписаны.<li>Границы, которых человек не касался, по-прежнему предположение программы: они перенесены из атласа по форме контура.</ul></html>"""
     p = out / "report.html"
     p.write_text(html, encoding="utf-8")
     return str(p)

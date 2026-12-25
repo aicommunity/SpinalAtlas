@@ -14,7 +14,7 @@ INCH_MM = 25.4
 BARS_UM = (50, 100, 200, 250, 500, 1000, 2000, 5000)
 FONT = "Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif"
 WORDS = {
-    "ru": {"um": "мкм", "mm": "мм", "gray": "край серого вещества", "hand": "граница проведена вручную", "doubt": "метка неуверенная", "level": "Уровень", "refused": "Уровень не определён",
+    "ru": {"um": "мкм", "mm": "мм", "gray": "край серого вещества", "hand": "граница проведена вручную", "doubt": "метка неуверенная", "level": "Сегмент", "refused": "Сегмент не определён",
            "source": "Границы пластин перенесены из атласа Veshchitskii et al., 2022 (doi:10.3389/fnana.2022.1034395, CC BY 4.0) программой SpinalAtlas {v}"},
     "en": {"um": "µm", "mm": "mm", "gray": "gray matter outline", "hand": "border drawn by hand", "doubt": "uncertain label", "level": "Level", "refused": "Level undetermined",
            "source": "Laminar borders transferred from the atlas of Veshchitskii et al., 2022 (doi:10.3389/fnana.2022.1034395, CC BY 4.0) with SpinalAtlas {v}"},
@@ -33,7 +33,7 @@ def _path(rings: list) -> str:
 
 def build(m: dict, img: np.ndarray, version: str, level: str = "", width_mm: float = 170, lang: str = "ru", crop: str = "gray", photo: bool = True, fill: bool = True, names: bool = True,
           cells: bool = True, legend: bool = True, scale: bool = True) -> str:
-    """m — карта результата (server.view.read), img — снимок в том же повороте, level — окончательный уровень человека."""
+    """m — карта результата (server.view.read), img — снимок в том же повороте, level — окончательный сегмент человека."""
     w, regs, color = WORDS[lang], m["regions"][m["candidates"][0]["id"]], {n["name"]: n for n in m["names"]}
     ring = np.vstack([np.array(r) for r in (m["cord"] if crop == "cord" and m["cord"] else m["gray"])])
     pad = 0.04 * np.ptp(ring[:, 0])

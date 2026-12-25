@@ -125,7 +125,7 @@ def test_project_from_empty_to_report(local, page, tmp_path):
     shot(page, "result")
     page.get_by_role("tab", name="Отчёт").click()
     report = page.frame_locator("iframe")
-    expect(report.get_by_role("heading", name=re.compile("уровень среза"))).to_be_visible()
+    expect(report.get_by_role("heading", name=re.compile("сегмент среза"))).to_be_visible()
     expect(report.get_by_text("Площадь, мм²")).to_be_visible()  # масштаб известен
     shot(page, "report")
     page.get_by_role("tab", name="Файлы и входы").click()
@@ -134,7 +134,7 @@ def test_project_from_empty_to_report(local, page, tmp_path):
         page.get_by_role("link", name="Скачать всё").click()
     assert f.value.suggested_filename.endswith(".zip")
     page.get_by_role("navigation", name="Где я").get_by_role("link", name="Учебный L4").click()
-    expect(page.get_by_text("уровень L4").first).to_be_visible()
+    expect(page.get_by_text("сегмент L4").first).to_be_visible()
     shot(page, "section")
     page.get_by_role("link", name="Обзор").click()
     expect(page.get_by_text("Осталось проверить карты и принять их: 1")).to_be_visible()
@@ -173,7 +173,7 @@ def test_many_pictures_at_once(local, page, tmp_path):
 
 
 def test_mode_a_fixes_a_wrong_map(local, page, tmp_path):
-    """Срез загружен вверх ногами: программа предупредила, человек поправил поворот, канал и уровень, карта пересчитана."""
+    """Срез загружен вверх ногами: программа предупредила, человек поправил поворот, канал и сегмент, карта пересчитана."""
     _, url = local
     img = synthetic.section("L4_M", "myelin", 31)[0]
     io.imwrite(tmp_path / "a.png", img[::-1, ::-1].copy())
@@ -185,13 +185,13 @@ def test_mode_a_fixes_a_wrong_map(local, page, tmp_path):
     shot(page, "result_wrong")
     warning.get_by_role("button", name="Исправить").click()
     page.get_by_role("radio", name=re.compile("180°, похоже на верный")).click()
-    page.get_by_role("checkbox", name="Уровень известен из протокола").check()
+    page.get_by_role("checkbox", name="Сегмент известен из протокола").check()
     page.get_by_role("combobox", name="от", exact=True).select_option("L3")
     page.get_by_role("combobox", name="до", exact=True).select_option("L5")
     shot(page, "fix")
     page.get_by_role("button", name="Пересчитать").click()
-    expect(page.locator(".verdict")).to_contain_text("уровень L4", timeout=60000)
-    expect(page.get_by_text("Уровень ограничен человеком: L3–L5")).to_be_visible()
+    expect(page.locator(".verdict")).to_contain_text("сегмент L4", timeout=60000)
+    expect(page.get_by_text("Выбор сегмента ограничен человеком: L3–L5")).to_be_visible()
     expect(page.locator(".warning")).to_have_count(0)
     # контур: начать с найденного программой, поправить канал, вернуться и пересчитать
     page.get_by_role("button", name="Исправить", exact=True).click()
@@ -216,7 +216,7 @@ def test_mode_a_fixes_a_wrong_map(local, page, tmp_path):
     page.locator(".warning").get_by_role("button", name="Исправить").click()
     page.get_by_role("button", name="Пересчитать").click()
     page.wait_for_url(lambda u: before.split("?")[0] not in u)
-    expect(page.locator(".verdict")).to_contain_text("уровень L4", timeout=60000)
+    expect(page.locator(".verdict")).to_contain_text("сегмент L4", timeout=60000)
     new = httpx.get(f"{url}/api/v1/jobs/{page.url.split('/')[-1]}").json()
     assert new["params"]["gray"] and new["params"]["level_from"] == "L3"
     # сведения о месте и линейка
@@ -288,11 +288,11 @@ def test_accept_compare_and_draw(local, page, tmp_path):
     a, b = go(), go(level_from="L6", level_to="L7")
     page.goto(f"{url}/jobs/{a}")
     page.get_by_role("button", name="Принять результат").click(timeout=60000)
-    expect(page.get_by_label("Окончательный уровень")).to_have_value("L4")
-    page.get_by_label("Окончательный уровень").select_option("L5")
+    expect(page.get_by_label("Окончательный сегмент")).to_have_value("L4")
+    page.get_by_label("Окончательный сегмент").select_option("L5")
     page.get_by_label("Замечание").fill("виден столб Кларка")
     page.get_by_role("button", name="Принять результат").click()
-    expect(page.locator(".conclusion")).to_contain_text("уровень L5 — виден столб Кларка")
+    expect(page.locator(".conclusion")).to_contain_text("сегмент L5 — виден столб Кларка")
     shot(page, "accepted")
     # рисунок: предпросмотр и оба файла
     page.get_by_role("button", name="Рисунок для статьи").click()
@@ -311,7 +311,7 @@ def test_accept_compare_and_draw(local, page, tmp_path):
         d.get_by_role("button", name="Сохранить SVG").click()
     svg = Path(f.value.path()).read_text(encoding="utf-8")
     words = " ".join(re.sub("<[^>]+>", " ", svg).split())
-    assert [w for w in ("Уровень L5", "Veshchitskii", "край серого вещества") if w not in words] == [] and re.search(r"\b\d+ (мкм|мм)\b", words)
+    assert [w for w in ("Сегмент L5", "Veshchitskii", "край серого вещества") if w not in words] == [] and re.search(r"\b\d+ (мкм|мм)\b", words)
     if SHOTS:
         Path(SHOTS, "figure_file.png").write_bytes(png)
     page.keyboard.press("Escape")
@@ -320,7 +320,7 @@ def test_accept_compare_and_draw(local, page, tmp_path):
     page.reload()
     page.get_by_label("Сравнить с…").select_option(b)
     expect(page.get_by_role("heading", name="Сравнение расчётов")).to_be_visible()
-    expect(page.get_by_text("Уровень от: L6 → —")).to_be_visible()
+    expect(page.get_by_text("Сегмент от: L6 → —")).to_be_visible()
     expect(page.locator("tr.changed").first).to_be_visible()
     shot(page, "compare")
     page.goto(f"{url}/projects/{pid}")
@@ -417,7 +417,7 @@ def test_series_of_ten_to_the_summary(local, page, tmp_path):
     page.get_by_role("link", name="Сравнение животных").click()
     page.get_by_label("Показатель").select_option("area_mm2")
     expect(page.locator(".small-plots .chart").first).to_be_visible()
-    page.get_by_label("Уровни от").select_option("L1")
+    page.get_by_label("Сегменты от").select_option("L1")
     expect(page.get_by_role("row", name=re.compile("Кошка 32"))).to_contain_text("опыт")
     expect(page.get_by_text(re.compile("Меньше трёх срезов: .*Кошка 32"))).to_be_visible()
     shot(page, "animals")
@@ -554,7 +554,7 @@ def test_logs_are_selected_and_downloaded(local, page, tmp_path):
 
 
 def test_thoracic_level_comes_with_a_warning(local, page, tmp_path):
-    """В грудном отделе уверенный ответ бывает неверным: об этом сказано рядом с уровнем, а в утолщениях строки нет."""
+    """В грудном отделе уверенный ответ бывает неверным: об этом сказано рядом с сегментом, а в утолщениях строки нет."""
     _, url = local
     for pos, count in (("T6_R", 1), ("L5_M", 0)):
         io.imwrite(tmp_path / f"{pos}.png", synthetic.section(pos, "myelin", 0)[0])
@@ -923,7 +923,7 @@ def test_atlas_shows_pictures_and_doubts(local, page):
 def test_trust_page_answers_and_checks_this_computer(local, page):
     _, url = local
     page.goto(f"{url}/checks")
-    for q in ("Какой это уровень?", "Где проходят границы?", "Сколько нейронов?", "Верны ли площади?"):
+    for q in ("Какой это сегмент?", "Где проходят границы?", "Сколько нейронов?", "Верны ли площади?"):
         expect(page.get_by_role("heading", name=q)).to_be_visible()
     shot(page, "trust")
     page.get_by_role("button", name="Проверить", exact=True).click()

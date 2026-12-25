@@ -1,4 +1,4 @@
-"""Сквозная обработка среза NeuN: нейроны -> серое вещество -> уровень -> пластины -> таблица нейронов и отчёт (рубеж 2)."""
+"""Сквозная обработка среза NeuN: нейроны -> серое вещество -> сегмент -> пластины -> таблица нейронов и отчёт (рубеж 2)."""
 from __future__ import annotations
 
 import csv
@@ -94,7 +94,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         trace = {"origin": "image", "status": "найден автоматически по расположению нейронов"}
         gm, auto_dice = mask_polygon(auto["gm"], auto["scale"]), None
 
-    say(0.25, "Уровень среза")
+    say(0.25, "Сегмент среза")
     ring = np.array(gm.segmentize(20).exterior.coords)
     frames = {k: AxisFrame(ring, k) for k in ("left", "right")}
     halves = harnie.halves(frames["left"].poly)
@@ -161,7 +161,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
            "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, "regions": table, **size, **told(cfg, hint)}
     io.write_json(out / "result.json", res)
     page = _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm)
-    text = (f"уровень: {'отказ' if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
+    text = (f"сегмент: {'отказ' if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
             + ", ".join(f"{i} {w:.0%}" for i, w in zip(traced, weights))
             + f"\nнейронов: {len(rows)}, в сером веществе {len(inside)}, метка уверенная у {res['sure_share']:.0%}")
     if auto_dice is not None:
@@ -203,7 +203,7 @@ def _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm) -> str:
                     f"изгиб сверх аффинного: медиана {100 * max(k['bend_median'] for k in q):.1f} %, наибольший {100 * max(k['bend_max'] for k in q):.0f} % ширины половины.</figcaption></figure>")
     notes = "".join(f"<li>{escape(n)}" for n in cfg["notes"])
     said = report.told(res)
-    head = (f"Предварительный уровень — {L['best_segment']} плюс-минус сегмент." if not L["refused"] else f"Уровень уверенно не определён, ближе всего {L['best_segment']}.")
+    head = (f"Предварительный сегмент — {L['best_segment']} плюс-минус один." if not L["refused"] else f"Сегмент уверенно не определён, ближе всего {L['best_segment']}.")
     html = f"""<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(cfg['id'])}: нейроны по пластинам</title>
 <style>body{{font:16px/1.5 "Segoe UI",sans-serif;color:#222;background:#fff;max-width:1160px;margin:0 auto;padding:24px 16px}}h1{{font-size:26px;margin:0 0 4px}}h2{{font-size:19px;margin:34px 0 8px}}.lead{{font-size:18px}}
 img{{width:100%;height:auto;display:block;border:1px solid #ddd}}figure{{margin:0 0 14px}}figcaption{{font-size:14px;color:#444;margin-top:6px}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:5px 18px 5px 0;border-bottom:1px solid #e3e3e3}}
@@ -212,7 +212,7 @@ th{{font-size:14px}}td i{{display:inline-block;width:14px;height:14px;border-rad
 <p class="lead">Найдено {res['neurons']} нейронов, из них {res['inside']} в сером веществе. Пластина определена уверенно у {pct(res['sure_share'])}. {head}</p>
 {said}<figure>{report._img(pale, 'Нейроны по пластинам')}<figcaption>Каждая точка — нейрон, цвет — пластина. Кольцо вместо точки: варианты уровня расходятся, метка неуверенная. Зелёная линия — край серого вещества ({'обведён вручную' if res['auto_contour_dice'] is not None else 'найден автоматически'}), серые — границы лучшего варианта, {report.pos_name(traced[0])}. Снимок повёрнут дорсальной стороной вверх; какая сторона животного слева, неизвестно.</figcaption></figure>
 <table><tr><th>Область<th>Нейронов<th>Слева<th>Справа<th>Доля площади{'<th>Площадь, мм²<th>Плотность, на мм²' if scale else ''}<th>Уверенная метка{tr}</table>
-<h2>Уровень</h2><table><tr><th>Сегмент<th>Вероятность{''.join(f'<tr><td>{k}<td>{pct(v)}' for k, v in seg)}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}. Использована только форма: внешний контур среза обрезан.</p>
+<h2>Сегмент</h2><table><tr><th>Сегмент<th>Вероятность{''.join(f'<tr><td>{k}<td>{pct(v)}' for k, v in seg)}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}. Использована только форма: внешний контур среза обрезан.</p>
 <h2>Варианты совмещения</h2><div class="three">{''.join(figs)}</div><h2>Ограничения</h2><ul>{notes}</ul><p>Таблица всех нейронов: neurons.csv рядом с отчётом.</p></html>"""
     p = out / "report.html"
     p.write_text(html, encoding="utf-8")

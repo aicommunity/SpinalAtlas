@@ -51,7 +51,7 @@ class Points(BaseModel):
 
 
 class Conclusion(BaseModel):
-    """Какой расчёт принят и какой уровень человек считает верным. Пустой job отзывает заключение."""
+    """Какой расчёт принят и какой сегмент человек считает верным. Пустой job отзывает заключение."""
     job: str = Field("", max_length=32)
     level: Optional[Segment] = None
     note: str = Field("", max_length=4000)
@@ -193,7 +193,7 @@ async def conclude(request: Request, sid: str, body: Conclusion, user: dict = De
         if j.get("section") != sid or j.get("state") != "done" or not j.get("type", "").startswith("section."):
             raise HTTPException(422, "принять можно только готовую карту этого среза")
         if body.level is None:
-            raise HTTPException(422, "укажите окончательный уровень")
+            raise HTTPException(422, "укажите окончательный сегмент")
     return st.sections.save_annotation(s["id"], "conclusion", body.model_dump(exclude={"base"}), user["name"], body.base)
 
 
@@ -233,7 +233,7 @@ def pipelines():
     base = ("name", "image", "um_per_px", "level_from", "level_to", "position")
     n = form("section.neurons", (*base, "cells", "points", "gray", "atlas", "quarter_turns"))
     return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns")), "cells": None},
-            {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем уровень, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
+            {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем сегмент, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
              "params": n, "cells": form("cells.segment", ("image",))},
             {"name": "neurons-from-cells", "title": "Нейроны по пластинам, клетки уже найдены", "stain": "neun", "about": "Повторяет расчёт на готовом результате поиска нейронов", "params": n, "cells": None},
             {"name": "neurons-from-points", "title": "Нейроны по пластинам, по моей разметке", "stain": "neun", "about": "Считает нейроны, которые вы отметили на снимке сами. Спорные точки не входят", "params": n, "cells": None}]
