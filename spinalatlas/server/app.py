@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,11 +18,12 @@ from ..learn.routes import PracticeError, make_router
 from ..orchestrator.secrets import internal_token
 from ..orchestrator.store import QueueError
 from ..service.settings import Settings
-from . import web
-from .access import observer
+from . import network, web
+from .access import LOCAL_HOSTS, observer
 from .accounts import AccountError, Accounts, Throttle
 from .atlas_edit import AtlasEdits, EditError
-from .routes import atlas, auth, jobs, sections, system
+from .projects import Projects
+from .routes import access, atlas, auth, jobs, projects, sections, system
 from .sections import SectionError, Sections
 
 log = logging.getLogger("spinalatlas.server")
@@ -64,17 +66,28 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     st.workspace, st.settings, st.internal = Path(workspace), settings, token
     st.accounts, st.throttle = Accounts(workspace / "state"), Throttle()
     st.sections, st.atlas, st.queue = Sections(workspace), AtlasEdits(workspace), QueueClient(settings.orchestrator_port, token)
+    st.projects, st.seen = Projects(Path(workspace), st.sections), None  # seen — последнее обращение с другого компьютера
     if settings.auth_required and (note := st.accounts.bootstrap()):
         log.warning("создан администратор, пароль для первого входа — в файле %s", note)
 
     web.guard(app, lambda: settings.local)
+
+    @app.middleware("http")
+    async def notice_others(request: Request, call_next):
+        ip = request.client.host if request.client else ""
+        r = await call_next(request)
+        if ip in (*LOCAL_HOSTS, "testclient", "") or r.status_code >= 400:
+            return r
+        if (st.seen or {}).get("address") == ip or ip not in network.addresses():  # свой же сетевой адрес не в счёт
+            st.seen = {"address": ip, "at": time.time()}
+        return r
     secret = json.loads((workspace / "state" / "secrets.json").read_text(encoding="utf-8"))["session"]
     app.add_middleware(SessionMiddleware, secret_key=secret, session_cookie=f"spinalatlas_{settings.port}", max_age=14 * 86400, same_site="lax", https_only=bool(settings.ssl_certfile))
 
     for kind in (SectionError, EditError, QueueError, PracticeError):
         app.add_exception_handler(kind, _known)
     app.add_exception_handler(AccountError, lambda _, e: JSONResponse({"detail": str(e)}, status_code=422))
-    for part in (auth, sections, jobs, atlas, system):
+    for part in (auth, projects, sections, jobs, atlas, access, system):
         app.include_router(part.router, prefix="/api/v1")
     # Программы учеников запускаются, только если сервер открыт на этой же машине и им пользуется её хозяин
     here = settings.local and not settings.auth_required

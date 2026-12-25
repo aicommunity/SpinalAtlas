@@ -41,6 +41,10 @@ def _names(v, regs, z):
         cv2.putText(v, r["name"], at, 0, 0.5, (0, 0, 0), 1, cv2.LINE_AA)
 
 
+def ru(v: float | None, digits: int) -> str:
+    return "—" if v is None else f"{v:.{digits}f}".replace(".", ",")
+
+
 def pos_name(i: str) -> str:
     s, p = i.split("_")
     return f"{s}, {PART[p]}"
@@ -98,10 +102,10 @@ def build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, at) -> st
         cand += (f"<figure>{_img(v, pos_name(i))}<figcaption><b>{pos_name(i)}</b>: вероятность {pct(L['positions'][i])}, вес на карте {pct(res['weights'][i])}. "
                  f"Совпадение контуров (Dice) {min(x['contour_dice'] for x in q):.2f}, изгиб сверх аффинного: медиана {100 * max(x['bend_median'] for x in q):.1f} %, "
                  f"наибольший {100 * max(x['bend_max'] for x in q):.0f} % ширины половины бабочки.</figcaption></figure>")
-    reg_rows = "".join(f"<tr><td><i style='background:{COLORS[r['name']]}'></i>{r['name']}{' — ' + FULL[r['name']] if r['name'] in FULL else ''}<td>{100 * r['area']:.1f} %<td>{pct(r['sure'])}" for r in res["regions"])
+    reg_rows = "".join(f"<tr><td><i style='background:{COLORS[r['name']]}'></i>{r['name']}{' — ' + FULL[r['name']] if r['name'] in FULL else ''}<td>{100 * r['area']:.1f} %{'<td>' + ru(r['area_mm2'], 3) if 'area_mm2' in r else ''}<td>{pct(r['sure'])}" for r in res["regions"])
     drafts = sorted({r["status"] for i in traced for r in maps[i]})
     cal = L["calibration"]
-    notes = ["Внешний контур, бабочка и канал найдены на снимке. Все внутренние границы перенесены из атласа по форме контура, на самом снимке они не подтверждены.",
+    notes = [("Серое вещество обведено человеком. " if "auto_contour_dice" in res else "Внешний контур, бабочка и канал найдены на снимке. ") + "Все внутренние границы перенесены из атласа по форме контура, на самом снимке они не подтверждены.",
              f"Обводка пластин в атласе: {'; '.join(drafts)}.",
              "Масштаб снимка неизвестен, поэтому размеры в микрометрах не приводятся." if not cfg["um_per_px"] else f"Масштаб: {cfg['um_per_px']} мкм/пиксель.",
              f"Вероятности уровня откалиброваны всего на 7 срезах L1–L7 одного животного (Рексед, 1954). При проверке по одному верный сегмент получал в среднем {pct(np.mean(cal['held_out_true_segment']))}, вместе с соседними {pct(np.mean(cal['held_out_within_1']))}. Для других отделов калибровки нет.",
@@ -122,7 +126,7 @@ th{{font-weight:600;font-size:14px}}td i{{display:inline-block;width:14px;height
 <p class="lead">{verdict} Варианты согласны между собой на {pct(res['sure_share'])} площади серого вещества.</p>
 {f'<p class="warn">{escape(cfg["level"]["validation"])}</p>' if cfg["level"].get("validation") else ''}
 <h2>Карта пластин и ядер</h2><figure>{_img(best[crop], 'Карта пластин')}<figcaption>Цвет — метка с наибольшим весом по {len(traced)} вариантам уровня. Штриховка — зоны, где за метку меньше {pct(cfg['min_agreement'])} веса. Тонкие линии и подписи — лучший вариант, {pos_name(traced[0])}.</figcaption></figure>
-<table><tr><th>Область<th>Доля серого вещества<th>Уверенная часть{reg_rows}</table>
+<table><tr><th>Область<th>Доля серого вещества{'<th>Площадь, мм²' if 'gray_mm2' in res else ''}<th>Уверенная часть{reg_rows}</table>
 <h2>Что найдено на снимке</h2><figure>{_img(contour, 'Контуры')}<figcaption>Красный — внешний контур, зелёный — серое вещество, синий — канал и срединная линия. Серое вещество занимает {100 * res['fraction']:.1f} % среза, наклон оси {res['tilt_deg']:.1f}°, симметрия половин {res['symmetry']:.2f}.</figcaption></figure>
 <h2>Уровень</h2><table><tr><th>Сегмент<th>Вероятность<th>Только по форме{seg_rows}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}.</p>
 <h2>Три варианта совмещения</h2><div class="three">{cand}</div>

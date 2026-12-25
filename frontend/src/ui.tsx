@@ -1,14 +1,20 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { ApiError, type JobState } from './api';
+import type { Trail } from './here';
 import { useT, type Key } from './i18n';
 
 export function Button({ kind = 'plain', small, className = '', type = 'button', ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: 'main' | 'plain' | 'danger' | 'quiet'; small?: boolean }) {
   return <button type={type} className={`btn btn-${kind}${small ? ' btn-small' : ''} ${className}`} {...rest} />;
 }
 
-export function Page({ title, actions, children, wide }: { title: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean }) {
+/** trail — путь до страницы: проекты, проект, срез. Название страницы попадает и во вкладку браузера. */
+export function Page({ title, mark, actions, children, wide, trail }: { title: string; mark?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean; trail?: Trail }) {
+  const t = useT();
+  useEffect(() => { document.title = `${title} — SpinalAtlas`; return () => { document.title = 'SpinalAtlas'; }; }, [title]);
   return <div className={wide ? 'page page-wide' : 'page'}>
-    <header className="page-head"><h1>{title}</h1>{actions && <div className="actions">{actions}</div>}</header>
+    {trail && trail.length > 0 && <nav className="trail" aria-label={t('nav.trail')}>{trail.map(([text, to]) => <span key={to}><Link to={to}>{text}</Link> / </span>)}</nav>}
+    <header className="page-head"><h1>{title}{mark && <> {mark}</>}</h1>{actions && <div className="actions">{actions}</div>}</header>
     {children}
   </div>;
 }

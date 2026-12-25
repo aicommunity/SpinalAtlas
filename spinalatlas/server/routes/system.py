@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ... import __version__
+from ..._build import build
 from ...core.paths import workspace_id
 from ..access import admin, observer
 
@@ -18,14 +19,14 @@ router = APIRouter()
 @router.get("/health")
 def health(request: Request):
     st = request.app.state
-    return {"service": "spinalatlas", "version": __version__, "mode": "server", "auth_required": st.settings.auth_required, "workspace_id": workspace_id(st.workspace)}
+    return {"service": "spinalatlas", "version": __version__, "build": build(), "mode": "server", "auth_required": st.settings.auth_required, "workspace_id": workspace_id(st.workspace)}
 
 
 @router.get("/status", dependencies=[Depends(observer)])
 async def status(request: Request):
     st = request.app.state
     disk = shutil.disk_usage(st.workspace)
-    out = {"version": __version__, "workspace": str(st.workspace), "disk_free": disk.free, "sections": len(st.sections.all()), "queue": None}
+    out = {"version": __version__, "build": build(), "workspace": str(st.workspace), "disk_free": disk.free, "sections": len(st.sections.all()), "queue": None}
     try:
         out["queue"] = await st.queue.call("GET", "/status")
     except HTTPException as e:

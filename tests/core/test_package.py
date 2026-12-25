@@ -24,7 +24,7 @@ def wheel(tmp_path_factory):
 def test_everything_is_packed(wheel):
     names = set(wheel.namelist())
     src = ROOT / "spinalatlas"
-    want = {p.relative_to(ROOT).as_posix() for p in src.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+    want = {p.relative_to(ROOT).as_posix() for p in src.rglob("*") if p.is_file() and "__pycache__" not in p.parts} | {"spinalatlas/build.json"}
     assert want == {n for n in names if n.startswith("spinalatlas/")}
     info = next(n for n in names if n.endswith(".dist-info/METADATA")).rpartition("/")[0]
     assert {f"{info}/licenses/LICENSE", f"{info}/licenses/THIRD_PARTY_NOTICES.md"} <= names

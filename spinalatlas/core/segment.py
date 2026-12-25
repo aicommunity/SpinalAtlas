@@ -9,13 +9,22 @@ def _disk(r: int) -> np.ndarray:
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
 
 
-def _largest(mask: np.ndarray) -> np.ndarray:
-    _, lab, st, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+class NotFound(ValueError):
+    """На снимке нет того, что должно быть. Текст говорит человеку, что делать."""
+
+
+def _largest(mask: np.ndarray, what: str = "ткань среза") -> np.ndarray:
+    n, lab, st, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    if n < 2:
+        raise NotFound(f"на снимке не найдено: {what}. Проверьте окраску и поворот среза. Если снимок верный, обведите серое вещество вручную")
     return (lab == 1 + np.argmax(st[1:, 4])).astype(np.uint8)
 
 
-def myelin(img: np.ndarray, width: int = 1047) -> dict:
-    """Порог Оцу и морфология на уменьшенном снимке. Радиусы заданы для ширины 1047 px."""
+def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None) -> dict:
+    """Порог Оцу и морфология на уменьшенном снимке. Радиусы заданы для ширины 1047 px.
+
+    gray — край серого вещества, обведённый человеком, center — указанный им канал; оба в пикселях снимка.
+    """
     f = width / img.shape[1]
     small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
     light = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2LAB)[..., 0], (0, 0), 2)
@@ -27,10 +36,20 @@ def myelin(img: np.ndarray, width: int = 1047) -> dict:
     cv2.drawContours(cord, [max(cs, key=cv2.contourArea)], -1, 1, -1)
     cord = _largest(cv2.morphologyEx(cord, cv2.MORPH_OPEN, _disk(15)))
 
-    gm = ((light >= t) & (cv2.erode(cord, _disk(8)) > 0)).astype(np.uint8)
-    gm = _largest(cv2.morphologyEx(gm, cv2.MORPH_OPEN, _disk(5)))
-    gm = 1 - _largest(1 - cv2.morphologyEx(gm, cv2.MORPH_CLOSE, _disk(9)))
-    return {"cord": cord, "gm": gm, "canal": canal(small, gm), "scale": f, "threshold": float(t)}
+    auto = None
+    try:
+        gm = ((light >= t) & (cv2.erode(cord, _disk(8)) > 0)).astype(np.uint8)
+        gm = _largest(cv2.morphologyEx(gm, cv2.MORPH_OPEN, _disk(5)), "серое вещество")
+        auto = gm = 1 - _largest(1 - cv2.morphologyEx(gm, cv2.MORPH_CLOSE, _disk(9)))
+    except NotFound:
+        if gray is None:
+            raise
+    if gray is not None:
+        gm = np.zeros_like(cord)
+        cv2.fillPoly(gm, [np.round(np.asarray(gray, float) * f).astype(np.int32)], 1)
+        cord = np.maximum(cord, gm)  # обведённое человеком серое вещество не может лежать вне среза
+    at = tuple(float(v) * f for v in center) if center is not None else canal(small, gm)
+    return {"cord": cord, "gm": gm, "canal": at, "scale": f, "threshold": float(t), "auto": auto}
 
 
 def canal(img: np.ndarray, gm: np.ndarray) -> tuple[float, float] | None:

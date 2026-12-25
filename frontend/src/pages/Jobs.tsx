@@ -29,6 +29,7 @@ export function JobsPage() {
   const jobs = useLoad((s) => get<Job[]>(`/jobs?limit=${limit}${only && `&state=${only}`}`, s), [only, limit], (r) => (r.some(isOpen) ? 1500 : 5000));
   return <Page title={t('nav.jobs')} wide actions={<div className="tabs" role="group">{([['', 'job.all'], ['waiting,queued,running', 'job.active'], ['failed', 'job.failedOnly']] as const).map(([k, name]) =>
     <Button key={k} small kind={only === k ? 'main' : 'plain'} aria-pressed={only === k} onClick={() => setOnly(k)}>{t(name)}</Button>)}</div>}>
+    <p className="lead">{t('job.intro')}</p>
     <Loaded state={jobs}>{(all) => all.length ? <><JobTable jobs={all} />{all.length === limit && limit < 500 && <p><Button onClick={() => setLimit(limit + 100)}>{t('job.loadMore')}</Button></p>}</> : <p className="empty">{t('job.empty')}</p>}</Loaded>
   </Page>;
 }

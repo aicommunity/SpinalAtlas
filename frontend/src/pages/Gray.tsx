@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { get, put, url, type Job, type Section, type XY } from '../api';
 import { Canvas, type Pointer } from '../Canvas';
 import { dist, nearest, path, selfCrossing } from '../geometry';
+import { useProject, useProjectTrail } from '../here';
 import { useHistory } from '../history';
 import { useT } from '../i18n';
 import { useSession } from '../session';
@@ -68,7 +69,9 @@ function Editor({ section, saved }: { section: Section; saved: Saved | null }) {
   };
   const save = () => put<Saved>(`/sections/${section.id}/gray`, { xy: ring, quarter_turns: section.quarter_turns, base: revision }).then((r) => { setRevision(r.revision); h.reset(h.now); ok(t('saved')); }, fail);
   const size = turned(section);
-  return <Page wide title={t('gray.title')} actions={<><Link className="btn btn-plain" to={`/sections/${section.id}`}>{t('back')}</Link>
+  useProject(section.project, section.project_name);
+  const trail = [...useProjectTrail(section.project, section.project_name), [section.name, `/sections/${section.id}`] as [string, string]];
+  return <Page wide title={t('gray.title')} trail={trail} actions={<><Link className="btn btn-plain" to={`/sections/${section.id}`}>{t('back')}</Link>
     {edit && <Button kind="main" disabled={!closed || bad || !h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <div className="editor">
       <Canvas {...size} image={url(`/sections/${section.id}/image?width=4000&turns=${section.quarter_turns}`)} cursor={closed || !edit ? 'default' : 'crosshair'} onDown={down} onMove={move} onUp={() => { drag.current = null; }} onClick={click}

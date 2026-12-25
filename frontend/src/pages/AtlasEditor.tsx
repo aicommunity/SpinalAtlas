@@ -145,7 +145,7 @@ function Editor({ start }: { start: AtlasPosition }) {
   const box = useMemo(() => { const xs = start.outline.map((p) => p[0]), ys = start.outline.map((p) => p[1]); const [x, y] = [Math.min(...xs), Math.min(...ys)]; return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y }; }, [start]);
   const help: Key = tool === 'select' ? 'tool.selectHelp' : tool === 'line' ? 'tool.lineHelp' : tool === 'virtual' ? 'tool.virtualHelp' : 'tool.labelHelp';
 
-  return <Page wide title={<>{info.segment}, {t(`atlas.part.${info.part}` as Key)} <span className={info.reviewed ? 'mark mark-done' : 'mark mark-waiting'}>{info.reviewed ? t('atlas.reviewed') : t('atlas.draft')}</span></>}
+  return <Page wide title={`${info.segment}, ${t(`atlas.part.${info.part}` as Key)}`} trail={[[t('nav.atlas'), '/atlas']]} mark={<span className={info.reviewed ? 'mark mark-done' : 'mark mark-waiting'}>{info.reviewed ? t('atlas.reviewed') : t('atlas.draft')}</span>}
     actions={<>
       {next(-1) && <Link className="btn btn-plain" to={`/atlas/${next(-1)!.id}`} title={t('atlas.prev')}>← {next(-1)!.id.replace('_', ' ')}</Link>}{next(1) && <Link className="btn btn-plain" to={`/atlas/${next(1)!.id}`} title={t('atlas.next')}>{next(1)!.id.replace('_', ' ')} →</Link>}
       {edit && <><Button disabled={!h.dirty || busy} onClick={() => void save(false)}>{t('atlas.saveDraft')}</Button><Button kind="main" disabled={busy || checking || !!problems?.length || (info.reviewed && !h.dirty)} onClick={() => void save(true)}>{t('atlas.saveReviewed')}</Button></>}</>}>

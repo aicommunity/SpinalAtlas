@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from shapely.geometry import Polygon, mapping
 
-from . import assign, atlas, harnie, io, level, neurons, regions, register, report, segment
+from . import assign, atlas, harnie, io, level, measure, neurons, regions, register, report, segment
 from .pipeline import estimate_level, mask_polygon, poly_map, silent
 
 OUT = "вне серого вещества"
@@ -38,6 +38,24 @@ class AxisFrame:
         return (q @ self.m.T / self.u + self.o) * [1, -1]
 
 
+SOURCES = ("cellpose", "stardist", "manual")
+
+
+def load_cells(cfg: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Центры клеток, их площади и происхождение: из масок сетей или из разметки человека (спорные точки не считаются)."""
+    if cfg.get("points"):
+        q = [p for p in json.loads(io.resolve(cfg["points"]).read_text(encoding="utf-8"))["points"] if p["sure"]]
+        xy = np.array([[p["x"], p["y"]] for p in q], float).reshape(-1, 2)
+        area, source = np.full(len(q), np.nan), np.full(len(q), 2)
+    else:
+        z = np.load(io.resolve(cfg["cells"]))
+        xy, area = neurons.centers(z["labels"].astype(np.int32))
+        source = z["source"]
+    if len(xy) < 20:
+        raise segment.NotFound(f"нейронов только {len(xy)}: для карты нужно хотя бы 20. Проверьте размер клетки в параметрах поиска или дополните разметку")
+    return xy, area, source
+
+
 def turn(img: np.ndarray, pts: np.ndarray, quarter: int) -> tuple[np.ndarray, np.ndarray]:
     """Поворот на четверть оборота против часовой стрелки quarter раз."""
     for _ in range(quarter % 4):
@@ -61,9 +79,7 @@ def vote(labels: list[list[str]], weights: list[float]) -> list[tuple[str, float
 def run(cfg: dict, out: Path, say=silent) -> dict:
     say(0.02, "Чтение снимка и нейронов")
     raw = io.imread(cfg["image"])
-    z = np.load(io.resolve(cfg["cells"]))
-    lab, source = z["labels"].astype(np.int32), z["source"]
-    centers, area = neurons.centers(lab)
+    centers, area, source = load_cells(cfg)
     img, pts = turn(raw, centers, cfg["quarter_turns"])
 
     say(0.1, "Контур серого вещества")
@@ -115,7 +131,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         x, y = half[side][n] / unit[side]
         name, p, alt, q = votes[n]
         rows.append({"id": n + 1, "x_px": round(centers[n, 0], 1), "y_px": round(centers[n, 1], 1), "side": side,
-                     "x_rel": round(x, 4), "y_rel": round(y, 4), "area_px": int(area[n]), "source": ("cellpose", "stardist")[source[n]],
+                     "x_rel": round(x, 4), "y_rel": round(y, 4), "area_px": int(area[n]) if np.isfinite(area[n]) else "", "source": SOURCES[source[n]],
                      "region": name, "weight": round(p, 3), "alternative": alt, "alternative_weight": round(q, 3),
                      "group": regions.A1.get(name, name), "sure": int(p >= cfg["min_agreement"])})
     with open(out / "neurons.csv", "w", encoding="utf-8-sig", newline="") as f:
@@ -134,13 +150,14 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         share[n] = a / gm.area
     table = [{"region": n, "neurons": (k := [r for r in rows if r["region"] == n]) and len(k), "left": sum(r["side"] == "left" for r in k),
               "right": sum(r["side"] == "right" for r in k), "sure": sum(r["sure"] for r in k) / len(k), "area_share": share[n],
-              "median_area_px": float(np.median([r["area_px"] for r in k]))} for n in names]
+              "median_area_px": float(np.median(a)) if (a := [r["area_px"] for r in k if r["area_px"] != ""]) else None} for n in names]
+    size = measure.add([t for t in table if t["region"] != OUT], "area_share", gm.area, cfg.get("um_per_px"), "neurons")
     inside = [r for r in rows if r["region"] != OUT]
     res = {"id": cfg["id"], "neurons": len(rows), "inside": len(inside), "sure_share": sum(r["sure"] for r in inside) / len(inside),
            "auto_contour_dice": auto_dice, "symmetry": frames["left"].symmetry,
            "level": {"best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]), "refused": bool(lev["refused"]),
                      "by_side": lev["sides"], "segments": lev["segments"], "positions": prob},
-           "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, "regions": table}
+           "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, "regions": table, **size}
     io.write_json(out / "result.json", res)
     page = _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm)
     text = (f"уровень: {'отказ' if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
@@ -168,10 +185,12 @@ def _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm) -> str:
     report._draw(pale, gm, z, (0, 140, 0), 2)
     report._names(pale, maps[traced[0]], z)
     pct = lambda v: f"{100 * v:.0f} %"
+    scale = "gray_mm2" in res
+    mm = lambda t: "" if not scale else f"<td>{report.ru(t['area_mm2'], 3)}<td>{report.ru(t['density_per_mm2'], 0)}" if "area_mm2" in t else "<td>—<td>—"
     L = res["level"]
     seg = sorted(L["segments"].items(), key=lambda t: -t[1])[:5]
     tr = "".join(f"<tr><td><i style='background:{color[t['region']]}'></i>{t['region']}{' — ' + report.FULL[t['region']] if t['region'] in report.FULL else ''}"
-                 f"<td>{t['neurons']}<td>{t['left']}<td>{t['right']}<td>{pct(t['area_share']) if t['region'] != OUT else '—'}<td>{pct(t['sure'])}" for t in res["regions"])
+                 f"<td>{t['neurons']}<td>{t['left']}<td>{t['right']}<td>{pct(t['area_share']) if t['region'] != OUT else '—'}{mm(t)}<td>{pct(t['sure'])}" for t in res["regions"])
     figs = []
     for i, w in zip(traced, weights):
         v = base.copy()
@@ -190,7 +209,7 @@ th{{font-size:14px}}td i{{display:inline-block;width:14px;height:14px;border-rad
 <h1>{escape(cfg['id'])}: нейроны по пластинам</h1>
 <p class="lead">Найдено {res['neurons']} нейронов, из них {res['inside']} в сером веществе. Пластина определена уверенно у {pct(res['sure_share'])}. {head}</p>
 <figure>{report._img(pale, 'Нейроны по пластинам')}<figcaption>Каждая точка — нейрон, цвет — пластина. Кольцо вместо точки: варианты уровня расходятся, метка неуверенная. Зелёная линия — край серого вещества ({'обведён вручную' if res['auto_contour_dice'] is not None else 'найден автоматически'}), серые — границы лучшего варианта, {report.pos_name(traced[0])}. Снимок повёрнут дорсальной стороной вверх; какая сторона животного слева, неизвестно.</figcaption></figure>
-<table><tr><th>Область<th>Нейронов<th>Слева<th>Справа<th>Доля площади<th>Уверенная метка{tr}</table>
+<table><tr><th>Область<th>Нейронов<th>Слева<th>Справа<th>Доля площади{'<th>Площадь, мм²<th>Плотность, на мм²' if scale else ''}<th>Уверенная метка{tr}</table>
 <h2>Уровень</h2><table><tr><th>Сегмент<th>Вероятность{''.join(f'<tr><td>{k}<td>{pct(v)}' for k, v in seg)}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}. Использована только форма: внешний контур среза обрезан.</p>
 <h2>Варианты совмещения</h2><div class="three">{''.join(figs)}</div><h2>Ограничения</h2><ul>{notes}</ul><p>Таблица всех нейронов: neurons.csv рядом с отчётом.</p></html>"""
     p = out / "report.html"

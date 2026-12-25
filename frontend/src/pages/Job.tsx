@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { del, get, post, url, type CheckRow, type FileEntry, type Job } from '../api';
+import { useNavigate, useParams } from 'react-router-dom';
+import { del, get, post, url, type CheckRow, type FileEntry, type Job, type Section } from '../api';
+import { useProject, useProjectTrail } from '../here';
 import { bytes, day, percent, useT } from '../i18n';
 import { useSession } from '../session';
 import { Button, Loaded, Page, StateMark, useLoad, useNotice } from '../ui';
@@ -63,14 +64,19 @@ export function JobPage() {
   const { can, me } = useSession();
   const { fail } = useNotice();
   const state = useLoad((s) => get<Job>(`/jobs/${id}`, s), [id], (j) => (isOpen(j) ? 1000 : 0));
+  const sid = state.data?.section;
+  const section = useLoad((s) => (sid ? get<Section>(`/sections/${sid}`, s).catch(() => null) : Promise.resolve(null)), [sid]).data;
+  useProject(section?.project, section?.project_name);
+  const place = useProjectTrail(section?.project, section?.project_name);
+  const trail = section ? [...place, [section.name, `/sections/${section.id}`] as [string, string]] : sid ? undefined : [[t('nav.jobs'), '/jobs'] as [string, string]];
   return <Loaded state={state}>{(j) => {
     const mine = can('admin') || (can('researcher') && j.created_by === me?.user?.name);
     const act = (p: Promise<unknown>) => p.then(() => state.reload(), fail);
-    return <Page title={j.title} wide actions={mine && <>
+    return <Page title={j.title} wide trail={trail} actions={mine && <>
       {isOpen(j) && <Button kind="danger" disabled={j.cancel} onClick={() => void act(post(`/jobs/${id}/cancel`))}>{j.cancel ? t('job.cancelling') : t('job.cancel')}</Button>}
       {(j.state === 'failed' || j.state === 'cancelled') && <Button kind="main" onClick={() => void act(post(`/jobs/${id}/retry`))}>{t('job.retry')}</Button>}
-      {!isOpen(j) && <Button onClick={() => { if (confirm(t('job.deleteAsk'))) del(`/jobs/${id}`).then(() => go('/jobs'), fail); }}>{t('delete')}</Button>}</>}>
-      <p className="job-line"><StateMark state={j.state} /> {j.section && <Link to={`/sections/${j.section}`}>{t('job.section')}</Link>} <span className="hint">{[j.created_by, day(j.created_at), workTime(j), j.worker_name, j.attempt > 1 && t('job.attempt', { n: j.attempt })].filter(Boolean).join(' · ')}</span></p>
+      {!isOpen(j) && <Button onClick={() => { if (confirm(t('job.deleteAsk'))) del(`/jobs/${id}`).then(() => go(section ? `/sections/${section.id}` : '/jobs'), fail); }}>{t('delete')}</Button>}</>}>
+      <p className="job-line"><StateMark state={j.state} /> <span className="hint">{[j.created_by, day(j.created_at), workTime(j), j.worker_name, j.attempt > 1 && t('job.attempt', { n: j.attempt })].filter(Boolean).join(' · ')}</span></p>
       {j.state === 'running' && <div className="progress"><progress value={j.progress} max={1} /><span>{percent(j.progress)} {j.stage}</span></div>}
       {j.state === 'waiting' && <p className="hint">{t('job.waits')}</p>}
       {j.error && j.state !== 'cancelled' && <p className="problem">{j.error}</p>}

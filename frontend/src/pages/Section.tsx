@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { del, get, post, put, url, type Job, type Pipeline, type Section, type SectionMeta, type Status } from '../api';
+import { del, get, post, put, url, type Job, type Pipeline, type Project, type Section, type SectionMeta, type Status } from '../api';
+import { useProject, useProjectTrail } from '../here';
 import { num, useT, type Key } from '../i18n';
 import { SchemaForm, valid, type Values } from '../SchemaForm';
 import { useSession } from '../session';
 import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 import { JobTable } from './Jobs';
-import { MetaFields } from './Sections';
+import { MetaFields } from './Upload';
 
-const meta = ({ name, animal, stain, um_per_px, segment, quarter_turns, note }: Section): SectionMeta => ({ name, animal, stain, um_per_px, segment, quarter_turns, note });
+const meta = ({ name, project, stain, um_per_px, segment, quarter_turns, note }: Section): SectionMeta => ({ name, project, stain, um_per_px, segment, quarter_turns, note });
 
 function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: Job[]; onClose: () => void; onDone: () => void }) {
   const t = useT();
@@ -37,6 +38,7 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
       <fieldset className="choices"><legend>{t('process.what')}</legend>{all.map((q) => <label key={q.name} className="choice">
         <input type="radio" name="pipeline" checked={p?.name === q.name} onChange={() => setChosen(q.name)} /><span><strong>{q.title}</strong><br /><span className="hint">{q.about}</span></span></label>)}</fieldset>
       {p && section.stain && section.stain !== p.stain && <p className="warning">{t('process.stainWarn', { stain: t(`stain.${section.stain}` as Key) })}</p>}
+      {p && section.has_gray && <p className="hint">{t('process.grayOwn')}</p>}
       {p?.stain === 'neun' && !section.has_gray && <p className="warning">{t('process.grayAuto')} <Link to={`/sections/${section.id}/gray`}>{t('section.gray')}</Link></p>}
       {p?.name === 'neurons' && status.data && !nets && <p className="warning">{t('process.noNets')}</p>}
       {p?.name === 'neurons-from-cells' && (cells.length ? <Field label={t('process.fromJob')}><select value={cellsJob} onChange={(e) => setCellsJob(e.target.value)}>
@@ -59,15 +61,23 @@ export function SectionPage() {
   const jobs = useLoad((s) => get<Job[]>(`/jobs?section=${id}`, s), [id], (r) => (r.some((j) => ['waiting', 'queued', 'running'].includes(j.state)) ? 1500 : 10000));
   const [open, setOpen] = useState<'edit' | 'process' | ''>('');
   const [draft, setDraft] = useState<SectionMeta>();
-  return <Loaded state={section}>{(s) => <Page title={s.name} actions={can('researcher') && <>
+  const projects = useLoad((s) => get<Project[]>('/projects', s), []);
+  useProject(section.data?.project, section.data?.project_name);
+  const trail = useProjectTrail(section.data?.project, section.data?.project_name);
+  const last = jobs.data?.find((j) => j.state === 'done' && j.type.startsWith('section.'));
+  return <Loaded state={section}>{(s) => <Page title={s.name} trail={trail} actions={can('researcher') && <>
       <Button onClick={() => { setDraft(meta(s)); setOpen('edit'); }}>{t('section.edit')}</Button>
       <Button kind="main" onClick={() => setOpen('process')}>{t('section.process')}</Button></>}>
+    <ol className="path path-section" aria-label={t('section.steps')}>
+      <li className="path-done"><strong>{t('step.image')}</strong><span>{t(`stain.${s.stain}` as Key)}</span></li>
+      <li className={s.has_gray ? 'path-done' : 'path-part'}><strong><Link to={`/sections/${id}/gray`}>{t('step.contour')}</Link></strong><span>{t(s.has_gray ? 'step.contourOwn' : 'step.contourAuto')}</span></li>
+      <li className={last ? 'path-done' : ''}><strong>{last ? <Link to={`/jobs/${last.id}`}>{t('step.compute')}</Link> : t('step.compute')}</strong><span>{last ? (last.result?.refused ? t('work.refused') : t('work.level', { level: String(last.result?.level ?? '?') })) : t('work.none')}</span></li>
+    </ol>
     <div className="split">
       <a href={url(`/sections/${id}/image?turns=${s.quarter_turns}`)} target="_blank" rel="noreferrer"><img className="photo" src={url(`/sections/${id}/image?width=1200&turns=${s.quarter_turns}`)} alt={s.name} /></a>
       <div>
         <dl className="facts">
           <dt>{t('section.stain')}</dt><dd>{t(`stain.${s.stain}` as Key)}</dd>
-          <dt>{t('section.animal')}</dt><dd>{s.animal || t('unknown')}</dd>
           <dt>{t('section.segment')}</dt><dd>{s.segment || t('unknown')}</dd>
           <dt>{t('section.scale')}</dt><dd>{s.um_per_px ? num(s.um_per_px, 3) : t('unknown')}</dd>
           <dt>{t('section.size')}</dt><dd>{num(s.width)} × {num(s.height)}</dd>
@@ -82,13 +92,14 @@ export function SectionPage() {
         </ul>
       </div>
     </div>
-    <h2>{t('section.jobs')}</h2>
+    <h2>{t('section.jobs')}</h2><p className="hint">{t('section.jobsHint')}</p>
     <Loaded state={jobs}>{(all) => all.length ? <JobTable jobs={all} bare /> : <p className="empty">{t('section.noJobs')}</p>}</Loaded>
     {open === 'process' && <Process section={s} jobs={jobs.data ?? []} onClose={() => setOpen('')} onDone={() => { setOpen(''); jobs.reload(); }} />}
     {open === 'edit' && draft && <Dialog title={t('section.edit')} onClose={() => setOpen('')} actions={<>
-      <Button kind="danger" onClick={() => { if (confirm(t('section.deleteAsk', { name: s.name }))) del(`/sections/${id}`).then(() => go('/sections'), fail); }}>{t('delete')}</Button><span className="grow" />
+      <Button kind="danger" onClick={() => { if (confirm(t('section.deleteAsk', { name: s.name }))) del(`/sections/${id}`).then(() => go(`/projects/${s.project}/sections`), fail); }}>{t('delete')}</Button><span className="grow" />
       <Button onClick={() => setOpen('')}>{t('cancel')}</Button>
       <Button kind="main" disabled={!draft.name.trim()} onClick={() => put(`/sections/${id}`, draft).then(() => { ok(t('saved')); setOpen(''); section.reload(); }, fail)}>{t('save')}</Button></>}>
-      <MetaFields value={draft} onChange={setDraft} /></Dialog>}
+      <MetaFields value={draft} onChange={setDraft} />
+      <Field label={t('section.project')}><select value={draft.project} onChange={(e) => setDraft({ ...draft, project: e.target.value })}>{(projects.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field></Dialog>}
   </Page>}</Loaded>;
 }

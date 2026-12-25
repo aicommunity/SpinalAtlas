@@ -15,6 +15,7 @@ import numpy as np
 import yaml
 
 from .. import __version__
+from .._build import build
 from .paths import config_path, resolve, workspace
 
 
@@ -61,7 +62,7 @@ def stamp(run: Path, config: dict) -> Path:
     """Записывает в папку запуска параметры и версии библиотек."""
     run.mkdir(parents=True, exist_ok=True)
     libs = ["numpy", "scipy", "opencv-python-headless", "scikit-image", "shapely"]
-    versions = {"python": platform.python_version(), "spinalatlas": __version__}
+    versions = {"python": platform.python_version(), "spinalatlas": __version__, "build": build()}
     for k in libs:
         try:
             versions[k] = md.version(k)

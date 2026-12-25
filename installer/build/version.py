@@ -22,6 +22,15 @@ def build_id() -> str:
         return "nogit"
 
 
+def label() -> str:
+    """Та же подпись сборки, что в самой программе."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_build", ROOT / "spinalatlas" / "_build.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.build() or "без git"
+
+
 def numeric(v: str) -> str:
     m = re.match(r"(\d+)\.(\d+)\.(\d+)", v)
     return ".".join(m.groups()) + ".0" if m else "0.0.0.0"
@@ -32,6 +41,7 @@ def main() -> None:
     p.add_argument("--cs", type=Path, required=True)
     path, v, b = p.parse_args().cs, version(), build_id()
     n = numeric(v)
+    human = label()
     text = f"""// Создано installer/build/version.py, вручную не править.
 using System.Reflection;
 
@@ -45,6 +55,7 @@ namespace SpinalAtlas.Setup
     {{
         public const string Text = "{v}";
         public const string BuildId = "{b}";
+        public const string Title = "{v}, сборка {human}";
     }}
 }}
 """

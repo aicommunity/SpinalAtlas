@@ -35,7 +35,7 @@ python installer\build\build.py
 Проверка собранного установщика не трогает реестр и меню «Пуск»:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\tests\smoke.ps1 -Setup installer\dist\0.1.0\SpinalAtlasSetup-0.1.0-x64-client.exe -Profile client
+powershell -ExecutionPolicy Bypass -File installer\tests\smoke.ps1 -Setup installer\dist\0.0.1\SpinalAtlasSetup-0.0.1-x64-client.exe -Profile client
 ```
 
 Она ставит программу в отдельную папку, запускает, ставит поверх, удаляет и проверяет, что данные остались.

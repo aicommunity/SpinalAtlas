@@ -109,6 +109,25 @@ class Queue:
             raise QueueError("нет такой задачи", 404)
         return self._view(r)
 
+    def by_section(self) -> dict[str, dict]:
+        """Для каждого среза: последний готовый расчёт карты, сколько расчётов идёт и чем закончился последний неудачный."""
+        out: dict[str, dict] = {}
+        at = lambda s: out.setdefault(s, {"done": None, "open": 0, "failed": None})
+        with self._lock:
+            done = self._db.execute("SELECT id, section, type, result, finished_at, seq FROM jobs WHERE section IS NOT NULL AND state=? AND type LIKE 'section.%' ORDER BY seq", (DONE,)).fetchall()
+            openn = self._db.execute(f"SELECT section, COUNT(*) FROM jobs WHERE section IS NOT NULL AND state IN ({','.join('?' * len(OPEN))}) GROUP BY section", OPEN).fetchall()
+            bad = self._db.execute("SELECT id, section, error, seq FROM jobs WHERE section IS NOT NULL AND state=? ORDER BY seq", (FAILED,)).fetchall()
+        last: dict[str, int] = {}
+        for r in done:
+            at(r["section"])["done"] = {"id": r["id"], "type": r["type"], "result": json.loads(r["result"]) if r["result"] else None, "finished_at": r["finished_at"]}
+            last[r["section"]] = r["seq"]
+        for r in openn:
+            at(r[0])["open"] = r[1]
+        for r in bad:
+            if r["seq"] > last.get(r["section"], 0):  # после удачного расчёта прежняя ошибка не важна
+                at(r["section"])["failed"] = {"id": r["id"], "error": r["error"]}
+        return out
+
     def jobs(self, states: list[str] | None = None, section: str | None = None, group: str | None = None, type_: str | None = None,
              limit: int = 100, before: int | None = None) -> list[dict]:
         q, a = "SELECT * FROM jobs WHERE 1=1", []

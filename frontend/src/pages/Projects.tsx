@@ -1,0 +1,56 @@
+import { useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { get, post, url, type Project, type ProjectMeta, type Stain } from '../api';
+import { useT, type Key } from '../i18n';
+import { NumberInput } from '../SchemaForm';
+import { useSession } from '../session';
+import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
+
+export const BLANK: ProjectMeta = { name: '', animal: '', group: '', sex: '', age: '', protocol: '', note: '', stain: '', um_per_px: null, quarter_turns: 0 };
+
+export function ProjectFields({ value, onChange }: { value: ProjectMeta; onChange: (m: ProjectMeta) => void }) {
+  const t = useT();
+  const set = <K extends keyof ProjectMeta>(k: K, v: ProjectMeta[K]) => onChange({ ...value, [k]: v });
+  return <>
+    <Field label={t('project.name')} hint={t('project.nameHint')}><input value={value.name} maxLength={120} required autoFocus onChange={(e) => set('name', e.target.value)} /></Field>
+    <div className="form-grid">
+      <Field label={t('project.animal')} hint={t('project.animalHint')}><input value={value.animal} maxLength={80} onChange={(e) => set('animal', e.target.value)} /></Field>
+      <Field label={t('project.group')} hint={t('project.groupHint')}><input value={value.group} maxLength={80} onChange={(e) => set('group', e.target.value)} /></Field>
+      <Field label={t('project.sex')}><select value={value.sex} onChange={(e) => set('sex', e.target.value as ProjectMeta['sex'])}>{(['', 'female', 'male'] as const).map((s) => <option key={s} value={s}>{t(`project.sex.${s}` as Key)}</option>)}</select></Field>
+      <Field label={t('project.age')}><input value={value.age} maxLength={80} onChange={(e) => set('age', e.target.value)} /></Field>
+    </div>
+    <Field label={t('project.protocol')}><textarea rows={2} maxLength={4000} value={value.protocol} onChange={(e) => set('protocol', e.target.value)} /></Field>
+    <Field label={t('project.note')} hint={t('section.unknownHint')}><textarea rows={2} maxLength={4000} value={value.note} onChange={(e) => set('note', e.target.value)} /></Field>
+    <fieldset className="group"><legend>{t('project.defaults')}</legend><p className="hint">{t('project.defaultsHint')}</p><div className="form-grid">
+      <Field label={t('section.stain')}><select value={value.stain} onChange={(e) => set('stain', e.target.value as Stain)}>{(['', 'myelin', 'neun', 'other'] as Stain[]).map((s) => <option key={s} value={s}>{t(`stain.${s}` as Key)}</option>)}</select></Field>
+      <Field label={t('section.scale')}><NumberInput value={value.um_per_px} placeholder={t('unknown')} onChange={(v) => set('um_per_px', v ?? null)} /></Field>
+      <Field label={t('section.turns')}><select value={value.quarter_turns} onChange={(e) => set('quarter_turns', Number(e.target.value))}>{[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n * 90}°</option>)}</select></Field>
+    </div></fieldset>
+  </>;
+}
+
+function Create({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const go = useNavigate();
+  const { fail } = useNotice();
+  const [meta, setMeta] = useState(BLANK);
+  const submit = (e: FormEvent) => { e.preventDefault(); post<Project>('/projects', meta).then((p) => go(`/projects/${p.id}`), fail); };
+  return <Dialog title={t('project.new')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" type="submit" form="project" disabled={!meta.name.trim()}>{t('project.create')}</Button></>}>
+    <form id="project" onSubmit={submit}><ProjectFields value={meta} onChange={setMeta} /></form></Dialog>;
+}
+
+export function ProjectsPage() {
+  const t = useT();
+  const { can } = useSession();
+  const [adding, setAdding] = useState(false);
+  const list = useLoad((s) => get<Project[]>('/projects', s), [], 15000);
+  const button = can('researcher') && <Button kind="main" onClick={() => setAdding(true)}>{t('project.new')}</Button>;
+  return <Page title={t('nav.projects')} actions={button}><p className="lead">{t('project.intro')}</p>
+    <Loaded state={list}>{(all) => all.length === 0 ? <p className="empty">{t('project.empty')}</p>
+      : <div className="tiles">{all.map((p) => <Link key={p.id} to={`/projects/${p.id}`} className="tile project">
+        <span className="covers">{p.covers.length ? p.covers.map((id) => <img key={id} src={url(`/sections/${id}/image?width=240`)} alt="" loading="lazy" />) : <span className="cover-none" />}</span>
+        <strong>{p.name}</strong><span>{[p.animal !== p.name && p.animal, p.group].filter(Boolean).join(', ')}</span>
+        <span className="hint">{t('project.sections', { n: p.counts.sections })}, {t('project.computed', { n: p.counts.computed })}</span></Link>)}</div>}</Loaded>
+    {adding && <Create onClose={() => setAdding(false)} />}
+  </Page>;
+}

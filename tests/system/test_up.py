@@ -1,4 +1,5 @@
 """Вся система целиком: настоящие процессы, надзиратель, консоль, режим клиента."""
+import json
 import os
 import subprocess
 import sys
@@ -105,3 +106,33 @@ def test_client_copy_shows_remote_server(system, tmp_path):
         p.kill()
         p.wait()
     assert time
+
+
+def test_pages_restart_without_stopping_jobs(tmp_path):
+    """Так работает «Доступ из сети»: новые настройки принимают только страницы. Адрес здесь прежний, меняется требование входа."""
+    ws = init_workspace(tmp_path / "ws")
+    port, orch = free_port(), free_port()
+    text = f"port: {port}\norchestrator_port: {orch}\ncpu_slots: 1\nnets: false\n"
+    (ws / "server.yaml").write_text(text, encoding="utf-8")
+    p = subprocess.Popen([sys.executable, "-m", "spinalatlas", "up", "--host", "127.0.0.1"], env={**os.environ, ENV: str(ws), "PYTHONIOENCODING": "utf-8"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    c = httpx.Client(base_url=f"http://127.0.0.1:{port}/api/v1", timeout=5)
+
+    def health(k, want):
+        try:
+            return c.get("/health").json()[k] == want
+        except httpx.TransportError:
+            return False
+    try:
+        wait(lambda: health("auth_required", False), 60)
+        j = c.post("/jobs", json={"items": [{"type": "system.selftest", "params": {"seconds": 9}}]}).json()[0]
+        wait(lambda: c.get(f"/jobs/{j['id']}").json()["state"] == "running", 40)
+        (ws / "server.yaml").write_text(text + "auth: true\n", encoding="utf-8")
+        (ws / "state" / "server.restart").write_text("{}", encoding="utf-8")
+        wait(lambda: health("auth_required", True), 40)
+        c.headers["authorization"] = "Bearer " + json.loads((ws / "state" / "secrets.json").read_text(encoding="utf-8"))["internal"]
+        d = wait(lambda: (q := c.get(f"/jobs/{j['id']}").json())["state"] in ("done", "failed") and q, 40)
+        assert d["state"] == "done" and d["attempt"] == 1  # та же попытка: расчёт ничего не заметил
+    finally:
+        tree = psutil.Process(p.pid).children(recursive=True)
+        p.kill()
+        psutil.wait_procs(tree, timeout=20)

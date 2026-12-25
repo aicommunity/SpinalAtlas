@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { get, put, url, type Job, type Section } from '../api';
 import { Canvas, type Pointer } from '../Canvas';
 import { dist } from '../geometry';
+import { useProject, useProjectTrail } from '../here';
 import { useHistory } from '../history';
 import { useT } from '../i18n';
 import { useSession } from '../session';
@@ -51,7 +52,9 @@ function Editor({ section, saved }: { section: Section; saved: Saved | null }) {
   };
   const save = () => put<Saved>(`/sections/${section.id}/points`, { points: h.now, areas, base: revision.current }).then((r) => { revision.current = r.revision; h.reset(h.now); ok(t('saved')); }, fail);
   const n = h.now.filter((p) => p.sure).length;
-  return <Page wide title={t('points.title')} actions={<><Link className="btn btn-plain" to={`/sections/${section.id}`}>{t('back')}</Link>{edit && <Button kind="main" disabled={!h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
+  useProject(section.project, section.project_name);
+  const trail = [...useProjectTrail(section.project, section.project_name), [section.name, `/sections/${section.id}`] as [string, string]];
+  return <Page wide title={t('points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={`/sections/${section.id}`}>{t('back')}</Link>{edit && <Button kind="main" disabled={!h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <div className="editor">
       <Canvas width={section.width} height={section.height} image={url(`/sections/${section.id}/image?width=6000`)} cursor={edit ? 'crosshair' : 'default'} onClick={click} focus={near && { x: near.x, y: near.y, w: near.width, h: near.height }}>
         {(v) => <>{areas.map((a) => <g key={a.name} className="area"><rect x={a.x} y={a.y} width={a.width} height={a.height} /><text x={a.x} y={a.y - 6 / v.k} fontSize={14 / v.k}>{a.name}</text></g>)}<Dots points={h.now} k={v.k} /></>}</Canvas>

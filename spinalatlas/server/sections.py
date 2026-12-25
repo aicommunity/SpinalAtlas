@@ -32,7 +32,8 @@ class Meta(BaseModel):
     """Неизвестное остаётся пустым: догадки пишутся только в примечание."""
     model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=1, max_length=120, title="Название")
-    animal: str = Field("", max_length=80, title="Животное")
+    project: str = Field("", max_length=64, title="Проект")
+    animal: str = Field("", max_length=80, title="Животное", description="Если проект не указан, срез попадёт в проект этого животного")
     stain: Literal["", "myelin", "neun", "other"] = Field("", title="Окраска")
     um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель")
     segment: str = Field("", max_length=20, title="Сегмент, если известен")
@@ -68,7 +69,7 @@ class Sections:
     def get(self, sid: str) -> dict:
         d = json.loads((self.folder(sid) / "section.json").read_text(encoding="utf-8"))
         a = self.ws / "annotations" / sid
-        return {**d, "id": sid, "image": f"images/{sid}/{d['file']}", "has_gray": (a / "gray.json").is_file(), "has_points": (a / "points.json").is_file()}
+        return {"project": "", **d, "id": sid, "image": f"images/{sid}/{d['file']}", "has_gray": (a / "gray.json").is_file(), "has_points": (a / "points.json").is_file()}
 
     def all(self) -> list[dict]:
         found = [self.get(p.parent.name) for p in self.root.glob("*/section.json") if ID.match(p.parent.name)]
@@ -103,8 +104,13 @@ class Sections:
 
     def update(self, sid: str, meta: Meta) -> dict:
         p = self.folder(sid) / "section.json"
-        write_json(p, {**json.loads(p.read_text(encoding="utf-8")), **meta.model_dump()})
+        old = json.loads(p.read_text(encoding="utf-8"))
+        write_json(p, {**old, **meta.model_dump(), "project": meta.project or old.get("project", "")})
         return self.get(sid)
+
+    def move(self, sid: str, project: str) -> None:
+        p = self.folder(sid) / "section.json"
+        write_json(p, {**json.loads(p.read_text(encoding="utf-8")), "project": project})
 
     def delete(self, sid: str) -> None:
         """Срез уходит в корзину рабочего пространства, а не удаляется безвозвратно."""

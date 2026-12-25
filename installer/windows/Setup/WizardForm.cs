@@ -62,7 +62,7 @@ namespace SpinalAtlas.Setup
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96f, 96f);
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = Program.Title + " " + BuildVersion.Text + "";
+            Text = Program.Title + " " + BuildVersion.Title + "";
             Font = BaseFont;
             ClientSize = new Size(D(680), D(500));
             FormBorderStyle = FormBorderStyle.Sizable;
@@ -273,7 +273,7 @@ namespace SpinalAtlas.Setup
             string actionTitle = s.Options.Action == "repair" ? "Восстановление установки SpinalAtlas"
                 : s.Options.Action == "modify" ? "Изменение установки SpinalAtlas"
                 : "Установка SpinalAtlas";
-            SetHeader(actionTitle + " " + BuildVersion.Text, "Атлас спинного мозга кошки и разметка гистологических срезов");
+            SetHeader(actionTitle + " " + BuildVersion.Title, "Атлас спинного мозга кошки и разметка гистологических срезов");
             var about = Para("SpinalAtlas оценивает уровень среза, переносит на него пластины и ядра из опубликованного атласа, "
                + "находит нейроны и считает их по областям. Работа идёт в браузере. Внутри есть курс для начинающих, он работает без интернета.\n\n"
                + "Это исследовательская программа: границы атласа оцифрованы автоматически и пока не просмотрены гистологом. "

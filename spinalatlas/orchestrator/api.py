@@ -133,6 +133,10 @@ def create_app(workspace: Path) -> FastAPI:
     def task_types():
         return [tasks.schema(t) for t in tasks.all_tasks().values()]
 
+    @app.get("/sections", dependencies=[Depends(full)])
+    def by_section():
+        return q.by_section()
+
     @app.get("/jobs", dependencies=[Depends(full)])
     def jobs(state: Optional[str] = None, section: Optional[str] = None, group: Optional[str] = None, type: Optional[str] = None,
              limit: int = 100, before: Optional[int] = None):

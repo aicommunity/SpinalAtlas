@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { createBrowserRouter, NavLink, Outlet, RouterProvider } from 'react-router-dom';
+import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider, useLocation } from 'react-router-dom';
+import { HereProvider, useHere } from './here';
 import { I18n, useT, type Key } from './i18n';
+import { AccessPage } from './pages/Access';
 import { AccountPage } from './pages/Account';
 import { AtlasEditor } from './pages/AtlasEditor';
 import { AtlasPage } from './pages/Atlas';
@@ -13,8 +15,9 @@ import { LearnPage } from './pages/Learn';
 import { LessonPage } from './pages/Lesson';
 import { LogsPage } from './pages/Logs';
 import { PointsPage } from './pages/Points';
+import { ProjectPage, ProjectSectionsPage } from './pages/Project';
+import { ProjectsPage } from './pages/Projects';
 import { SectionPage } from './pages/Section';
-import { SectionsPage } from './pages/Sections';
 import { UsersPage } from './pages/Users';
 import { WorkersPage } from './pages/Workers';
 import { SessionProvider, useSession } from './session';
@@ -32,24 +35,34 @@ function Shell() {
   const toggle = useTheme();
   const client = health.mode === 'client';
   const online = !client || !!health.server;
-  const link = (to: string, key: Key) => <NavLink key={to} to={to} className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>{t(key)}</NavLink>;
+  const here = useHere();
+  const at = useLocation().pathname;
+  const link = (to: string, key: Key, exact = false) => <NavLink key={to} to={to} end={exact} className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>{t(key)}</NavLink>;
+  const soon = (key: Key) => <span key={key} className="nav-link nav-soon">{t(key)} <small>{t('nav.soon')}</small></span>;
+  const manage = ['/jobs', '/workers', '/access', '/users', '/checks', '/logs', '/account'].some((p) => at.startsWith(p));
+  const [open, setOpen] = useState(() => localStorage.getItem('spinalatlas.manage') === '1');
   return <div className="shell">
     <aside className="side">
       <div className="brand"><img src="/icon.svg" alt="" width="34" height="34" /><div><strong>SpinalAtlas</strong><span>{t('app.tagline')}</span></div></div>
       <nav>
-        {online && <section><h2>{t('nav.work')}</h2>{link('/sections', 'nav.sections')}{link('/jobs', 'nav.jobs')}{link('/atlas', 'nav.atlas')}{link('/checks', 'nav.checks')}</section>}
-        <section><h2>{t('nav.learn')}</h2>{link('/learn', 'nav.course')}</section>
-        <section><h2>{t('nav.system')}</h2>
-          {client && link('/connections', 'nav.connections')}{online && link('/workers', 'nav.workers')}
-          {can('admin') && me?.auth_required && link('/users', 'nav.users')}{can('admin') && link('/logs', 'nav.logs')}{!client && me?.auth_required && link('/account', 'nav.account')}
-        </section>
+        {online && <section>{link('/projects', 'nav.projects', true)}
+          {here && <div className="nav-project"><span className="nav-here">{here.name}</span>
+            {link(`/projects/${here.id}`, 'nav.overview', true)}<NavLink to={`/projects/${here.id}/sections`} className={({ isActive }) => (isActive || at.startsWith('/sections/') ? 'nav-link active' : 'nav-link')}>{t('nav.sections')}</NavLink>
+            {soon('nav.series')}{soon('nav.summary')}</div>}
+          {soon('nav.compare')}{link('/atlas', 'nav.atlas')}</section>}
+        <section><h2>{t('nav.learn')}</h2>{link('/learn', 'nav.course')}{soon('nav.help')}</section>
+        {client && <section>{link('/connections', 'nav.connections')}</section>}
+        {online && <details className="nav-manage" open={open || manage} onToggle={(e) => { const now = e.currentTarget.open; if (now !== (open || manage)) { setOpen(now); localStorage.setItem('spinalatlas.manage', now ? '1' : ''); } }}>
+          <summary>{t('nav.manage')}</summary>
+          {link('/jobs', 'nav.jobs')}{link('/workers', 'nav.workers')}{!client && can('admin') && link('/access', 'nav.access')}{can('admin') && me?.auth_required && link('/users', 'nav.users')}
+          {link('/checks', 'nav.checks')}{can('admin') && link('/logs', 'nav.logs')}{!client && me?.auth_required && link('/account', 'nav.account')}</details>}
       </nav>
       <footer>
         {client && <p>{health.server ? t('app.client', { name: health.server.name }) : t('app.noServer')}</p>}
         {me?.auth_required && me.user && <p>{me.user.name}, {me.roles[me.user.role]}</p>}
         <div className="actions">
           {!client && me?.auth_required && <Button small onClick={() => void logout()}>{t('login.exit')}</Button>}
-          <Button small kind="quiet" onClick={toggle} aria-label={t('app.theme')} title={t('app.theme')}>◐</Button><span className="hint">{health.version}</span>
+          <Button small kind="quiet" onClick={toggle} aria-label={t('app.theme')} title={t('app.theme')}>◐</Button><span className="hint" title={health.build && t('app.build', { build: health.build })}>{health.version}{health.build && <><br />{health.build}</>}</span>
         </div>
       </footer>
     </aside>
@@ -59,19 +72,20 @@ function Shell() {
 
 function Home() {
   const { health } = useSession();
-  return health.mode === 'client' && !health.server ? <ConnectionsPage /> : <SectionsPage />;
+  return health.mode === 'client' && !health.server ? <ConnectionsPage /> : <Navigate to="/projects" replace />;
 }
 function Missing() { return <div className="page"><p className="problem">{useT()('app.notFound')}</p></div>; }
 
 const router = createBrowserRouter([{
   element: <Shell />,
   children: [
-    { path: '/', element: <Home /> }, { path: '/sections', element: <SectionsPage /> }, { path: '/sections/:id', element: <SectionPage /> },
+    { path: '/', element: <Home /> }, { path: '/projects', element: <ProjectsPage /> }, { path: '/projects/:pid', element: <ProjectPage /> }, { path: '/projects/:pid/sections', element: <ProjectSectionsPage /> },
+    { path: '/sections', element: <Navigate to="/projects" replace /> }, { path: '/sections/:id', element: <SectionPage /> },
     { path: '/sections/:id/gray', element: <GrayPage /> }, { path: '/sections/:id/points', element: <PointsPage /> },
     { path: '/jobs', element: <JobsPage /> }, { path: '/jobs/:id', element: <JobPage /> }, { path: '/atlas', element: <AtlasPage /> }, { path: '/atlas/:id', element: <AtlasEditor /> },
     { path: '/learn', element: <LearnPage /> }, { path: '/learn/:id', element: <LessonPage /> }, { path: '/checks', element: <ChecksPage /> }, { path: '/workers', element: <WorkersPage /> }, { path: '/connections', element: <ConnectionsPage /> },
-    { path: '/users', element: <UsersPage /> }, { path: '/logs', element: <LogsPage /> }, { path: '/account', element: <AccountPage /> }, { path: '*', element: <Missing /> },
+    { path: '/users', element: <UsersPage /> }, { path: '/access', element: <AccessPage /> }, { path: '/logs', element: <LogsPage /> }, { path: '/account', element: <AccountPage /> }, { path: '*', element: <Missing /> },
   ],
 }]);
 
-export const App = () => <I18n><NoticeProvider><SessionProvider><RouterProvider router={router} /></SessionProvider></NoticeProvider></I18n>;
+export const App = () => <I18n><NoticeProvider><SessionProvider><HereProvider><RouterProvider router={router} /></HereProvider></SessionProvider></NoticeProvider></I18n>;

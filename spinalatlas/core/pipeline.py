@@ -9,7 +9,7 @@ import numpy as np
 from shapely.geometry import Polygon, box, mapping
 from shapely.ops import unary_union
 
-from . import atlas, io, level, regions, register, report, segment
+from . import atlas, io, level, measure, regions, register, report, segment
 
 
 def axis_tilt(gm: np.ndarray, canal) -> tuple[float, float]:
@@ -90,6 +90,11 @@ def consensus(maps: dict, weights: dict, shape, z: float) -> tuple[list[str], np
     return names, votes.argmax(0), votes.max(0)
 
 
+def turned(img: np.ndarray, quarter: int) -> np.ndarray:
+    """Снимок, повёрнутый на четверть оборота против часовой стрелки quarter раз."""
+    return np.ascontiguousarray(np.rot90(img, quarter % 4)) if quarter % 4 else img
+
+
 def silent(share: float, stage: str) -> None:
     """Ход работы никому не сообщается."""
 
@@ -106,11 +111,12 @@ def run_config(cfg: dict, out: Path | None = None, say=silent) -> dict:
 
 def run(cfg: dict, out: Path, say=silent) -> dict:
     say(0.02, "Чтение снимка")
-    img = io.imread(cfg["image"])
+    img = turned(io.imread(cfg["image"]), cfg.get("quarter_turns", 0))
     say(0.05, "Контуры среза и серого вещества")
-    s = segment.myelin(img)
+    trace = json.loads(io.resolve(cfg["gray"]).read_text(encoding="utf-8")) if cfg.get("gray") else None
+    s = segment.myelin(img, gray=trace and trace["xy"], center=trace and trace.get("canal"))
     if s["canal"] is None:
-        raise ValueError("канал не найден")
+        raise segment.NotFound("центральный канал не найден. Проверьте поворот среза или укажите канал вручную вместе с контуром серого вещества")
     k = s["scale"]
     tilt, symmetry = axis_tilt(s["gm"], s["canal"])
     rot = cv2.getRotationMatrix2D(s["canal"], tilt, 1)
@@ -128,7 +134,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     total = sum(prob[i] for i in traced)
     weights = {i: prob[i] / total for i in traced}
 
-    gm_px, cord_px = mask_polygon(s["gm"], k), mask_polygon(s["cord"], k)
+    gm_px, cord_px = Polygon(trace["xy"]).buffer(0) if trace else mask_polygon(s["gm"], k), mask_polygon(s["cord"], k)
     maps, reg = {i: [] for i in traced}, {}
     for step, side in enumerate(("left", "right")):
         say(0.45 + 0.2 * step, "Совмещение с атласом")
@@ -161,6 +167,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         a = lab == i
         if a.any():
             stats.append({"name": n, "level": regions.level_of(n), "area": float(a.sum() / inside.sum()), "sure": float((sure & a).sum() / a.sum())})
+    size = measure.add(stats, "area", gm_px.area, cfg.get("um_per_px"))
 
     # Файлы
     for n, m in (("cord", s["cord"]), ("gray_matter", s["gm"])):
@@ -169,17 +176,20 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     io.imwrite(out / "agreement.tif", (agree * 255).astype(np.uint8))
     feat = lambda g, **p: {"type": "Feature", "geometry": mapping(g), "properties": p}
     canal_px = (np.array(s["canal"]) / k).tolist()
-    fs = [feat(cord_px, name="cord", origin="image"), feat(gm_px, name="gray_matter", origin="image"),
-          {"type": "Feature", "geometry": {"type": "Point", "coordinates": canal_px}, "properties": {"name": "canal", "origin": "image"}}]
+    fs = [feat(cord_px, name="cord", origin="image"), feat(gm_px, name="gray_matter", origin="manual" if trace else "image"),
+          {"type": "Feature", "geometry": {"type": "Point", "coordinates": canal_px}, "properties": {"name": "canal", "origin": "manual" if trace and trace.get("canal") else "image"}}]
     fs += [feat(r["polygon"], name=r["name"], level=r["level"], origin="atlas", side=r["side"], candidate=i, weight=weights[i],
                 virtual_border=r["virtual_border"], atlas_status=r["status"]) for i in traced for r in maps[i]]
-    (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px", "features": fs}, ensure_ascii=False), encoding="utf-8")
+    (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px повёрнутого снимка" if cfg.get("quarter_turns") else "px", "quarter_turns": cfg.get("quarter_turns", 0), "features": fs}, ensure_ascii=False), encoding="utf-8")
     io.write_json(out / "transforms.json", reg)
     res = {"id": cfg["id"], "canal_px": canal_px, "tilt_deg": tilt, "symmetry": symmetry, "fraction": float(s["gm"].sum() / s["cord"].sum()),
            "level": {"refused": bool(lev["refused"]), "best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]),
                      "by_side": lev["sides"], "segments": lev["segments"], "shape_only": lev["shape_only"], "positions": prob, "calibration": lev["calibration"]},
            "candidates": traced, "weights": weights, "probability_covered": total, "higher_but_not_traced": skipped,
-           "label_codes": {n: i + 1 for i, n in enumerate(names)}, "sure_share": float(sure.sum() / inside.sum()), "regions": stats}
+           "label_codes": {n: i + 1 for i, n in enumerate(names)}, "sure_share": float(sure.sum() / inside.sum()), "regions": stats, **size}
+    if trace:
+        a = s["auto"]
+        res["auto_contour_dice"] = float(2 * (a & s["gm"]).sum() / (a.sum() + s["gm"].sum())) if a is not None else None
     io.write_json(out / "result.json", res)
     page = report.build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, {i: at[i] for i in traced})
     text = (f"уровень: {'отказ' if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "

@@ -60,7 +60,7 @@ def build_wheel() -> Path:
     shutil.rmtree(out, ignore_errors=True)
     run([sys.executable, "-m", "pip", "wheel", ROOT, "--no-deps", "--no-build-isolation", "-q", "-w", out])
     wheel = next(out.glob("spinalatlas-*.whl"))
-    want = {p.relative_to(ROOT).as_posix() for p in (ROOT / "spinalatlas").rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+    want = {p.relative_to(ROOT).as_posix() for p in (ROOT / "spinalatlas").rglob("*") if p.is_file() and "__pycache__" not in p.parts} | {"spinalatlas/build.json"}
     with zipfile.ZipFile(wheel) as z:
         got = {n for n in z.namelist() if n.startswith("spinalatlas/")}
     if got != want:

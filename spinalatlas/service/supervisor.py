@@ -17,9 +17,10 @@ from ..worker import process_tree
 from .launch import STOP
 from .lock import FileLock
 from .parts import SUPERVISED, setup_log
-from .settings import Settings
+from .settings import Settings, load
 
 log = logging.getLogger("spinalatlas.supervisor")
+RESTART = "state/server.restart"  # см. server/network.py
 PARTS = ("orchestrator", "server", "worker")
 
 
@@ -65,6 +66,25 @@ class Supervisor:
             time.sleep(0.2)
         return False
 
+    def _renew(self) -> None:
+        """Страницы перезапускаются с новыми настройками, очередь и расчёты продолжаются."""
+        f = self.ws / RESTART
+        if not f.exists():
+            return
+        f.unlink(missing_ok=True)
+        try:
+            port = self.options[self.options.index("--port") + 1] if "--port" in self.options else None
+            self.s = load(self.ws, port=port)
+        except ValueError as e:
+            log.error("новые настройки не приняты: %s", e)
+            return
+        # адрес, заданный при запуске ключом, уступает выбранному в интерфейсе; порт остаётся
+        o = self.options
+        self.options = [v for i, v in enumerate(o) if v != "--host" and (i == 0 or o[i - 1] != "--host")]
+        log.info("перезапуск страниц: %s", self.s.host)
+        self._stop("server", 12)
+        self._start("server")
+
     def step(self) -> None:
         now = time.monotonic()
         for name in self.parts:
@@ -91,11 +111,13 @@ class Supervisor:
                 signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
             flag = self.ws / STOP
             flag.unlink(missing_ok=True)
+            (self.ws / RESTART).unlink(missing_ok=True)
             try:
                 self.step()
                 if ready:
                     threading.Thread(target=lambda: ready(self.healthy()), daemon=True).start()
                 while not self.stopping.wait(0.5) and not flag.exists():
+                    self._renew()
                     self.step()
             finally:
                 # Сначала вычислитель: он ещё может вернуть задачу в очередь

@@ -47,7 +47,7 @@ class Points(BaseModel):
 
 
 class Process(BaseModel):
-    pipeline: Literal["myelin", "neurons", "neurons-from-cells"]
+    pipeline: Literal["myelin", "neurons", "neurons-from-cells", "neurons-from-points"]
     params: dict[str, Any] = Field(default_factory=dict)
     cells: dict[str, Any] = Field(default_factory=dict)
     cells_job: Optional[str] = None
@@ -56,7 +56,22 @@ class Process(BaseModel):
 
 @router.get("/sections", dependencies=[Depends(observer)])
 def sections(request: Request):
-    return request.app.state.sections.all()
+    st = request.app.state
+    animal = {p["id"]: p["animal"] for p in st.projects.all()}
+    return [{**s, "animal": animal.get(s["project"], "")} for s in st.sections.all()]
+
+
+def _view(st, s: dict) -> dict:
+    p = st.projects.get(s["project"])
+    return {**s, "animal": p["animal"], "project_name": p["name"]}
+
+
+def _place(st, meta: Meta, user: dict) -> Meta:
+    """Срез всегда в проекте: в названном, в проекте своего животного или в общем «Без животного»."""
+    if meta.project:
+        st.projects.get(meta.project)
+        return meta
+    return meta.model_copy(update={"project": st.projects.for_animal(meta.animal, user["name"])["id"]})
 
 
 @router.post("/sections", status_code=201)
@@ -78,19 +93,23 @@ async def add(request: Request, file: UploadFile = File(...), meta: str = Form("
                 if size > st.settings.max_upload_mb << 20:
                     raise HTTPException(413, f"файл больше {st.settings.max_upload_mb} МБ")
                 await run_in_threadpool(f.write, block)
-        return await run_in_threadpool(st.sections.add, tmp, file.filename or "срез.jpg", parsed, user["name"])
+        placed = _place(st, parsed, user)
+        return _view(st, await run_in_threadpool(st.sections.add, tmp, file.filename or "срез.jpg", placed, user["name"]))
     finally:
         tmp.unlink(missing_ok=True)
 
 
 @router.get("/sections/{sid}", dependencies=[Depends(observer)])
 def section(request: Request, sid: str):
-    return request.app.state.sections.get(sid)
+    return _view(request.app.state, request.app.state.sections.get(sid))
 
 
 @router.put("/sections/{sid}", dependencies=[Depends(researcher)])
 def update(request: Request, sid: str, meta: Meta):
-    return request.app.state.sections.update(sid, meta)
+    st = request.app.state
+    if meta.project:
+        st.projects.get(meta.project)
+    return _view(st, st.sections.update(sid, meta))
 
 
 @router.delete("/sections/{sid}", dependencies=[Depends(researcher)], status_code=204)
@@ -135,11 +154,12 @@ def pipelines():
         s = tasks.schema(tasks.get(name))["params"]
         return {**s, "properties": {k: v for k, v in s["properties"].items() if k not in hidden}, "required": [k for k in s.get("required", []) if k not in hidden]}
     base = ("name", "image", "um_per_px")
-    n = form("section.neurons", (*base, "cells", "gray", "quarter_turns"))
-    return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", base), "cells": None},
+    n = form("section.neurons", (*base, "cells", "points", "gray", "quarter_turns"))
+    return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "quarter_turns")), "cells": None},
             {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем уровень, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
              "params": n, "cells": form("cells.segment", ("image",))},
-            {"name": "neurons-from-cells", "title": "Нейроны по пластинам, клетки уже найдены", "stain": "neun", "about": "Повторяет расчёт на готовом результате поиска нейронов", "params": n, "cells": None}]
+            {"name": "neurons-from-cells", "title": "Нейроны по пластинам, клетки уже найдены", "stain": "neun", "about": "Повторяет расчёт на готовом результате поиска нейронов", "params": n, "cells": None},
+            {"name": "neurons-from-points", "title": "Нейроны по пластинам, по моей разметке", "stain": "neun", "about": "Считает нейроны, которые вы отметили на снимке сами. Спорные точки не входят", "params": n, "cells": None}]
 
 
 @router.post("/sections/{sid}/process", status_code=201)
@@ -148,18 +168,25 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
     s = st.sections.get(sid)
     base = {**body.params, "name": s["name"], "image": s["image"], "um_per_px": s["um_per_px"]}
     common = {"section": sid, "priority": body.priority}
+    g = st.sections.annotation(sid, "gray")
+    turns = s["quarter_turns"]
+    if g and g["quarter_turns"] != turns:
+        raise HTTPException(409, "контур серого вещества обведён при другом повороте снимка: обведите его заново или верните прежний поворот")
+    base |= {"quarter_turns": turns, "gray": f"annotations/{sid}/gray.json" if g else None}
     if body.pipeline == "myelin":
         items = [{"type": "section.myelin", "title": f"{s['name']}: карта пластин", "params": base, **common}]
     else:
-        g = st.sections.annotation(sid, "gray")
-        turns = s["quarter_turns"]
-        if g and g["quarter_turns"] != turns:
-            raise HTTPException(409, "контур серого вещества обведён при другом повороте снимка: обведите его заново или верните прежний поворот")
-        base |= {"quarter_turns": turns, "gray": f"annotations/{sid}/gray.json" if g else None}
         last = {"type": "section.neurons", "title": f"{s['name']}: нейроны по пластинам", **common}
         if body.pipeline == "neurons":
             items = [{"type": "cells.segment", "title": f"{s['name']}: поиск нейронов", "params": {**body.cells, "image": s["image"]}, **common},
                      {**last, "params": {**base, "cells": "@0/cells.npz"}, "after": [0]}]
+        elif body.pipeline == "neurons-from-points":
+            p = st.sections.annotation(sid, "points")
+            if not p or not any(q["sure"] for q in p["points"]):
+                raise HTTPException(422, "на срезе нет уверенных точек: сначала разметьте нейроны")
+            if p.get("areas"):
+                raise HTTPException(422, "размечены только отдельные участки, а не весь снимок: по ним можно оценить программу, но не посчитать нейроны среза")
+            items = [{**last, "params": {**base, "points": f"annotations/{sid}/points.json"}}]
         else:
             job = (await st.queue.call("GET", f"/jobs/{body.cells_job}")) if body.cells_job else None
             if not job or job["type"] != "cells.segment" or job["state"] != "done" or job["section"] != sid:

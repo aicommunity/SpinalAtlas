@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import httpx
+import psutil
 import pytest
 
 from spinalatlas.core import io, synthetic
@@ -33,7 +34,13 @@ def start(ws, *extra, env=None):
             return httpx.get(f"{url}/api/v1/health", timeout=2).status_code == 200
         except httpx.TransportError:
             return False
-    wait(ready, 60)
+    try:
+        wait(ready, 60)
+    except BaseException:  # не поднялась — не оставлять её части работать
+        tree = psutil.Process(p.pid).children(recursive=True) if p.poll() is None else []
+        p.kill()
+        psutil.wait_procs(tree, timeout=20)
+        raise
     return p, url
 
 
@@ -72,37 +79,102 @@ def shot(page, name):
         page.screenshot(path=f"{SHOTS}/{name}.png")
 
 
-def test_section_from_upload_to_report(local, page, tmp_path):
+def test_project_from_empty_to_report(local, page, tmp_path):
+    """Первый путь исследователя: проект животного, снимок, расчёт, отчёт."""
     ws, url = local
     io.imwrite(tmp_path / "срез.png", synthetic.section("L4_M", "myelin", 3)[0])
     page.goto(url)
-    expect(page.get_by_text("Срезов пока нет")).to_be_visible()
-    page.get_by_role("button", name="Загрузить снимок").click()
-    page.get_by_label("Файл снимка").set_input_files(tmp_path / "срез.png")
+    expect(page.get_by_text("Проектов пока нет")).to_be_visible()
+    page.get_by_role("button", name="Новый проект").click()
+    page.get_by_label("Название").fill("Кошка 12")
+    page.get_by_label("Группа").fill("контроль")
+    page.get_by_role("group", name="Для новых срезов").get_by_label("Окраска").select_option("myelin")
+    page.get_by_role("group", name="Для новых срезов").get_by_label("Масштаб").fill("4,0")
+    shot(page, "project_new")
+    page.get_by_role("button", name="Создать проект").click()
+    expect(page.get_by_role("heading", name="Кошка 12")).to_be_visible()
+    expect(page.get_by_text("Загрузите снимки поперечных срезов этого животного")).to_be_visible()
+    page.get_by_role("button", name="Загрузить снимки").click()
+    page.get_by_label("Файлы снимков").set_input_files(tmp_path / "срез.png")
     expect(page.get_by_label("Название")).to_have_value("срез")
     page.get_by_label("Название").fill("Учебный L4")
-    page.get_by_label("Окраска").select_option("myelin")
-    page.get_by_label("Масштаб").fill("4,0")
+    expect(page.get_by_label("Окраска")).to_have_value("myelin")  # взято из проекта
     shot(page, "upload")
-    page.get_by_role("dialog").get_by_role("button", name="Загрузить снимок").click()
+    page.get_by_role("dialog").get_by_role("button", name="Загрузить снимки").click()
     expect(page.get_by_role("heading", name="Учебный L4")).to_be_visible()
-    page.get_by_role("button", name="Обработать").click()
+    expect(page.get_by_role("navigation", name="Где я").get_by_role("link", name="Кошка 12")).to_be_visible()
+    assert page.title() == "Учебный L4 — SpinalAtlas"
+    page.get_by_role("button", name="Рассчитать").click()
     d = page.get_by_role("dialog")
-    expect(d.get_by_role("radio", name=re.compile("Карта пластин"))).to_be_checked()  # окраска подсказывает конвейер
+    expect(d.get_by_role("radio", name=re.compile("Карта пластин"))).to_be_checked()  # окраска подсказывает расчёт
     d.get_by_text("Параметры").click()
     d.get_by_label("Сколько вариантов уровня").fill("99")
-    expect(d.get_by_role("button", name="Поставить в очередь")).to_be_disabled()
+    expect(d.get_by_role("button", name="Рассчитать")).to_be_disabled()
     d.get_by_label("Сколько вариантов уровня").fill("2")
     shot(page, "process")
-    d.get_by_role("button", name="Поставить в очередь").click()
+    d.get_by_role("button", name="Рассчитать").click()
     page.get_by_role("link", name="Учебный L4: карта пластин").click()
     expect(page.get_by_text("готово", exact=True)).to_be_visible(timeout=60000)
-    expect(page.frame_locator("iframe").get_by_role("heading", name=re.compile("уровень среза"))).to_be_visible()
+    report = page.frame_locator("iframe")
+    expect(report.get_by_role("heading", name=re.compile("уровень среза"))).to_be_visible()
+    expect(report.get_by_text("Площадь, мм²")).to_be_visible()  # масштаб известен
     shot(page, "report")
     with page.expect_download() as f:
         page.get_by_role("link", name="Скачать всё").click()
     assert f.value.suggested_filename.endswith(".zip")
-    assert httpx.get(f"{url}/api/v1/sections").json()[0]["um_per_px"] == 4.0
+    page.get_by_role("navigation", name="Где я").get_by_role("link", name="Учебный L4").click()
+    expect(page.get_by_text("уровень L4").first).to_be_visible()
+    shot(page, "section")
+    page.get_by_role("link", name="Обзор").click()
+    expect(page.get_by_text("Все срезы рассчитаны")).to_be_visible()
+    shot(page, "project")
+    assert httpx.get(f"{url}/api/v1/projects").json()[0]["counts"]["computed"] == 1
+
+
+def test_many_pictures_at_once(local, page, tmp_path):
+    """Пачка: общие сведения, повтор назван по имени, рассчитать всё одной кнопкой, найти нужное."""
+    _, url = local
+    files = []
+    for n, pos in enumerate(("C6_M", "T8_R", "L6_M")):
+        files.append(tmp_path / f"срез {n + 1}.png")
+        io.imwrite(files[-1], synthetic.section(pos, "myelin", 20 + n)[0])
+    pid = httpx.post(f"{url}/api/v1/projects", json={"name": "Кошка 13", "stain": "myelin"}).json()["id"]
+    page.goto(f"{url}/projects/{pid}/sections")
+    page.get_by_role("button", name="Загрузить снимки").click()
+    page.get_by_label("Файлы снимков").set_input_files(files)
+    expect(page.get_by_text("выбрано: 3")).to_be_visible()
+    expect(page.get_by_role("dialog").get_by_label("Название")).to_have_count(0)
+    page.get_by_role("dialog").get_by_role("button", name="Загрузить снимки").click()
+    expect(page.locator(".tile")).to_have_count(3)
+    page.get_by_role("button", name="Загрузить снимки").click()
+    page.get_by_label("Файлы снимков").set_input_files(files[:2])
+    page.get_by_role("dialog").get_by_role("button", name="Загрузить снимки").click()
+    expect(page.get_by_text("уже загружен: «срез 1»")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.get_by_role("link", name="Обзор").click()
+    page.get_by_role("button", name="Рассчитать").click()
+    expect(page.get_by_text("Идут расчёты")).to_be_visible()
+    expect(page.locator(".path li").nth(2)).to_contain_text("3 из 3", timeout=90000)
+    page.get_by_role("complementary").get_by_role("link", name="Срезы", exact=True).click()
+    page.get_by_label("Найти срез").fill("срез 2")
+    expect(page.locator(".tile")).to_have_count(1)
+    shot(page, "sections")
+
+
+def test_network_page_before_opening(local, page):
+    """Сеть не открывается без пароля. Само открытие проверяется в tests/system и в приёмке: здесь адрес не меняется."""
+    _, url = local
+    page.goto(url)
+    page.get_by_text("Управление").click()
+    page.get_by_role("link", name="Доступ из сети").click()
+    expect(page.locator(".card-on")).to_contain_text("Только этот компьютер")
+    page.get_by_role("button", name="Открыть доступ").click()
+    page.get_by_label("Имя").fill("хозяин")
+    page.get_by_label("Пароль").fill("123")
+    page.get_by_role("button", name="Открыть доступ").click()
+    assert page.get_by_label("Пароль").evaluate("e => !e.validity.valid")
+    shot(page, "access")
+    assert not httpx.get(f"{url}/api/v1/health").json()["auth_required"]
 
 
 def test_job_can_be_stopped_and_repeated(local, page):
@@ -158,7 +230,7 @@ def test_atlas_edit_draw_undo_and_review(local, page):
     expect(page.get_by_text("проверено", exact=True)).to_be_visible()
     saved = httpx.get(f"{url}/api/v1/atlas/L5_C").json()
     assert saved["reviewed"] and "CN" in {r["name"] for r in saved["regions"]} and len(saved["regions"]) == len(p["regions"]) + 1 and ix
-    page.get_by_role("link", name="Атлас").click()
+    page.get_by_role("navigation", name="Где я").get_by_role("link", name="Атлас").click()
     expect(page.get_by_text("Проверено 1 из 84")).to_be_visible()
 
 
@@ -171,12 +243,12 @@ def test_leaving_with_changes_asks(local, page):
     expect(page.locator(".problems li").first).to_be_visible()
     asked = []
     page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
-    page.get_by_role("link", name="Срезы").click()
+    page.get_by_role("link", name="Проекты", exact=True).click()
     page.wait_for_timeout(300)
     assert asked and page.url.endswith("/atlas/L6_R")
     page.once("dialog", lambda d: d.accept())
-    page.get_by_role("link", name="Срезы").click()
-    expect(page.get_by_role("heading", name="Срезы")).to_be_visible()
+    page.get_by_role("link", name="Проекты", exact=True).click()
+    expect(page.get_by_role("heading", name="Проекты")).to_be_visible()
 
 
 def test_contour_and_points_on_section(local, page, tmp_path):
@@ -195,7 +267,7 @@ def test_contour_and_points_on_section(local, page, tmp_path):
     expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
     ring = httpx.get(f"{url}/api/v1/sections/{s['id']}/gray").json()["xy"]
     assert len(ring) == 4
-    page.get_by_role("link", name="Назад").click()
+    page.get_by_role("link", name="Назад", exact=True).click()
     page.get_by_role("link", name="Разметка нейронов").click()
     expect(page.locator(".canvas svg")).to_be_visible()
     page.mouse.click(c[0], c[1])
@@ -242,15 +314,15 @@ def test_two_people_with_different_rights(browser, tmp_path):
         expect(one.get_by_text("неверное имя или пароль")).to_be_visible()
         one.get_by_label("Пароль").fill("пароль Анны")
         one.get_by_role("button", name="Войти").click()
-        expect(one.get_by_role("button", name="Загрузить снимок")).to_be_visible()
+        expect(one.get_by_role("button", name="Новый проект")).to_be_visible()
         two.get_by_label("Имя").fill("Борис")
         two.get_by_label("Пароль").fill("временный")
         two.get_by_role("button", name="Войти").click()
         two.get_by_label("Прежний пароль").fill("временный")
         two.get_by_label("Новый пароль").fill("свой пароль")
         two.get_by_role("button", name="Сменить пароль").click()
-        expect(two.get_by_text("Срезов пока нет")).to_be_visible()
-        expect(two.get_by_role("button", name="Загрузить снимок")).to_have_count(0)
+        expect(two.get_by_text("Проектов пока нет")).to_be_visible()
+        expect(two.get_by_role("button", name="Новый проект")).to_have_count(0)
         two.goto(f"{url}/atlas/L4_M")
         expect(two.get_by_text("нет прав на правку")).to_be_visible()
         httpx.post(f"{url}/api/v1/auth/login", json={"name": "шеф", "password": "пароль шефа"}).raise_for_status()

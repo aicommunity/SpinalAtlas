@@ -22,6 +22,7 @@ from pathlib import Path
 import httpx
 
 from .. import __version__, tasks
+from .._build import build
 from ..core.paths import ENV, init_workspace, workspace_id
 from ..orchestrator.api import PROTOCOL
 from . import process_tree
@@ -39,7 +40,7 @@ class LeaseLost(Exception):
 def capabilities() -> tuple[list[str], dict]:
     """Что умеет эта машина. Отвечает сразу: видеокарта выясняется отдельно, см. gpu_info."""
     from ..core import nets
-    info = {"python": platform.python_version(), "system": f"{platform.system()} {platform.release()}", "cpus": os.cpu_count(), "version": __version__}
+    info = {"python": platform.python_version(), "system": f"{platform.system()} {platform.release()}", "cpus": os.cpu_count(), "version": __version__, "build": build()}
     missing = nets.missing()
     caps = [] if missing else ["nets"]
     info["nets"] = "готовы" if not missing else "нет: " + ", ".join(missing)
@@ -47,10 +48,10 @@ def capabilities() -> tuple[list[str], dict]:
 
 
 def gpu_info() -> dict:
-    """Название видеокарты. В отдельном процессе, чтобы не занимать её память; первый импорт torch после установки длится минуты."""
+    """Название видеокарты. В отдельном процессе, чтобы не занимать её память. stdin закрыт: свой вход вычислитель читает в другом потоке."""
     code = "import torch,json;c=torch.cuda.is_available();print(json.dumps({'gpu':torch.cuda.get_device_name(0) if c else None,'torch':torch.__version__}))"
     try:
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=600)
+        r = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
         return json.loads(r.stdout.strip().splitlines()[-1])
     except (subprocess.SubprocessError, ValueError, IndexError, OSError) as e:
         log.warning("видеокарта не определена: %s", str(e)[:300])

@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import __version__
+from .._build import build
 from ..core.paths import learn_root
 from ..learn.routes import PracticeError, make_router
 from ..server import web
@@ -49,7 +50,7 @@ def create_app(port: int = 8430) -> FastAPI:
     @app.get("/api/v1/health")
     def health():
         c = connections.current()
-        return {"service": "spinalatlas", "version": __version__, "mode": "client", "auth_required": False, "server": c and connections.public(c)}
+        return {"service": "spinalatlas", "version": __version__, "build": build(), "mode": "client", "auth_required": False, "server": c and connections.public(c)}
 
     @app.get("/api/v1/local/connections")
     def all_connections():

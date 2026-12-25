@@ -52,7 +52,7 @@ include = ["spinalatlas*"]
 namespaces = false  # папки данных попадают в пакет только через package-data
 
 [tool.setuptools.package-data]
-spinalatlas = ["resources/**/*", "web/**/*", "courses/**/*"]
+spinalatlas = ["build.json", "resources/**/*", "web/**/*", "courses/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

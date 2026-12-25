@@ -178,3 +178,10 @@ def test_delete_removes_files_but_not_needed_ones(q):
         q.delete(a["id"])
     q.delete(b["id"]), q.delete(a["id"])
     assert not (q.runs / a["id"]).exists() and q.jobs() == []
+
+
+def test_work_by_section(q):
+    a = one(q, section="s1")
+    assert q.by_section() == {"s1": {"done": None, "open": 1, "failed": None}}
+    q.finish(q.lease("worker-local", [])["lease_id"], False, error="плохой снимок")
+    assert q.by_section()["s1"]["failed"] == {"id": a["id"], "error": "плохой снимок"}

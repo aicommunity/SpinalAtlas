@@ -7,6 +7,7 @@ from typing import Optional
 import typer
 
 from .. import __version__
+from .._build import build
 
 app = typer.Typer(no_args_is_help=True, add_completion=True, pretty_exceptions_show_locals=False,
                   help="SpinalAtlas: атлас и картирование срезов спинного мозга.")
@@ -16,7 +17,7 @@ app.add_typer(desktop, name="desktop")
 
 def _version(value: bool) -> None:
     if value:
-        typer.echo(f"spinalatlas {__version__}")
+        typer.echo(f"spinalatlas {__version__}" + (f", сборка {build()}" if build() else ""))
         raise typer.Exit()
 
 
@@ -369,26 +370,45 @@ def status(server: Optional[str] = SERVER) -> None:
                ("вычислитель", "состояние", "где", "видеокарта", "задач"))
 
 
+project_app = typer.Typer(no_args_is_help=True, help="Проекты: срезы одного животного.")
+app.add_typer(project_app, name="project")
+
+
+@project_app.command("list")
+def project_list(server: Optional[str] = SERVER) -> None:
+    """Показать проекты."""
+    with _api(server) as s:
+        _table([(p["id"], p["name"], p["animal"] or "?", p["group"] or "—", p["counts"]["sections"], p["counts"]["computed"]) for p in s.get("/projects")], ("id", "название", "животное", "группа", "срезов", "рассчитано"))
+
+
+@project_app.command("add")
+def project_add(name: str, animal: str = "", group: str = typer.Option("", help="Группа для сравнения животных, например «контроль»."), note: str = "", server: Optional[str] = SERVER) -> None:
+    """Создать проект."""
+    with _api(server) as s:
+        typer.echo(f"проект {s.post('/projects', {'name': name, 'animal': animal or name, 'group': group, 'note': note})['id']}")
+
+
 section_app = typer.Typer(no_args_is_help=True, help="Срезы.")
 app.add_typer(section_app, name="section")
 
 
 @section_app.command("list")
-def section_list(server: Optional[str] = SERVER) -> None:
+def section_list(project: str = typer.Option("", "--project", "-p", help="Только срезы этого проекта."), server: Optional[str] = SERVER) -> None:
     """Показать срезы."""
     with _api(server) as s:
-        _table([(d["id"], d["name"], d["stain"] or "?", d["animal"] or "?", f"{d['width']}×{d['height']}") for d in s.get("/sections")], ("id", "название", "окраска", "животное", "размер"))
+        rows = [d for d in s.get("/sections") if not project or d["project"] == project]
+        _table([(d["id"], d["name"], d["project"], d["stain"] or "?", d["animal"] or "?", f"{d['width']}×{d['height']}") for d in rows], ("id", "название", "проект", "окраска", "животное", "размер"))
 
 
 @section_app.command("add")
 def section_add(file: Path = typer.Argument(..., exists=True, dir_okay=False), name: Optional[str] = None,
                 stain: str = typer.Option("", help="myelin, neun, other или пусто, если неизвестна."), animal: str = "", um_per_px: Optional[float] = None,
                 turns: int = typer.Option(0, min=0, max=3, help="Повороты на 90° против часовой стрелки, чтобы дорсальная сторона была сверху."),
-                note: str = "", server: Optional[str] = SERVER) -> None:
+                note: str = "", project: str = typer.Option("", "--project", "-p", help="Проект. Без него срез попадёт в проект животного --animal."), server: Optional[str] = SERVER) -> None:
     """Загрузить снимок."""
     with _api(server) as s:
-        d = s.add_section(file, name=name or file.stem, stain=stain, animal=animal, um_per_px=um_per_px, quarter_turns=turns, note=note)
-        typer.echo(f"срез {d['id']}: {d['name']}, {d['width']}×{d['height']}")
+        d = s.add_section(file, name=name or file.stem, stain=stain, animal=animal, um_per_px=um_per_px, quarter_turns=turns, note=note, project=project)
+        typer.echo(f"срез {d['id']}: {d['name']}, {d['width']}×{d['height']}, проект {d['project']}")
 
 
 @section_app.command("process")
@@ -523,7 +543,7 @@ def doctor() -> None:
     if caps:
         info |= gpu_info()
     n = sum(bool(regions.load(i)) for i in atlas.load())
-    for k, v in (("SpinalAtlas", __version__), ("Python", sys.version.split()[0]), ("рабочее пространство", f"{ws}{'' if (ws / MARKER).exists() else ' (ещё не создано: spinalatlas init)'}"),
+    for k, v in (("SpinalAtlas", f"{__version__}, сборка {build() or 'неизвестна'}"), ("Python", sys.version.split()[0]), ("рабочее пространство", f"{ws}{'' if (ws / MARKER).exists() else ' (ещё не создано: spinalatlas init)'}"),
                  ("атлас", f"{n} из 84 позиций"), ("нейросети", info["nets"]), ("видеокарта", info.get("gpu") or "не используется")):
         typer.echo(f"{k}: {v}")
     if n != 84:

@@ -1,0 +1,34 @@
+"""Доступ с других компьютеров: по каким адресам видна эта машина и как открыть порт."""
+from __future__ import annotations
+
+import socket
+import sys
+
+import psutil
+
+RESTART = "state/server.restart"  # просьба надзирателю перезапустить только страницы
+
+
+def _main_address() -> str:
+    """Адрес, с которого машина ходит в сеть. Ничего не отправляет: для UDP достаточно выбрать маршрут."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+        except OSError:
+            return ""
+
+
+def addresses() -> list[str]:
+    """Адреса IPv4 этой машины, основной — первым."""
+    up = {n for n, v in psutil.net_if_stats().items() if v.isup}
+    found = [a.address for n, q in psutil.net_if_addrs().items() if n in up for a in q if a.family == socket.AF_INET]
+    found = [a for a in dict.fromkeys(found) if not a.startswith(("127.", "169.254."))]
+    first = _main_address()
+    return sorted(found, key=lambda a: a != first)
+
+
+def firewall_command(port: int) -> str:
+    if sys.platform == "win32":
+        return f"New-NetFirewallRule -DisplayName SpinalAtlas -Direction Inbound -Protocol TCP -LocalPort {port} -Action Allow -Profile Private,Domain"
+    return f"sudo ufw allow {port}/tcp"
