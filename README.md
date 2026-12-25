@@ -4,7 +4,7 @@
 
 SpinalAtlas maps histological sections of the cat spinal cord onto a published atlas. For a section image it estimates the segment level, draws the laminae and nuclei, finds neurons and reports how many lie in each region. It runs as a small server with a web interface, a job queue and a built-in offline course. The interface and the course are in Russian.
 
-> **Research software, alpha.** Laminar borders were digitized by a program and have not yet been reviewed by a histologist. Level estimates are uncertain: on sections of an independent animal the answer was within one segment in 73 % of cases in the enlargements and in 37 % over the whole cord. The report always shows the alternatives.
+> **Research software, alpha.** Laminar borders were digitized by a program and have not yet been reviewed by a histologist. Level estimates are uncertain: on sections of an independent animal the answer was within one segment in 73 % of cases in the enlargements and in 55 % over the whole cord. The report always shows the alternatives.
 
 ## What it does
 

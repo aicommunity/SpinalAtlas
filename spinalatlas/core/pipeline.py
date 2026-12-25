@@ -76,12 +76,12 @@ def pick(order: list[str], prob: dict[str, float], cfg: dict, edits: dict | None
 
 
 def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
-    ids = list(ref)
-    cal = level.load_calibration()
+    ids, measure = list(ref), cfg.get("measure", "iou_shape")
+    cal = level.load_calibration(measure)
     frac = np.array([r["fraction"] for r in ref.values()])
     by_side, shape_only = {}, {}
     for k, q in sides.items():
-        p = level.probabilities(level.scores(q, list(ref.values()), ("iou_shape",)), cal["temperature"])
+        p = level.probabilities(level.scores(q, list(ref.values()), (measure,)), cal["temperature"])
         shape_only[k] = p
         f = p if np.isnan(q["fraction"]) else p * level.fraction_likelihood([q["fraction"]], frac, cfg["fraction_log_sd"])[0]
         by_side[k] = f / f.sum()
@@ -97,7 +97,7 @@ def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
     best, mass = _best(seg)
     return {"extra": extra, "ids": ids, "p": p, "segments": seg, "best_segment": best, "mass_within_1": mass, "refused": mass < cfg["min_mass"],
             "sides": {k: max((s := level.by_segment(v, ids)), key=s.get) for k, v in by_side.items()},
-            "shape_only": level.by_segment(np.mean(list(shape_only.values()), 0), ids), "calibration": cal}
+            "shape_only": level.by_segment(np.mean(list(shape_only.values()), 0), ids), "calibration": cal | ({"measure": measure} if "measure" in cfg else {})}
 
 
 def consensus(maps: dict, weights: dict, shape, z: float, main: str | None = None) -> tuple[list[str], np.ndarray, np.ndarray]:
@@ -131,9 +131,9 @@ def feat(g, **p) -> dict:
     return {"type": "Feature", "geometry": mapping(g), "properties": p}
 
 
-def told(cfg: dict, hint: int) -> dict:
-    """Чего в обычном результате нет: выбор человека и предупреждение о повороте."""
-    return ({"position": cfg["position"]} if cfg.get("position") else {}) | ({"turn_hint": hint} if hint else {})
+def told(cfg: dict, hint: int, doubts: list[str] | None = None) -> dict:
+    """Чего в обычном результате нет: выбор человека, предупреждение о повороте, сомнения в контуре."""
+    return ({"position": cfg["position"]} if cfg.get("position") else {}) | ({"turn_hint": hint} if hint else {}) | ({"doubts": doubts} if doubts else {})
 
 
 def silent(share: float, stage: str) -> None:
@@ -171,6 +171,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     sides = {n: level.from_masks(upright["gm"], upright["cord"], s["canal"], n) for n in ("left", "right")}
     lev = estimate_level(sides, ref, cfg["level"])
+    lev["refused"] = lev["refused"] or segment.NOT_BUTTERFLY in s["doubts"]
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     hint = orient.from_ring(ring, list(ref.values()))
@@ -223,7 +224,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     io.imwrite(out / "agreement.tif", (agree * 255).astype(np.uint8))
     canal_px = (np.array(s["canal"]) / k).tolist()
     fs = [feat(cord_px, name="cord", origin="manual" if trace and trace.get("cord") else "image"), feat(gm_px, name="gray_matter", origin="manual" if trace else "image"),
-          {"type": "Feature", "geometry": {"type": "Point", "coordinates": canal_px}, "properties": {"name": "canal", "origin": "manual" if trace and trace.get("canal") else "image"}}]
+          {"type": "Feature", "geometry": {"type": "Point", "coordinates": canal_px}, "properties": {"name": "canal", "origin": "manual" if trace and trace.get("canal") else "image" if s["canal_seen"] else "computed"}}]
     fs += [feat(r["polygon"], name=r["name"], level=r["level"], origin="atlas", side=r["side"], candidate=i, weight=weights[i],
                 virtual_border=r["virtual_border"], atlas_status=r["status"]) for i in traced for r in maps[i]] + halves
     (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px повёрнутого снимка" if cfg.get("quarter_turns") else "px", "quarter_turns": cfg.get("quarter_turns", 0), "features": fs}, ensure_ascii=False), encoding="utf-8")
@@ -233,7 +234,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
                      "by_side": lev["sides"], "segments": lev["segments"], "shape_only": lev["shape_only"], "positions": prob, "calibration": lev["calibration"], **lev["extra"]},
            "candidates": traced, "weights": weights, "probability_covered": total, "higher_but_not_traced": skipped,
            "label_codes": {n: i + 1 for i, n in enumerate(names)}, "sure_share": float(sure.sum() / inside.sum()), "regions": stats, **size}
-    res |= told(cfg, hint)
+    res |= told(cfg, hint, s["doubts"])
     if trace:
         a = s["auto"]
         res["auto_contour_dice"] = float(2 * (a & s["gm"]).sum() / (a.sum() + s["gm"].sum())) if a is not None else None

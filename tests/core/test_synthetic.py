@@ -4,6 +4,7 @@ from shapely.geometry import shape
 
 from spinalatlas.core import io, neurons, pipeline, segment, synthetic
 from spinalatlas.core.paths import init_workspace, use_workspace
+from spinalatlas.core.segments import SEGMENTS
 
 LEVEL = {"fraction_log_sd": 0.25, "min_mass": 0.5}
 
@@ -13,10 +14,7 @@ def test_same_seed_same_picture():
     assert (a == b).all() and (a.shape != c.shape or (a != c).any())
 
 
-NARROW = pytest.mark.xfail(strict=True, reason="известное ограничение: при узкой серой спайке порог и морфология разрывают бабочку, остаётся одна половина")
-
-
-@pytest.mark.parametrize("position", [pytest.param("C7_M", marks=NARROW), "L4_M", "S1_R"])
+@pytest.mark.parametrize("position", ["C7_M", "Co2_M", "L4_M", "S1_R"])
 def test_myelin_section_is_understood(tmp_path, position):
     img, truth = synthetic.section(position, "myelin", 3)
     s = segment.myelin(img)
@@ -26,8 +24,9 @@ def test_myelin_section_is_understood(tmp_path, position):
     with use_workspace(init_workspace(tmp_path)):
         io.imwrite("images/a.png", img)
         r = pipeline.run_config({"id": "s", "image": "images/a.png", "stain": "myelin", "um_per_px": 4.0, "level": LEVEL, "candidates": 3, "min_agreement": 0.7}, tmp_path / "out")
-    names = [r["result"]["level"]["best_segment"], *r["result"]["candidates"]]
-    assert any(n.startswith(truth["segment"]) for n in names), names
+    names = [n.split("_")[0] for n in (r["result"]["level"]["best_segment"], *r["result"]["candidates"])]
+    near = 1 if position == "Co2_M" else 0  # хвостовые сегменты почти одинаковы
+    assert any(abs(SEGMENTS.index(n) - SEGMENTS.index(truth["segment"])) <= near for n in names), names
 
 
 def test_neurons_lie_in_their_regions():

@@ -79,7 +79,7 @@ id: opyt-12
 image: images/opyt-12/image.png
 stain: myelin          # или neun; тогда нужен cells
 um_per_px: 0.65
-level: {fraction_log_sd: 0.25, min_mass: 0.5}
+level: {fraction_log_sd: 0.6, min_mass: 0.5, measure: iou_stretch}
 candidates: 3
 min_agreement: 0.7
 ```

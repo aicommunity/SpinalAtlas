@@ -84,7 +84,7 @@ export interface ResultMap {
   regions: Record<string, { name: string; side: string; origin: string; rings: XY[][]; at: XY }[]>;
   level: { best_segment: string; mass_within_1: number; refused: boolean; limit: [string, string] | null; unlimited: { best_segment: string; mass_within_1: number } | null; top: [string, number][] };
   table: { name: string; area: number | null; area_mm2?: number; density_per_mm2?: number | null; neurons?: number; sure: number | null; manual?: boolean }[];
-  sure_share: number; gray_mm2: number | null; um_per_px: number | null; position: string | null; turn_hint: 1 | 2 | 3 | null; count: number | null; inside: number | null; auto_contour_dice: number | null; fraction: number | null;
+  sure_share: number; gray_mm2: number | null; um_per_px: number | null; position: string | null; turn_hint: 1 | 2 | 3 | null; doubts: string[] | null; count: number | null; inside: number | null; auto_contour_dice: number | null; fraction: number | null;
   neurons: { id: number; at: XY; region: string; weight: number; other: string; other_weight: number; sure: boolean; source: string; area_px: string | null }[];
   names: { name: string; color: string; title: string; group: string }[]; doubt: boolean;
   hand: XY[][]; manual: { share: number; author: string | null; at: number | null; note: string; base: string } | null;

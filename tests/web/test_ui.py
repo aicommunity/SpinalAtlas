@@ -206,7 +206,7 @@ def test_mode_a_fixes_a_wrong_map(local, page, tmp_path):
     page.get_by_role("button", name="Сохранить").click()
     expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
     page.get_by_role("link", name="Назад к карте").click()
-    expect(page.get_by_text("Есть ваша правка, расчёт возьмёт её.")).to_be_visible()
+    expect(page.get_by_text("Вы их исправили, расчёт возьмёт вашу правку.")).to_be_visible()
     page.get_by_role("dialog").get_by_role("button", name="Отмена").click()
     expect(page.locator(".warning", has_text="Карта устарела")).to_contain_text("контуры среза")
     before = page.url

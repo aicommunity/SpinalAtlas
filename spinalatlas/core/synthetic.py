@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from shapely import contains_xy
 from shapely.affinity import scale as mirror
-from shapely.geometry import Polygon, mapping
+from shapely.geometry import Polygon, mapping, shape
 from shapely.ops import unary_union
 
 from . import atlas, regions
@@ -106,3 +106,64 @@ def section(position: str = "L4_M", stain: str = "myelin", seed: int = 0, um_per
     truth = {"synthetic": True, "position": position, "segment": position.split("_")[0], "stain": stain, "seed": seed, "um_per_px": um_per_px, "canal_px": canal.round(2).tolist(),
              "gray_matter": mapping(grays), "cord": mapping(cords), "regions": {"type": "FeatureCollection", "features": feats}, "neurons": neurons}
     return img, truth
+
+
+TROUBLES = ("glass", "shade", "pale", "vessel", "roots", "fold", "debris", "stitch")
+
+
+def spoil(img: np.ndarray, truth: dict, seed: int = 0, only: tuple[str, ...] | None = None) -> tuple[np.ndarray, list[str]]:
+    """Помехи, которые встречаются на настоящих снимках миелина. Ответ в truth остаётся верным: ткань не сдвигается.
+
+    glass — серое стекло вместо белого, shade — неровный свет, pale — серое вещество почти такое же тёмное, как белое,
+    vessel — сосуд у края среза, roots — обрывки корешков, fold — чёрная складка до вентрального рога, debris — сор и пузыри,
+    stitch — кадр склеен из повёрнутых кусков, по углам чисто белое. Без only помехи выбираются случайно, от двух до четырёх.
+    """
+    rng = np.random.default_rng([seed, 77])
+    names = list(only) if only is not None else sorted(rng.choice(TROUBLES, rng.integers(2, 5), replace=False))
+    h, w = img.shape[:2]
+    ring = lambda g: np.round(np.array(max(getattr(shape(g), "geoms", [shape(g)]), key=lambda q: q.area).exterior.coords)).astype(np.int32)
+    edge = ring(truth["cord"])
+    body, gray = np.zeros((h, w), np.uint8), np.zeros((h, w), np.uint8)
+    cv2.fillPoly(body, [edge], 1)
+    cv2.fillPoly(gray, [ring(truth["gray_matter"])], 1)
+    out, cx, cy = img.astype(np.float32), *truth["canal_px"]
+    dark, u = (40, 46, 54), w / 1000
+    if "pale" in names:
+        out[gray > 0] = out[gray > 0] * 0.45 + np.array((74, 84, 96)) * 0.55 * rng.uniform(0.9, 1.1)
+        out[gray > 0] += cv2.GaussianBlur(rng.normal(0, 60, (h, w)).astype(np.float32), (0, 0), 1.5)[gray > 0][:, None]
+    if "glass" in names:
+        out[body == 0] *= rng.uniform(0.62, 0.85)
+    if "vessel" in names:
+        p, r = edge[rng.integers(len(edge))], rng.uniform(25, 45) * u
+        far = np.array([p[0] - cx, p[1] - cy]) / np.hypot(p[0] - cx, p[1] - cy)
+        cv2.ellipse(out, (p + far * r * 0.8).astype(int).tolist(), (int(r), int(0.8 * r)), 0, 0, 360, dark, max(2, int(6 * u)), cv2.LINE_AA)
+    if "roots" in names:
+        for _ in range(3):
+            p = edge[rng.integers(len(edge))].astype(float)
+            far = np.array([p[0] - cx, p[1] - cy]) / np.hypot(p[0] - cx, p[1] - cy)
+            q = p + far * rng.uniform(40, 90) * u + rng.normal(0, 25 * u, 2)
+            cv2.line(out, p.astype(int).tolist(), q.astype(int).tolist(), dark, max(2, int(rng.uniform(6, 16) * u)), cv2.LINE_AA)
+    if "fold" in names:
+        side = rng.choice((-1, 1))
+        tip = np.array([cx + side * rng.uniform(0.10, 0.16) * w, gray.any(1).nonzero()[0].max() - 0.02 * h])
+        low = np.array([tip[0] + side * rng.uniform(0.02, 0.10) * w, h])
+        wedge = np.array([tip, low + [0.05 * w, 0], low - [0.05 * w, 0]]).astype(np.int32)
+        m = np.zeros((h, w), np.uint8)
+        cv2.fillPoly(m, [wedge], 1)
+        out[(m & body) > 0] = (18, 20, 22)
+    if "debris" in names:
+        for _ in range(25):
+            p, r = rng.uniform(0, (w, h)), rng.uniform(2, 9) * u
+            cv2.circle(out, p.astype(int).tolist(), max(1, int(r)), rng.uniform(60, 170, 3).tolist(), -1 if rng.random() < 0.6 else 2, cv2.LINE_AA)
+    if "shade" in names:
+        x, y = np.meshgrid(np.linspace(-1, 1, w), np.linspace(-1, 1, h))
+        a, b = rng.uniform(-0.16, 0.16, 2)
+        out *= (1 + a * x + b * y - 0.08 * (x * x + y * y))[..., None]
+    out = np.clip(out, 0, 255).astype(np.uint8)
+    if "stitch" in names:
+        a = rng.choice((-1, 1)) * rng.uniform(4, 9)
+        box = cv2.boxPoints(((w / 2, h / 2), (w * 1.02, h * 1.02), a)).astype(np.int32)
+        m = np.zeros((h, w), np.uint8)
+        cv2.fillPoly(m, [box], 1)
+        out[(m == 0) & (body == 0)] = 255
+    return out, names

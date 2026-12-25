@@ -7,7 +7,7 @@ import { CheckTable } from './Checks';
 
 /** Ответы на вопросы исследователя. Числа — из docs/science/quality.md, их сверяет тест. */
 const TOPICS = [
-  { id: 'level', mark: 'weak', numbers: ['73 %', '37 %', '90 %'] },
+  { id: 'level', mark: 'weak', numbers: ['73 %', '55 %', '90 %'] },
   { id: 'plates', mark: 'part', numbers: ['90 %', '81 %'] },
   { id: 'cells', mark: 'good', numbers: ['0,945', '0,86'] },
   { id: 'area', mark: 'part', numbers: ['77'] },

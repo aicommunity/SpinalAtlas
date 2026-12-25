@@ -15,6 +15,8 @@ from .paths import resolve
 W, H, CX, CY = 120, 150, 115, 75
 SCALE = {"cord": 60.0, "shape": 35.0}  # корень из площади половины среза / серого вещества в кадре, px
 SHIFTS = range(-12, 13, 2)
+STRETCH = [(x, y) for x in (0.85, 1, 1.18) for y in (0.90, 1, 1.11)]  # насколько форма атласа может быть у другого животного уже, шире, ниже, выше
+PULL = 0.02  # цена растяжения по каждому направлению
 Z = 8
 
 
@@ -78,8 +80,25 @@ def _iou_distance(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return 1 - best
 
 
+def _stretch_distance(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """То же, что _iou_distance, но форма b подгоняется по ширине и высоте: животные одного вида различаются пропорциями."""
+    moved = np.stack([np.roll(a, -dy, 1) for dy in SHIFTS]).reshape(len(SHIFTS) * len(a), -1).astype(np.float32)  # сдвигать дешевле a, чем каждую форму b
+    own, out = moved.sum(1)[:, None], np.full((len(a), len(b)), np.inf, np.float32)
+    for x, y in STRETCH:
+        m = np.float32([[x, 0, CX * (1 - x)], [0, y, CY * (1 - y)]])
+        q = b if x == y == 1 else np.stack([cv2.warpAffine(v.astype(np.uint8), m, (W, H), flags=cv2.INTER_NEAREST) for v in b])
+        q = q.reshape(len(b), -1).astype(np.float32)
+        both = moved @ q.T
+        d = (1 - both / (own + q.sum(1)[None] - both)).reshape(len(SHIFTS), len(a), len(b)).min(0)
+        out = np.minimum(out, d + PULL * ((x != 1) + (y != 1)))
+    return out
+
+
 def distance(a: list[dict], b: list[dict], metric: str) -> np.ndarray:
-    """metric: iou_cord (масштаб по срезу), iou_shape (только форма), hu (мера I1, как у Ляховецкого, 2025)."""
+    """metric: iou_cord (масштаб по срезу), iou_shape (только форма), iou_stretch (форма с точностью до пропорций),
+    hu (мера I1, как у Ляховецкого, 2025)."""
+    if metric == "iou_stretch":
+        return _stretch_distance(np.stack([x["shape"] for x in a]), np.stack([x["shape"] for x in b]))
     if metric.startswith("iou_"):
         k = metric[4:]
         return _iou_distance(np.stack([x[k] for x in a]), np.stack([x[k] for x in b]))
@@ -129,9 +148,9 @@ def calibrate(queries: list[dict], truth: list[str], ref: dict[str, dict], metri
     return {"temperature": float(grid[ll.sum(1).argmax()]), "held_out_true_segment": held, "held_out_within_1": near}
 
 
-def load_calibration() -> dict:
-    """Калибровка на семи срезах Рекседа, посчитанная заранее (spinalatlas.build.calibration)."""
-    return json.loads(resolve("pkg:calibration/level.json").read_text(encoding="utf-8"))["iou_shape"]
+def load_calibration(measure: str = "iou_shape") -> dict:
+    """Калибровка, посчитанная заранее (spinalatlas.build.calibration): iou_shape — на семи срезах Рекседа, iou_stretch — на другой кошке."""
+    return json.loads(resolve("pkg:calibration/level.json").read_text(encoding="utf-8"))[measure]
 
 
 def by_segment(p: np.ndarray, ids: list[str]) -> dict[str, float]:

@@ -4,6 +4,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from . import outline
+
 
 def _disk(r: int) -> np.ndarray:
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
@@ -26,39 +28,103 @@ def _filled(ring, f: float, shape: tuple[int, int]) -> np.ndarray:
     return m
 
 
+def _simple(small: np.ndarray, cord: np.ndarray | None = None) -> dict:
+    """Порог Оцу по всему снимку: верно, когда фон светлый, а белое вещество образует тёмное кольцо. Чего нет, того в ответе нет."""
+    light = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2LAB)[..., 0], (0, 0), 2)
+    t, _ = cv2.threshold(light, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    out: dict = {"threshold": float(t)}
+    try:
+        if cord is None:
+            white = _largest(cv2.morphologyEx((light < t).astype(np.uint8), cv2.MORPH_CLOSE, _disk(9)))
+            cs, _ = cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            cord = np.zeros_like(white)
+            cv2.drawContours(cord, [max(cs, key=cv2.contourArea)], -1, 1, -1)
+            cord = _largest(cv2.morphologyEx(cord, cv2.MORPH_OPEN, _disk(15)))
+        out["cord"] = cord
+        gm = ((light >= t) & (cv2.erode(cord, _disk(8)) > 0)).astype(np.uint8)
+        gm = _largest(cv2.morphologyEx(gm, cv2.MORPH_OPEN, _disk(5)), "серое вещество")
+        out["gm"] = gm = 1 - _largest(1 - cv2.morphologyEx(gm, cv2.MORPH_CLOSE, _disk(9)))
+        out["canal"] = canal(small, gm)
+    except NotFound as e:
+        out["error"] = e
+    return out
+
+
+NOT_BUTTERFLY = "Найденный контур мало похож на бабочку, поэтому сегмент не назван. Поправьте контур серого вещества"
+CANAL_GUESSED = "Центральный канал на снимке не виден, его место рассчитано по серой спайке. Проверьте его"
+
+
+def _clear(img: np.ndarray, gm: np.ndarray, at: tuple[float, float], wide: float) -> bool:
+    """Похоже ли найденное пятно на просвет: крупное и заметно светлее соседей. Бледная полоска над каналом мельче и слабее."""
+    light = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[..., 0]
+    inside = light[gm > 0].astype(float)
+    n, lab, st, c = cv2.connectedComponentsWithStats(((light > np.percentile(inside, 97)) & (gm > 0)).astype(np.uint8))
+    spot = (lab == 1 + int(np.argmin(np.hypot(*(c[1:] - at).T)))).astype(np.uint8)
+    near = (cv2.dilate(spot, _disk(max(5, int(0.03 * wide)))) > 0) & (cv2.dilate(spot, _disk(4)) == 0) & (gm > 0)
+    if not near.any():
+        return True
+    noise = 1.48 * np.median(np.abs(inside - np.median(inside))) + 1e-6
+    return float(spot.sum() / wide ** 2 * 1e4 * (light[spot > 0].mean() - np.median(light[near])) / noise) > 2
+
+
+def _automatic(small: np.ndarray, edge: np.ndarray | None = None) -> dict:
+    """Контуры, которые нашла программа. edge — край среза, если его обвёл человек. Прежний способ остаётся первым: если его ответ похож на бабочку, берётся он."""
+    a = _simple(small, edge)
+    j = outline.judge(a["gm"], a["cord"]) if "gm" in a else None
+    if outline.good(j) and outline.in_place(a["canal"], j, wide := outline.width(a["cord"])):
+        if _clear(small, a["gm"], a["canal"], wide):
+            return a
+        seen = outline.canal(small, a["gm"], j, wide)
+        return a | {"canal": seen or j["canal"], "seen": seen is not None, "doubts": [] if seen else [CANAL_GUESSED]}
+    b = outline.find(small, edge)
+    if b is not None and outline.good(b["judge"]):
+        return {"threshold": a["threshold"], "cord": b["cord"], "gm": b["gm"], "canal": b["canal"], "seen": b["seen"], "doubts": [] if b["seen"] else [CANAL_GUESSED]}
+    if outline.possible(j):  # не бабочка, но и не клочок: срез лежит боком, порван или обрезан. Канал здесь не угадываем
+        return a | {"doubts": [NOT_BUTTERFLY]}
+    if b is not None:
+        return {"threshold": a["threshold"], "cord": b["cord"], "gm": b["gm"], "canal": b["canal"] if b["seen"] else None, "doubts": [NOT_BUTTERFLY]}
+    raise a.get("error") or NotFound("серое вещество не найдено: то, что на него похоже, занимает слишком малую или слишком большую часть среза. "
+                                     "Проверьте окраску и поворот. Если снимок верный, обведите серое вещество вручную")
+
+
 def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None) -> dict:
-    """Порог Оцу и морфология на уменьшенном снимке. Радиусы заданы для ширины 1047 px.
+    """Контуры на уменьшенном снимке. Радиусы заданы для ширины 1047 px.
 
     gray — край серого вещества, обведённый человеком, center — указанный им канал,
-    edge — обведённый им край среза; всё в пикселях снимка.
+    edge — обведённый им край среза; всё в пикселях снимка. doubts — в чём программа не уверена.
     """
     f = width / img.shape[1]
     small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
-    light = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2LAB)[..., 0], (0, 0), 2)
-    t, _ = cv2.threshold(light, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-    if edge is not None:
-        cord = _filled(edge, f, light.shape)
-    else:
-        white = _largest(cv2.morphologyEx((light < t).astype(np.uint8), cv2.MORPH_CLOSE, _disk(9)))
-        cs, _ = cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        cord = np.zeros_like(white)
-        cv2.drawContours(cord, [max(cs, key=cv2.contourArea)], -1, 1, -1)
-        cord = _largest(cv2.morphologyEx(cord, cv2.MORPH_OPEN, _disk(15)))
-
-    auto = None
+    shape = small.shape[:2]
+    cord = _filled(edge, f, shape) if edge is not None else None
     try:
-        gm = ((light >= t) & (cv2.erode(cord, _disk(8)) > 0)).astype(np.uint8)
-        gm = _largest(cv2.morphologyEx(gm, cv2.MORPH_OPEN, _disk(5)), "серое вещество")
-        auto = gm = 1 - _largest(1 - cv2.morphologyEx(gm, cv2.MORPH_CLOSE, _disk(9)))
+        own = _automatic(small, cord)
     except NotFound:
         if gray is None:
             raise
+        own = {"cord": outline.tissue(small) if cord is None else cord, "gm": None, "canal": None, "threshold": 0.0}
+    out = {"cord": own["cord"], "gm": own["gm"], "canal": own["canal"], "scale": f, "threshold": own["threshold"], "auto": own["gm"],
+           "canal_seen": own.get("seen", True), "doubts": own.get("doubts", [])}
     if gray is not None:
-        gm = _filled(gray, f, light.shape)
-        cord = np.maximum(cord, gm)  # обведённое человеком серое вещество не может лежать вне среза
-    at = tuple(float(v) * f for v in center) if center is not None else canal(small, gm)
-    return {"cord": cord, "gm": gm, "canal": at, "scale": f, "threshold": float(t), "auto": auto}
+        out["gm"] = gm = _filled(gray, f, shape)
+        out["cord"] = np.maximum(out["cord"], gm)  # обведённое человеком серое вещество не может лежать вне среза
+        out["doubts"] = []
+        if center is None:
+            out |= _canal_in(small, gm, out["cord"])
+    if center is not None:
+        out |= {"canal": tuple(float(v) * f for v in center), "canal_seen": True, "doubts": [d for d in out["doubts"] if d != CANAL_GUESSED]}
+    return out
+
+
+def _canal_in(small: np.ndarray, gm: np.ndarray, cord: np.ndarray) -> dict:
+    """Канал внутри серого вещества, обведённого человеком."""
+    at, j = canal(small, gm), outline.judge(gm, cord)
+    wide = outline.width(cord)
+    if j is None or (outline.in_place(at, j, wide) and _clear(small, gm, at, wide)):
+        return {"canal": at, "canal_seen": at is not None}
+    if seen := outline.canal(small, gm, j, wide):
+        return {"canal": seen, "canal_seen": True}
+    return {"canal": j["canal"], "canal_seen": False, "doubts": [CANAL_GUESSED]}
 
 
 def canal(img: np.ndarray, gm: np.ndarray) -> tuple[float, float] | None:

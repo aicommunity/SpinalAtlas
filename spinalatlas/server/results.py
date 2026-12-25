@@ -83,6 +83,8 @@ class Results:
         if job["state"] != "done" or got is None:
             raise QueueError("у этого расчёта не записаны входы: он сделан прежней сборкой, точно повторить его нельзя" if job["state"] == "done" else "повторить с теми же входами можно только готовый расчёт", 409)
         d, params = got[0], dict(got[0]["params"])
+        if "fraction_log_sd" in params:  # расчёт до появления второй меры сходства сделан прежней
+            params.setdefault("measure", "iou_shape")
         for name, f in d["files"].items():
             if "copy" in f:
                 params[name] = f"runs/{job['id']}/{f['copy']}"

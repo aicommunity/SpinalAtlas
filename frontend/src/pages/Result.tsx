@@ -104,6 +104,7 @@ export function Warnings({ map, inputs, onFix }: { map: ResultMap; inputs?: Inpu
   const t = useT();
   const L = map.level, fix = onFix && <> <Button small onClick={onFix}>{t('fix.open')}</Button></>;
   return <>
+    {map.doubts?.map((v) => <p key={v} className="warning">{v}.{fix}</p>)}
     {map.turn_hint && <p className="warning">{t('result.turn', { v: t(`turn.${map.turn_hint}` as Key) })}{fix}</p>}
     {inputs?.stale && inputs.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.stale) })}{fix}</p>}
     {!L.refused && !L.limit && /^T([3-9]|1[0-2])$/.test(L.best_segment) && <p className="note">{t('result.thoracic')}</p>}

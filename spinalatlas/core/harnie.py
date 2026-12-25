@@ -232,8 +232,19 @@ GROUPS = {"шейное утолщение C5-T1": ("C5", "C6", "C7", "C8", "T1"
           "поясничное утолщение L4-S1": ("L4", "L5", "L6", "L7", "S1")}
 
 
+def queries(cfg: dict) -> tuple[list[dict], np.ndarray, list[int]]:
+    """Половины серого вещества каждого взятого сечения, номер его сегмента и номер сечения."""
+    from . import atlas, level
+    sl = cached(cfg["step"], cfg["cache"])
+    lab, _ = segments(attachments(cfg["rootlets"], sl), len(sl))
+    use = [i for i in range(0, len(sl), cfg["every"]) if lab[i] and sl[i]["symmetry"] >= cfg["min_symmetry"]]
+    qs = [{k: level.from_polygon(h) for k, h in halves(Polygon(sl[i]["upright"])).items()} for i in use]
+    return qs, np.array([atlas.SEGMENTS.index(lab[i]) for i in use]), use
+
+
 def evaluate(cfg: dict, run) -> dict:
     from . import atlas, io, level
+    measure = cfg.get("measure", "iou_shape")
     sl = cached(cfg["step"], cfg["cache"])
     att = attachments(cfg["rootlets"], sl)
     lab, end = segments(att, len(sl))
@@ -242,16 +253,14 @@ def evaluate(cfg: dict, run) -> dict:
     ref = {k: level.from_atlas(v) for k, v in at.items()}
     ids, feats = list(ref), list(ref.values())
     idx = np.array([atlas.SEGMENTS.index(i.split("_")[0]) for i in ids])
-    use = [i for i in range(0, len(sl), cfg["every"]) if lab[i] and sl[i]["symmetry"] >= cfg["min_symmetry"]]
-    qs = [{k: level.from_polygon(h) for k, h in halves(Polygon(sl[i]["upright"])).items()} for i in use]
-    truth = np.array([atlas.SEGMENTS.index(lab[i]) for i in use])
+    qs, truth, use = queries(cfg)
     out = {"slices": len(sl), "used": len(use), "segments_found": len(end), "border_spread_median_slices": float(np.median(spread)), "border_spread_max_slices": float(max(spread))}
     rows = {}
     area = cord_areas(cfg["white_step"], cfg["white_cache"], sl, cfg["every"])
     frac = np.array([Polygon(sl[i]["upright"]).area / area[i] for i in use])
     out["fraction_range"] = f"{frac.min():.2f}-{frac.max():.2f}"
-    t = level.load_calibration()["temperature"]
-    shape = np.array([np.mean([level.probabilities(level.scores(h, feats, ("iou_shape",)), t) for h in q.values()], 0) for q in qs])
+    t = level.load_calibration(measure)["temperature"]
+    shape = np.array([np.mean([level.probabilities(level.scores(h, feats, (measure,)), t) for h in q.values()], 0) for q in qs])
     prior = level.fraction_likelihood(frac, np.array([f["fraction"] for f in feats]), cfg["fraction_log_sd"])
     both = shape * prior
     both /= both.sum(1, keepdims=True)
