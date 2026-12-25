@@ -55,11 +55,11 @@ export interface Section extends SectionMeta {
   has_gray: boolean; has_points: boolean; animal: string; project_name?: string;
 }
 /** Что уже посчитано по срезу. null — очередь расчётов сейчас недоступна. */
-export interface Work { done: { id: string; type: string; result: Record<string, unknown> | null; finished_at: number } | null; open: number; failed: { id: string; error: string } | null }
+export interface Work { done: { id: string; type: string; result: Record<string, unknown> | null; finished_at: number; stale: Inputs['stale'] } | null; open: number; failed: { id: string; error: string } | null }
 export interface ProjectMeta {
   name: string; animal: string; group: string; sex: '' | 'female' | 'male'; age: string; protocol: string; note: string; stain: Stain; um_per_px: number | null; quarter_turns: number;
 }
-export interface Counts { sections: number; contours: number; computed: number; open: number; refused: number; no_stain: number }
+export interface Counts { sections: number; contours: number; computed: number; open: number; stale: number; refused: number; no_stain: number }
 export interface Project extends ProjectMeta { id: string; created_by: string; created_at: number; counts: Counts; covers: string[] }
 export interface FullProject extends Omit<Project, 'covers'> { sections: (Section & { work: Work | null })[] }
 export interface Access { open: boolean; port: number; https: boolean; urls: string[]; firewall: string; windows: boolean; has_admin: boolean; changeable: boolean; seen: { address: string; at: number } | null }
@@ -67,7 +67,22 @@ export type JobState = 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'c
 export interface Job {
   id: string; seq: number; type: string; title: string; params: Record<string, unknown>; state: JobState; progress: number; stage: string;
   error: string | null; result: Record<string, unknown> | null; section: string | null; group_id: string | null; depends_on: string[];
-  created_by: string; created_at: number; started_at: number | null; finished_at: number | null; attempt: number; worker_name: string | null; cancel: boolean;
+  created_by: string; created_at: number; started_at: number | null; finished_at: number | null; attempt: number; worker_name: string | null; cancel: boolean; extra: { repeat_of?: string; after?: string };
+}
+export interface ResultMap {
+  quarter_turns: number; width: number; height: number; gray: XY[][]; cord: XY[][]; canal: XY | null; origin: Partial<Record<'gray' | 'cord' | 'canal', string>>;
+  candidates: { id: string; title: string; probability: number; weight: number }[];
+  regions: Record<string, { name: string; side: string; origin: string; rings: XY[][] }[]>;
+  level: { best_segment: string; mass_within_1: number; refused: boolean; limit: [string, string] | null; unlimited: { best_segment: string; mass_within_1: number } | null; top: [string, number][] };
+  table: { name: string; area: number | null; area_mm2?: number; density_per_mm2?: number | null; neurons?: number; sure: number }[];
+  sure_share: number; gray_mm2: number | null; um_per_px: number | null; position: string | null; turn_hint: 1 | 2 | 3 | null; count: number | null; inside: number | null; auto_contour_dice: number | null; fraction: number | null;
+  neurons: { id: number; at: XY; region: string; weight: number; other: string; other_weight: number; sure: boolean; source: string; area_px: string | null }[];
+  names: { name: string; color: string; title: string; group: string }[]; doubt: boolean;
+}
+export interface Comparison { same: boolean; numbers: boolean; files: string[]; inputs: string[]; params: { what: string; a: unknown; b: unknown }[] }
+export interface Inputs {
+  recorded: { type: string; params: Record<string, unknown>; files: Record<string, { path: string | null; sha256: string; copy?: string }>; program: { version: string; build: string } } | null;
+  stale: { what: 'quarter_turns' | 'um_per_px' | 'gray' | 'points' | 'atlas'; positions?: string[] }[] | null; repeat_of: string | null; repeat: Comparison | null;
 }
 export interface JsonSchema {
   type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]; anyOf?: JsonSchema[]; const?: unknown;

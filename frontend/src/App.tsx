@@ -39,7 +39,8 @@ function Shell() {
   const at = useLocation().pathname;
   const link = (to: string, key: Key, exact = false) => <NavLink key={to} to={to} end={exact} className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>{t(key)}</NavLink>;
   const soon = (key: Key) => <span key={key} className="nav-link nav-soon">{t(key)} <small>{t('nav.soon')}</small></span>;
-  const manage = ['/jobs', '/workers', '/access', '/users', '/checks', '/logs', '/account'].some((p) => at.startsWith(p));
+  const ours = !!here && at.startsWith('/jobs/'); // результат среза открыт внутри проекта, а не из очереди
+  const manage = !ours && ['/jobs', '/workers', '/access', '/users', '/checks', '/logs', '/account'].some((p) => at.startsWith(p));
   const [open, setOpen] = useState(() => localStorage.getItem('spinalatlas.manage') === '1');
   return <div className="shell">
     <aside className="side">
@@ -47,14 +48,14 @@ function Shell() {
       <nav>
         {online && <section>{link('/projects', 'nav.projects', true)}
           {here && <div className="nav-project"><span className="nav-here">{here.name}</span>
-            {link(`/projects/${here.id}`, 'nav.overview', true)}<NavLink to={`/projects/${here.id}/sections`} className={({ isActive }) => (isActive || at.startsWith('/sections/') ? 'nav-link active' : 'nav-link')}>{t('nav.sections')}</NavLink>
+            {link(`/projects/${here.id}`, 'nav.overview', true)}<NavLink to={`/projects/${here.id}/sections`} className={({ isActive }) => (isActive || ours || at.startsWith('/sections/') ? 'nav-link active' : 'nav-link')}>{t('nav.sections')}</NavLink>
             {soon('nav.series')}{soon('nav.summary')}</div>}
           {soon('nav.compare')}{link('/atlas', 'nav.atlas')}</section>}
         <section><h2>{t('nav.learn')}</h2>{link('/learn', 'nav.course')}{soon('nav.help')}</section>
         {client && <section>{link('/connections', 'nav.connections')}</section>}
         {online && <details className="nav-manage" open={open || manage} onToggle={(e) => { const now = e.currentTarget.open; if (now !== (open || manage)) { setOpen(now); localStorage.setItem('spinalatlas.manage', now ? '1' : ''); } }}>
           <summary>{t('nav.manage')}</summary>
-          {link('/jobs', 'nav.jobs')}{link('/workers', 'nav.workers')}{!client && can('admin') && link('/access', 'nav.access')}{can('admin') && me?.auth_required && link('/users', 'nav.users')}
+          {link('/jobs', 'nav.jobs', !!here)}{link('/workers', 'nav.workers')}{!client && can('admin') && link('/access', 'nav.access')}{can('admin') && me?.auth_required && link('/users', 'nav.users')}
           {link('/checks', 'nav.checks')}{can('admin') && link('/logs', 'nav.logs')}{!client && me?.auth_required && link('/account', 'nav.account')}</details>}
       </nav>
       <footer>

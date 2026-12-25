@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { del, get, post, put, url, type Job, type Pipeline, type Project, type Section, type SectionMeta, type Status } from '../api';
+import { del, get, post, put, url, type Inputs, type Job, type Pipeline, type Project, type ResultMap, type Section, type SectionMeta, type Status } from '../api';
 import { useProject, useProjectTrail } from '../here';
 import { num, useT, type Key } from '../i18n';
 import { SchemaForm, valid, type Values } from '../SchemaForm';
 import { useSession } from '../session';
 import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 import { JobTable } from './Jobs';
+import { Limits, type Range } from './Limits';
+import { MiniMap, staleText } from './Result';
 import { MetaFields } from './Upload';
 
 const meta = ({ name, project, stain, um_per_px, segment, quarter_turns, note }: Section): SectionMeta => ({ name, project, stain, um_per_px, segment, quarter_turns, note });
@@ -21,6 +23,7 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
   const [params, setParams] = useState<Values>({});
   const [cellParams, setCellParams] = useState<Values>({});
   const [cellsJob, setCellsJob] = useState(cells[0]?.id ?? '');
+  const [range, setRange] = useState<Range>(null);
   const [busy, setBusy] = useState(false);
   const first = useMemo(() => list.data?.find((p) => p.stain === section.stain && (p.name !== 'neurons' || !cells.length))?.name ?? list.data?.[0]?.name ?? '', [list.data]); // eslint-disable-line
   const p = list.data?.find((q) => q.name === (chosen || first));
@@ -29,7 +32,7 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
   const start = async () => {
     setBusy(true);
     try {
-      await post(`/sections/${section.id}/process`, { pipeline: p!.name, params, cells: cellParams, cells_job: cellsJob || null });
+      await post(`/sections/${section.id}/process`, { pipeline: p!.name, params: { ...params, ...(range && { level_from: range.from, level_to: range.to }) }, cells: cellParams, cells_job: cellsJob || null });
       ok(t('process.queued')); onDone();
     } catch (e) { fail(e); setBusy(false); }
   };
@@ -43,6 +46,7 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
       {p?.name === 'neurons' && status.data && !nets && <p className="warning">{t('process.noNets')}</p>}
       {p?.name === 'neurons-from-cells' && (cells.length ? <Field label={t('process.fromJob')}><select value={cellsJob} onChange={(e) => setCellsJob(e.target.value)}>
         {cells.map((j) => <option key={j.id} value={j.id}>{`№ ${j.seq}: ${j.result?.cells ?? '?'}`}</option>)}</select></Field> : <p className="problem">{t('process.noCells')}</p>)}
+      {p && <Limits value={range} onChange={setRange} />}
       {p && <details key={p.name}><summary>{t('process.more')}</summary>
         {p.cells && <><h3>{t('process.cells')}</h3><SchemaForm schema={p.cells} values={cellParams} onChange={setCellParams} /><h3>{t('process.main')}</h3></>}
         <SchemaForm schema={p.params} values={params} onChange={setParams} />
@@ -64,7 +68,9 @@ export function SectionPage() {
   const projects = useLoad((s) => get<Project[]>('/projects', s), []);
   useProject(section.data?.project, section.data?.project_name);
   const trail = useProjectTrail(section.data?.project, section.data?.project_name);
-  const last = jobs.data?.find((j) => j.state === 'done' && j.type.startsWith('section.'));
+  const last = jobs.data?.find((j) => j.state === 'done' && j.type.startsWith('section.') && !j.extra.repeat_of);
+  const map = useLoad((s) => (last ? get<ResultMap>(`/jobs/${last.id}/map`, s) : Promise.resolve(null)), [last?.id]);
+  const inputs = useLoad((s) => (last ? get<Inputs>(`/jobs/${last.id}/inputs`, s) : Promise.resolve(null)), [last?.id, section.data?.quarter_turns, section.data?.um_per_px]);
   return <Loaded state={section}>{(s) => <Page title={s.name} trail={trail} actions={can('researcher') && <>
       <Button onClick={() => { setDraft(meta(s)); setOpen('edit'); }}>{t('section.edit')}</Button>
       <Button kind="main" onClick={() => setOpen('process')}>{t('section.process')}</Button></>}>
@@ -74,14 +80,17 @@ export function SectionPage() {
       <li className={last ? 'path-done' : ''}><strong>{last ? <Link to={`/jobs/${last.id}`}>{t('step.compute')}</Link> : t('step.compute')}</strong><span>{last ? (last.result?.refused ? t('work.refused') : t('work.level', { level: String(last.result?.level ?? '?') })) : t('work.none')}</span></li>
     </ol>
     <div className="split">
-      <a href={url(`/sections/${id}/image?turns=${s.quarter_turns}`)} target="_blank" rel="noreferrer"><img className="photo" src={url(`/sections/${id}/image?width=1200&turns=${s.quarter_turns}`)} alt={s.name} /></a>
+      <div>{last && map.data ? <Link to={`/jobs/${last.id}`} title={t('section.openMap')}><MiniMap map={map.data} section={s} /></Link>
+        : <a href={url(`/sections/${id}/image?turns=${s.quarter_turns}`)} target="_blank" rel="noreferrer"><img className="photo" src={url(`/sections/${id}/image?width=1200&turns=${s.quarter_turns}`)} alt={s.name} /></a>}
+        {inputs.data?.stale && inputs.data.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.data.stale) })}</p>}
+        {last && <p><Link className="btn btn-main" to={`/jobs/${last.id}`}>{t('section.openMap')}</Link></p>}</div>
       <div>
         <dl className="facts">
           <dt>{t('section.stain')}</dt><dd>{t(`stain.${s.stain}` as Key)}</dd>
           <dt>{t('section.segment')}</dt><dd>{s.segment || t('unknown')}</dd>
           <dt>{t('section.scale')}</dt><dd>{s.um_per_px ? num(s.um_per_px, 3) : t('unknown')}</dd>
           <dt>{t('section.size')}</dt><dd>{num(s.width)} × {num(s.height)}</dd>
-          <dt>{t('section.file')}</dt><dd>{s.original_name}</dd>
+          <dt>{t('section.original')}</dt><dd>{s.original_name}</dd>
           <dt>{t('section.by')}</dt><dd>{s.created_by}</dd>
         </dl>
         {s.note && <p className="note">{s.note}</p>}

@@ -10,8 +10,8 @@ import cv2
 import numpy as np
 from shapely.geometry import Polygon, mapping
 
-from . import assign, atlas, harnie, io, level, measure, neurons, regions, register, report, segment
-from .pipeline import estimate_level, mask_polygon, poly_map, silent
+from . import assign, atlas, harnie, io, level, measure, neurons, orient, regions, register, report, segment
+from .pipeline import estimate_level, mask_polygon, pick, poly_map, silent, told
 
 OUT = "вне серого вещества"
 
@@ -64,14 +64,14 @@ def turn(img: np.ndarray, pts: np.ndarray, quarter: int) -> tuple[np.ndarray, np
     return img, pts
 
 
-def vote(labels: list[list[str]], weights: list[float]) -> list[tuple[str, float, str, float]]:
-    """Для каждого нейрона: лучшая метка, её вес, вторая метка, её вес."""
+def vote(labels: list[list[str]], weights: list[float], main: int | None = None) -> list[tuple[str, float, str, float]]:
+    """Для каждого нейрона: лучшая метка, её вес, вторая метка, её вес. main — вариант, выбранный человеком: метка берётся из него."""
     out = []
     for row in zip(*labels):
         w: dict[str, float] = {}
         for k, v in zip(row, weights):
             w[k or OUT] = w.get(k or OUT, 0) + v
-        o = sorted(w.items(), key=lambda t: -t[1])
+        o = sorted(w.items(), key=lambda t: (main is None or t[0] != (row[main] or OUT), -t[1]))
         out.append((o[0][0], o[0][1], *(o[1] if len(o) > 1 else ("", 0.0))))
     return out
 
@@ -104,10 +104,9 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     edits = json.loads(io.resolve(cfg["atlas"]).read_text(encoding="utf-8")) if cfg.get("atlas") else None
-    traced = [i for i in order if regions.load(i, edits)][:cfg["candidates"]]
-    skipped = [i for i in order[:order.index(traced[-1])] if i not in traced]
-    total = sum(prob[i] for i in traced)
-    weights = [prob[i] / total for i in traced]
+    traced, skipped, share_of, _ = pick(order, prob, cfg, edits)
+    weights = list(share_of.values())
+    hint = orient.from_ring(ring, list(ref.values()))
 
     maps, reg = {i: [] for i in traced}, {}
     for step, (side, fr) in enumerate(frames.items()):
@@ -121,7 +120,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
                 q = g["polygon"].intersection(halves[side])
                 if not q.is_empty:
                     maps[i].append({**g, "polygon": poly_map(q, fr.to_image), "side": side})
-    votes = vote([assign.label_points(maps[i], pts) for i in traced], weights)
+    votes = vote([assign.label_points(maps[i], pts) for i in traced], weights, 0 if cfg.get("position") else None)
 
     say(0.85, "Таблица нейронов и отчёт")
     half = {k: fr.to_half(pts) for k, fr in frames.items()}
@@ -157,8 +156,8 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     res = {"id": cfg["id"], "neurons": len(rows), "inside": len(inside), "sure_share": sum(r["sure"] for r in inside) / len(inside),
            "auto_contour_dice": auto_dice, "symmetry": frames["left"].symmetry,
            "level": {"best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]), "refused": bool(lev["refused"]),
-                     "by_side": lev["sides"], "segments": lev["segments"], "positions": prob},
-           "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, "regions": table, **size}
+                     "by_side": lev["sides"], "segments": lev["segments"], "positions": prob, **lev["extra"]},
+           "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, "regions": table, **size, **told(cfg, hint)}
     io.write_json(out / "result.json", res)
     page = _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm)
     text = (f"уровень: {'отказ' if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
@@ -202,6 +201,7 @@ def _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm) -> str:
         figs.append(f"<figure>{report._img(v, i)}<figcaption><b>{report.pos_name(i)}</b>: вероятность {pct(L['positions'][i])}, вес {pct(w)}, "
                     f"изгиб сверх аффинного: медиана {100 * max(k['bend_median'] for k in q):.1f} %, наибольший {100 * max(k['bend_max'] for k in q):.0f} % ширины половины.</figcaption></figure>")
     notes = "".join(f"<li>{escape(n)}" for n in cfg["notes"])
+    said = report.told(res)
     head = (f"Предварительный уровень — {L['best_segment']} плюс-минус сегмент." if not L["refused"] else f"Уровень уверенно не определён, ближе всего {L['best_segment']}.")
     html = f"""<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(cfg['id'])}: нейроны по пластинам</title>
 <style>body{{font:16px/1.5 "Segoe UI",sans-serif;color:#222;background:#fff;max-width:1160px;margin:0 auto;padding:24px 16px}}h1{{font-size:26px;margin:0 0 4px}}h2{{font-size:19px;margin:34px 0 8px}}.lead{{font-size:18px}}
@@ -209,7 +209,7 @@ img{{width:100%;height:auto;display:block;border:1px solid #ddd}}figure{{margin:
 th{{font-size:14px}}td i{{display:inline-block;width:14px;height:14px;border-radius:7px;margin-right:8px;vertical-align:-2px}}li{{margin-bottom:6px}}.three{{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}}</style>
 <h1>{escape(cfg['id'])}: нейроны по пластинам</h1>
 <p class="lead">Найдено {res['neurons']} нейронов, из них {res['inside']} в сером веществе. Пластина определена уверенно у {pct(res['sure_share'])}. {head}</p>
-<figure>{report._img(pale, 'Нейроны по пластинам')}<figcaption>Каждая точка — нейрон, цвет — пластина. Кольцо вместо точки: варианты уровня расходятся, метка неуверенная. Зелёная линия — край серого вещества ({'обведён вручную' if res['auto_contour_dice'] is not None else 'найден автоматически'}), серые — границы лучшего варианта, {report.pos_name(traced[0])}. Снимок повёрнут дорсальной стороной вверх; какая сторона животного слева, неизвестно.</figcaption></figure>
+{said}<figure>{report._img(pale, 'Нейроны по пластинам')}<figcaption>Каждая точка — нейрон, цвет — пластина. Кольцо вместо точки: варианты уровня расходятся, метка неуверенная. Зелёная линия — край серого вещества ({'обведён вручную' if res['auto_contour_dice'] is not None else 'найден автоматически'}), серые — границы лучшего варианта, {report.pos_name(traced[0])}. Снимок повёрнут дорсальной стороной вверх; какая сторона животного слева, неизвестно.</figcaption></figure>
 <table><tr><th>Область<th>Нейронов<th>Слева<th>Справа<th>Доля площади{'<th>Площадь, мм²<th>Плотность, на мм²' if scale else ''}<th>Уверенная метка{tr}</table>
 <h2>Уровень</h2><table><tr><th>Сегмент<th>Вероятность{''.join(f'<tr><td>{k}<td>{pct(v)}' for k, v in seg)}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}. Использована только форма: внешний контур среза обрезан.</p>
 <h2>Варианты совмещения</h2><div class="three">{''.join(figs)}</div><h2>Ограничения</h2><ul>{notes}</ul><p>Таблица всех нейронов: neurons.csv рядом с отчётом.</p></html>"""

@@ -9,7 +9,7 @@ import numpy as np
 from shapely.geometry import Polygon, box, mapping
 from shapely.ops import unary_union
 
-from . import atlas, io, level, measure, regions, register, report, segment
+from . import atlas, io, level, measure, orient, regions, register, report, segment
 
 
 def axis_tilt(gm: np.ndarray, canal) -> tuple[float, float]:
@@ -55,6 +55,26 @@ def mask_polygon(mask: np.ndarray, k: float) -> Polygon:
     return Polygon(max(cs, key=cv2.contourArea)[:, 0] / k).buffer(0.5 / k, join_style="mitre").simplify(0.5 / k)
 
 
+def _best(seg: dict[str, float]) -> tuple[str, float]:
+    """Самый вероятный сегмент и вероятность вместе с двумя соседями."""
+    best = max(seg, key=seg.get)
+    n = atlas.SEGMENTS.index(best)
+    return best, sum(seg.get(s, 0) for s in atlas.SEGMENTS[max(0, n - 1):n + 2])
+
+
+def pick(order: list[str], prob: dict[str, float], cfg: dict, edits: dict | None) -> tuple[list[str], list[str], dict[str, float], float]:
+    """Варианты уровня для карты, более вероятные позиции без обводки, веса вариантов и сколько вероятности они покрывают."""
+    known = [i for i in order if (prob[i] > 0 or not cfg["level"].get("limit")) and regions.load(i, edits)]
+    traced = known[:cfg["candidates"]]
+    skipped = [i for i in order[:order.index(traced[-1])] if i not in traced]
+    if chosen := cfg.get("position"):  # вариант назвал человек: карта строится по нему, остальные показывают, где они не согласны
+        if not regions.load(chosen, edits):
+            raise ValueError(f"в атласе нет позиции {chosen}")
+        traced = [chosen, *(i for i in traced if i != chosen)][:cfg["candidates"]]
+    total = sum(prob[i] for i in traced)
+    return traced, skipped, {i: prob[i] / total if total > 0 else 1 / len(traced) for i in traced}, total
+
+
 def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
     ids = list(ref)
     cal = level.load_calibration()
@@ -65,18 +85,26 @@ def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
         shape_only[k] = p
         f = p if np.isnan(q["fraction"]) else p * level.fraction_likelihood([q["fraction"]], frac, cfg["fraction_log_sd"])[0]
         by_side[k] = f / f.sum()
+    free, extra = np.mean(list(by_side.values()), 0), {}
+    if cfg.get("limit"):  # уровень известен человеку: остальные позиции не рассматриваются
+        lo, hi = sorted(atlas.SEGMENTS.index(s) for s in cfg["limit"])
+        allowed = np.array([lo <= atlas.SEGMENTS.index(i.split("_")[0]) <= hi for i in ids])
+        best, mass = _best(level.by_segment(free, ids))
+        extra = {"limit": [atlas.SEGMENTS[lo], atlas.SEGMENTS[hi]], "unlimited": {"best_segment": best, "mass_within_1": mass}}
+        by_side = {k: np.where(allowed, v, 0) / v[allowed].sum() for k, v in by_side.items()}
     p = np.mean(list(by_side.values()), 0)
     seg = level.by_segment(p, ids)
-    best = max(seg, key=seg.get)
-    n = atlas.SEGMENTS.index(best)
-    mass = sum(seg.get(s, 0) for s in atlas.SEGMENTS[max(0, n - 1):n + 2])
-    return {"ids": ids, "p": p, "segments": seg, "best_segment": best, "mass_within_1": mass, "refused": mass < cfg["min_mass"],
+    best, mass = _best(seg)
+    return {"extra": extra, "ids": ids, "p": p, "segments": seg, "best_segment": best, "mass_within_1": mass, "refused": mass < cfg["min_mass"],
             "sides": {k: max((s := level.by_segment(v, ids)), key=s.get) for k, v in by_side.items()},
             "shape_only": level.by_segment(np.mean(list(shape_only.values()), 0), ids), "calibration": cal}
 
 
-def consensus(maps: dict, weights: dict, shape, z: float) -> tuple[list[str], np.ndarray, np.ndarray]:
-    """Метка с наибольшим весом и её доля. maps: вариант -> области в пикселях снимка, z — уменьшение растра."""
+def consensus(maps: dict, weights: dict, shape, z: float, main: str | None = None) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """Метка с наибольшим весом и её доля. maps: вариант -> области в пикселях снимка, z — уменьшение растра.
+
+    main — вариант, выбранный человеком: метки берутся из него, доля показывает, сколько веса с ними согласно.
+    """
     names = sorted({r["name"] for m in maps.values() for r in m}, key=lambda n: regions.ORDER.index(n))
     votes = np.zeros((len(names), *shape), np.float32)
     for pid, regs in maps.items():
@@ -87,12 +115,21 @@ def consensus(maps: dict, weights: dict, shape, z: float) -> tuple[list[str], np
                     cv2.fillPoly(lab, [np.round(np.array(g.exterior.coords) * z).astype(np.int32)], names.index(r["name"]))
         for i in range(len(names)):
             votes[i] += weights[pid] * (lab == i)
+        if pid == main:
+            own = lab
+    if main is not None:
+        return names, own, np.where(own >= 0, np.take_along_axis(votes, np.maximum(own, 0)[None], 0)[0], 0)
     return names, votes.argmax(0), votes.max(0)
 
 
 def turned(img: np.ndarray, quarter: int) -> np.ndarray:
     """Снимок, повёрнутый на четверть оборота против часовой стрелки quarter раз."""
     return np.ascontiguousarray(np.rot90(img, quarter % 4)) if quarter % 4 else img
+
+
+def told(cfg: dict, hint: int) -> dict:
+    """Чего в обычном результате нет: выбор человека и предупреждение о повороте."""
+    return ({"position": cfg["position"]} if cfg.get("position") else {}) | ({"turn_hint": hint} if hint else {})
 
 
 def silent(share: float, stage: str) -> None:
@@ -114,10 +151,13 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     img = turned(io.imread(cfg["image"]), cfg.get("quarter_turns", 0))
     say(0.05, "Контуры среза и серого вещества")
     trace = json.loads(io.resolve(cfg["gray"]).read_text(encoding="utf-8")) if cfg.get("gray") else None
-    s = segment.myelin(img, gray=trace and trace["xy"], center=trace and trace.get("canal"))
-    if s["canal"] is None:
-        raise segment.NotFound("центральный канал не найден. Проверьте поворот среза или укажите канал вручную вместе с контуром серого вещества")
+    s = segment.myelin(img, gray=trace and trace["xy"], center=trace and trace.get("canal"), edge=trace and trace.get("cord"))
     k = s["scale"]
+    ring = np.array(mask_polygon(s["gm"], k).exterior.coords)
+    if s["canal"] is None:
+        hint = orient.from_ring(ring, [level.from_atlas(v) for v in atlas.load().values()])
+        raise segment.NotFound("центральный канал не найден. " + (f"Похоже, срез нужно повернуть ещё {report.TURN[hint]}. " if hint else "Проверьте поворот среза. ")
+                               + "Канал можно указать и вручную вместе с контуром серого вещества")
     tilt, symmetry = axis_tilt(s["gm"], s["canal"])
     rot = cv2.getRotationMatrix2D(s["canal"], tilt, 1)
     upright = {n: cv2.warpAffine(s[n], rot, s["gm"].shape[::-1], flags=cv2.INTER_NEAREST) for n in ("gm", "cord")}
@@ -129,13 +169,13 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     lev = estimate_level(sides, ref, cfg["level"])
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
+    hint = orient.from_ring(ring, list(ref.values()))
     edits = json.loads(io.resolve(cfg["atlas"]).read_text(encoding="utf-8")) if cfg.get("atlas") else None
-    traced = [i for i in order if regions.load(i, edits)][:cfg["candidates"]]
-    skipped = [i for i in order[:order.index(traced[-1])] if i not in traced]
-    total = sum(prob[i] for i in traced)
-    weights = {i: prob[i] / total for i in traced}
+    traced, skipped, weights, total = pick(order, prob, cfg, edits)
 
     gm_px, cord_px = Polygon(trace["xy"]).buffer(0) if trace else mask_polygon(s["gm"], k), mask_polygon(s["cord"], k)
+    if trace and trace.get("cord"):
+        cord_px = Polygon(trace["cord"]).buffer(0)
     maps, reg = {i: [] for i in traced}, {}
     for step, side in enumerate(("left", "right")):
         say(0.45 + 0.2 * step, "Совмещение с атласом")
@@ -158,9 +198,10 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
 
     say(0.85, "Карта пластин и отчёт")
     z = k
-    names, lab, agree = consensus(maps, weights, s["gm"].shape, z)
+    names, lab, agree = consensus(maps, weights, s["gm"].shape, z, cfg.get("position"))
     lab[s["gm"] == 0], agree[s["gm"] == 0] = -1, 0
-    lab[(agree == 0)] = -1
+    if not cfg.get("position"):
+        lab[(agree == 0)] = -1
     inside = s["gm"] > 0
     sure = (agree >= cfg["min_agreement"]) & inside
     stats = []
@@ -177,7 +218,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     io.imwrite(out / "agreement.tif", (agree * 255).astype(np.uint8))
     feat = lambda g, **p: {"type": "Feature", "geometry": mapping(g), "properties": p}
     canal_px = (np.array(s["canal"]) / k).tolist()
-    fs = [feat(cord_px, name="cord", origin="image"), feat(gm_px, name="gray_matter", origin="manual" if trace else "image"),
+    fs = [feat(cord_px, name="cord", origin="manual" if trace and trace.get("cord") else "image"), feat(gm_px, name="gray_matter", origin="manual" if trace else "image"),
           {"type": "Feature", "geometry": {"type": "Point", "coordinates": canal_px}, "properties": {"name": "canal", "origin": "manual" if trace and trace.get("canal") else "image"}}]
     fs += [feat(r["polygon"], name=r["name"], level=r["level"], origin="atlas", side=r["side"], candidate=i, weight=weights[i],
                 virtual_border=r["virtual_border"], atlas_status=r["status"]) for i in traced for r in maps[i]]
@@ -185,9 +226,10 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     io.write_json(out / "transforms.json", reg)
     res = {"id": cfg["id"], "canal_px": canal_px, "tilt_deg": tilt, "symmetry": symmetry, "fraction": float(s["gm"].sum() / s["cord"].sum()),
            "level": {"refused": bool(lev["refused"]), "best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]),
-                     "by_side": lev["sides"], "segments": lev["segments"], "shape_only": lev["shape_only"], "positions": prob, "calibration": lev["calibration"]},
+                     "by_side": lev["sides"], "segments": lev["segments"], "shape_only": lev["shape_only"], "positions": prob, "calibration": lev["calibration"], **lev["extra"]},
            "candidates": traced, "weights": weights, "probability_covered": total, "higher_but_not_traced": skipped,
            "label_codes": {n: i + 1 for i, n in enumerate(names)}, "sure_share": float(sure.sum() / inside.sum()), "regions": stats, **size}
+    res |= told(cfg, hint)
     if trace:
         a = s["auto"]
         res["auto_contour_dice"] = float(2 * (a & s["gm"]).sum() / (a.sum() + s["gm"].sum())) if a is not None else None

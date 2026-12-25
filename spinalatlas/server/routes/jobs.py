@@ -5,9 +5,9 @@ import json
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -16,6 +16,7 @@ from starlette.background import BackgroundTask
 from ...core import evals
 from ...core.paths import use_workspace
 from ...orchestrator.store import QueueError, inside
+from .. import view
 from ..access import RANK, observer, researcher
 
 router = APIRouter()
@@ -101,6 +102,57 @@ async def inputs(request: Request, job_id: str):
     first = j["extra"].get("repeat_of")
     return {"recorded": got and got[0], "stale": st.results.stale(job_id, s) if s else None, "repeat_of": first,
             "repeat": await run_in_threadpool(st.results.compare, first, job_id) if first and j["state"] == "done" else None}
+
+
+class Again(BaseModel):
+    """Пересчёт с исправленными входами. Не названное остаётся как в прежнем расчёте."""
+    params: dict[str, Any] = Field(default_factory=dict)
+    source: Literal["", "cells", "points"] = ""  # откуда нейроны: найденные программой или отмеченные человеком
+
+
+@router.post("/jobs/{job_id}/again", status_code=201)
+async def again(request: Request, job_id: str, body: Again, user: dict = Depends(researcher)):
+    """Режим А: тот же расчёт на нынешних контуре, повороте, масштабе и правках атласа."""
+    st = request.app.state
+    j = await st.queue.call("GET", f"/jobs/{_id(job_id)}")
+    if j["state"] != "done" or j["type"] not in ("section.myelin", "section.neurons"):
+        raise HTTPException(409, "пересчитать можно только готовую карту пластин")
+    if set(body.params) & {"image", "gray", "atlas", "cells", "points"}:
+        raise HTTPException(422, "файлы входов выбирает программа")
+    s = st.sections.get(j["section"])
+    p = {k: v for k, v in {**j["params"], **body.params}.items() if v is not None}
+    p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot()}
+    item = {"type": j["type"], "title": st.sections.title(s, j["type"]), "section": s["id"]}
+    if j["type"] == "section.neurons":
+        if (body.source or ("points" if j["params"].get("points") else "cells")) == "points":
+            p.pop("cells", None)
+            p["points"] = st.sections.marked(s["id"])
+        else:
+            p.pop("points", None)
+            if not j["params"].get("cells"):
+                raise HTTPException(409, "в этом расчёте нейроны отмечены человеком, найденных программой нет")
+            item["depends_on"] = [j["params"]["cells"].split("/")[1]]
+    return (await st.queue.call("POST", "/jobs", {"items": [{**item, "params": p, "extra": {"after": job_id}}], "created_by": user["name"]}))[0]
+
+
+@router.get("/jobs/{job_id}/map", dependencies=[Depends(observer)])
+async def result_map(request: Request, job_id: str):
+    """Области, контуры и нейроны результата для просмотра на снимке."""
+    st = request.app.state
+    j = await st.queue.call("GET", f"/jobs/{_id(job_id)}")
+    p = _folder(request, job_id) / "result.json"
+    if not j["type"].startswith("section.") or not p.is_file():
+        raise HTTPException(404, "у этого расчёта нет карты")
+    s = st.sections.get(j["section"])
+    return await run_in_threadpool(view.read, p.parent, p.stat().st_mtime, s["width"], s["height"])
+
+
+@router.get("/jobs/{job_id}/doubt.png", dependencies=[Depends(observer)])
+def doubt(request: Request, job_id: str, limit: float = Query(0.7, ge=0, le=1)):
+    p = _folder(request, job_id) / "agreement.tif"
+    if not p.is_file():
+        raise HTTPException(404, "у этого расчёта нет слоя сомнительных мест")
+    return Response(view.doubt(p.parent, p.stat().st_mtime, round(limit, 3)), media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/compare/{a}/{b}", dependencies=[Depends(observer)])

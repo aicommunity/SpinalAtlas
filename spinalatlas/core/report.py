@@ -50,6 +50,23 @@ def pos_name(i: str) -> str:
     return f"{s}, {PART[p]}"
 
 
+TURN = {1: "на 90° против часовой стрелки", 2: "на 180°", 3: "на 90° по часовой стрелке"}
+
+
+def told(res: dict) -> str:
+    """Что задал человек и на что обратить внимание. В обычном отчёте пусто."""
+    L, out = res["level"], []
+    if "limit" in L:
+        a, b = L["limit"]
+        out.append(f"Уровень ограничен человеком: {a if a == b else f'от {a} до {b}'}. Без этого ограничения программа выбрала бы {L['unlimited']['best_segment']} "
+                   f"(вместе с соседними сегментами {100 * L['unlimited']['mass_within_1']:.0f} %). Вероятности ниже посчитаны внутри ограничения.")
+    if "position" in res:
+        out.append(f"Карта построена по варианту, который выбрал человек: {pos_name(res['position'])}. Сомнительными отмечены места, где другие варианты дают иное.")
+    if "turn_hint" in res:
+        out.append(f"Проверьте поворот снимка: по форме серого вещества срез больше похож на атлас, если повернуть его ещё {TURN[res['turn_hint']]}.")
+    return "".join(f'<p class="warn" style="background:#fff4d6;border:1px solid #d9b44a;padding:10px 14px">{escape(t)}</p>\n' for t in out)
+
+
 def build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, at) -> str:
     z = 1100 / img.shape[1]
     base = cv2.resize(img, None, fx=z, fy=z, interpolation=cv2.INTER_AREA)
@@ -124,8 +141,8 @@ def build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, at) -> st
 th{{font-weight:600;font-size:14px}}td i{{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:1px solid #777}}li{{margin-bottom:6px}}</style>
 <h1>{escape(cfg['id'])}: уровень среза и карта пластин</h1>
 <p class="lead">{verdict} Варианты согласны между собой на {pct(res['sure_share'])} площади серого вещества.</p>
-{f'<p class="warn">{escape(cfg["level"]["validation"])}</p>' if cfg["level"].get("validation") else ''}
-<h2>Карта пластин и ядер</h2><figure>{_img(best[crop], 'Карта пластин')}<figcaption>Цвет — метка с наибольшим весом по {len(traced)} вариантам уровня. Штриховка — зоны, где за метку меньше {pct(cfg['min_agreement'])} веса. Тонкие линии и подписи — лучший вариант, {pos_name(traced[0])}.</figcaption></figure>
+{told(res)}{f'<p class="warn">{escape(cfg["level"]["validation"])}</p>' if cfg["level"].get("validation") else ''}
+<h2>Карта пластин и ядер</h2><figure>{_img(best[crop], 'Карта пластин')}<figcaption>Цвет — {'метка из варианта, выбранного человеком' if 'position' in res else f'метка с наибольшим весом по {len(traced)} вариантам уровня'}. Штриховка — зоны, где за метку меньше {pct(cfg['min_agreement'])} веса. Тонкие линии и подписи — лучший вариант, {pos_name(traced[0])}.</figcaption></figure>
 <table><tr><th>Область<th>Доля серого вещества{'<th>Площадь, мм²' if 'gray_mm2' in res else ''}<th>Уверенная часть{reg_rows}</table>
 <h2>Что найдено на снимке</h2><figure>{_img(contour, 'Контуры')}<figcaption>Красный — внешний контур, зелёный — серое вещество, синий — канал и срединная линия. Серое вещество занимает {100 * res['fraction']:.1f} % среза, наклон оси {res['tilt_deg']:.1f}°, симметрия половин {res['symmetry']:.2f}.</figcaption></figure>
 <h2>Уровень</h2><table><tr><th>Сегмент<th>Вероятность<th>Только по форме{seg_rows}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}.</p>

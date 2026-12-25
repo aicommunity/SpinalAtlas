@@ -10,10 +10,12 @@ interface Props {
   /** Возвращает true, если нажатие занято инструментом; иначе снимок двигается. */
   onDown?: (p: Pointer) => boolean; onMove?: (p: Pointer) => void; onUp?: (p: Pointer) => void;
   onClick?: (p: Pointer) => void; onDouble?: (p: Pointer) => void; focus?: { x: number; y: number; w: number; h: number };
+  /** Насколько виден сам снимок: 1 — полностью, 0 — только разметка. */
+  photo?: number;
 }
 
 /** Снимок с масштабом и перемещением; поверх него в тех же координатах рисуется разметка. */
-export function Canvas({ width, height, image, children, cursor, onDown, onMove, onUp, onClick, onDouble, focus }: Props) {
+export function Canvas({ width, height, image, children, cursor, onDown, onMove, onUp, onClick, onDouble, focus, photo = 1 }: Props) {
   const t = useT();
   const ref = useRef<SVGSVGElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
@@ -67,7 +69,7 @@ export function Canvas({ width, height, image, children, cursor, onDown, onMove,
       onPointerCancel={() => { press.current = null; }}
       onDoubleClick={(e) => onDouble?.(pointer(e as unknown as RPointer<SVGSVGElement>))}>
       <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
-        <image href={image} width={width} height={height} preserveAspectRatio="none" style={{ imageRendering: view.k > 3 ? 'pixelated' : 'auto' }} />
+        <image href={image} width={width} height={height} preserveAspectRatio="none" opacity={photo} style={{ imageRendering: view.k > 3 ? 'pixelated' : 'auto' }} />
         {children?.(view)}
       </g>
     </svg>

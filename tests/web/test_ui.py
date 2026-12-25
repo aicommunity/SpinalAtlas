@@ -115,10 +115,15 @@ def test_project_from_empty_to_report(local, page, tmp_path):
     d.get_by_role("button", name="Рассчитать").click()
     page.get_by_role("link", name="Учебный L4: карта пластин").click()
     expect(page.get_by_text("готово", exact=True)).to_be_visible(timeout=60000)
+    expect(page.locator(".result .region-name").first).to_be_visible()
+    shot(page, "result")
+    page.get_by_role("tab", name="Отчёт").click()
     report = page.frame_locator("iframe")
     expect(report.get_by_role("heading", name=re.compile("уровень среза"))).to_be_visible()
     expect(report.get_by_text("Площадь, мм²")).to_be_visible()  # масштаб известен
     shot(page, "report")
+    page.get_by_role("tab", name="Файлы и входы").click()
+    expect(page.get_by_text("Что вошло в расчёт")).to_be_visible()
     with page.expect_download() as f:
         page.get_by_role("link", name="Скачать всё").click()
     assert f.value.suggested_filename.endswith(".zip")
@@ -159,6 +164,66 @@ def test_many_pictures_at_once(local, page, tmp_path):
     page.get_by_label("Найти срез").fill("срез 2")
     expect(page.locator(".tile")).to_have_count(1)
     shot(page, "sections")
+
+
+def test_mode_a_fixes_a_wrong_map(local, page, tmp_path):
+    """Срез загружен вверх ногами: программа предупредила, человек поправил поворот, канал и уровень, карта пересчитана."""
+    _, url = local
+    img = synthetic.section("L4_M", "myelin", 31)[0]
+    io.imwrite(tmp_path / "a.png", img[::-1, ::-1].copy())
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("a.png", (tmp_path / "a.png").read_bytes())}, data={"meta": '{"name": "Перевёрнутый", "stain": "myelin", "um_per_px": 4}'}).json()
+    j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 2}}).json()[0]
+    page.goto(f"{url}/jobs/{j['id']}")
+    warning = page.locator(".warning", has_text="Проверьте поворот снимка")
+    expect(warning).to_contain_text("на 180°", timeout=60000)
+    shot(page, "result_wrong")
+    warning.get_by_role("button", name="Исправить").click()
+    page.get_by_role("radio", name=re.compile("180°, похоже на верный")).click()
+    page.get_by_role("checkbox", name="Уровень известен из протокола").check()
+    page.get_by_role("combobox", name="от", exact=True).select_option("L3")
+    page.get_by_role("combobox", name="до", exact=True).select_option("L5")
+    shot(page, "fix")
+    page.get_by_role("button", name="Пересчитать").click()
+    expect(page.locator(".verdict")).to_contain_text("уровень L4", timeout=60000)
+    expect(page.get_by_text("Уровень ограничен человеком: L3–L5")).to_be_visible()
+    expect(page.locator(".warning")).to_have_count(0)
+    # контур: начать с найденного программой, поправить канал, вернуться и пересчитать
+    page.get_by_role("button", name="Исправить", exact=True).click()
+    page.get_by_role("link", name="Открыть и поправить").click()
+    expect(page.locator(".border-gray.border-found")).to_have_count(1)
+    page.get_by_role("button", name="Канал", exact=True).click()
+    page.locator(".canvas svg").focus()
+    for _ in range(3):
+        page.keyboard.press("ArrowRight")
+    expect(page.locator(".canal:not(.canal-found)")).to_have_count(1)
+    shot(page, "contour")
+    page.get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
+    page.get_by_role("link", name="Назад к результату").click()
+    expect(page.get_by_text("Есть ваша правка, расчёт возьмёт её.")).to_be_visible()
+    page.get_by_role("dialog").get_by_role("button", name="Отмена").click()
+    expect(page.locator(".warning", has_text="Результат устарел")).to_contain_text("контуры среза")
+    before = page.url
+    page.get_by_role("button", name="Повторить").click()  # точный повтор берёт прежние входы
+    expect(page.get_by_text("Результат совпал с исходным полностью")).to_be_visible(timeout=60000)
+    page.goto(before)
+    page.locator(".warning").get_by_role("button", name="Исправить").click()
+    page.get_by_role("button", name="Пересчитать").click()
+    page.wait_for_url(lambda u: before.split("?")[0] not in u)
+    expect(page.locator(".verdict")).to_contain_text("уровень L4", timeout=60000)
+    new = httpx.get(f"{url}/api/v1/jobs/{page.url.split('/')[-1]}").json()
+    assert new["params"]["gray"] and new["params"]["level_from"] == "L3"
+    # сведения о месте и линейка
+    b = page.locator(".canvas svg").bounding_box()
+    page.mouse.click(b["x"] + b["width"] / 2 - 60, b["y"] + b["height"] / 2 + 40)
+    expect(page.locator(".about-spot")).to_contain_text(re.compile("Что говорят варианты|нет серого"))
+    page.get_by_role("button", name="Линейка").click()
+    page.mouse.click(b["x"] + 200, b["y"] + 200)
+    page.mouse.click(b["x"] + 300, b["y"] + 200)
+    expect(page.locator(".about-spot")).to_contain_text(re.compile(r"Длина .* мкм"))
+    page.goto(f"{url}/sections/{s['id']}/gray")
+    page.get_by_text("История", exact=True).click()
+    expect(page.get_by_text("Версия 1")).to_be_visible()
 
 
 def test_network_page_before_opening(local, page):
@@ -274,7 +339,9 @@ def test_contour_and_points_on_section(local, page, tmp_path):
     page.get_by_role("button", name="Спорная").click()
     page.mouse.click(c[0] + 60, c[1])
     expect(page.get_by_text("уверенных 1, спорных 1")).to_be_visible()
-    page.mouse.click(c[0], c[1])  # второй щелчок убирает точку
+    page.mouse.click(c[0], c[1])  # точка другого вида становится спорной
+    expect(page.get_by_text("уверенных 0, спорных 2")).to_be_visible()
+    page.mouse.click(c[0], c[1])  # точка того же вида убирается
     expect(page.get_by_text("уверенных 0, спорных 1")).to_be_visible()
     page.get_by_role("button", name="Сохранить").click()
     expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()

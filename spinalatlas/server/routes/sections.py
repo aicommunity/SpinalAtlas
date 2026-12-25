@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from ... import tasks
+from ...core.segment import NotFound
 from ..access import observer, researcher
 from ..sections import Meta
 
@@ -26,6 +27,8 @@ class Point(BaseModel):
 class Gray(BaseModel):
     """Контур серого вещества в пикселях снимка, повёрнутого на quarter_turns."""
     xy: list[tuple[float, float]] = Field(..., min_length=3, max_length=20000)
+    canal: Optional[tuple[float, float]] = None  # центральный канал и край среза — только если человек поправил найденное программой
+    cord: Optional[list[tuple[float, float]]] = Field(None, min_length=3, max_length=20000)
     quarter_turns: int = Field(0, ge=0, le=3)
     status: Literal["обведено человеком", "черновик"] = "обведено человеком"
     base: Optional[int] = None
@@ -133,7 +136,7 @@ def gray(request: Request, sid: str):
 
 @router.put("/sections/{sid}/gray")
 def save_gray(request: Request, sid: str, body: Gray, user: dict = Depends(researcher)):
-    data = body.model_dump(exclude={"base"})
+    data = {k: v for k, v in body.model_dump(exclude={"base"}).items() if v is not None}
     return request.app.state.sections.save_annotation(sid, "gray", data, user["name"], body.base)
 
 
@@ -145,6 +148,18 @@ def points(request: Request, sid: str):
 @router.put("/sections/{sid}/points")
 def save_points(request: Request, sid: str, body: Points, user: dict = Depends(researcher)):
     return request.app.state.sections.save_annotation(sid, "points", body.model_dump(exclude={"base"}), user["name"], body.base)
+
+
+@router.get("/sections/{sid}/contour", dependencies=[Depends(observer)])
+async def found(request: Request, sid: str):
+    """Контуры, которые находит программа: с них удобно начинать правку. Ничего не сохраняет."""
+    st = request.app.state
+    s = st.sections.get(sid)
+    jobs = await st.queue.call("GET", "/jobs", params={"section": sid, "type": "cells.segment", "state": "done", "limit": 1}) if s["stain"] == "neun" else []
+    try:
+        return await run_in_threadpool(st.sections.contour, sid, jobs[0]["id"] if jobs else None)
+    except NotFound as e:
+        raise HTTPException(422, str(e)) from e
 
 
 @router.get("/sections/{sid}/versions/{kind}", dependencies=[Depends(observer)])
@@ -168,7 +183,7 @@ def pipelines():
     def form(name: str, hidden: tuple) -> dict:
         s = tasks.schema(tasks.get(name))["params"]
         return {**s, "properties": {k: v for k, v in s["properties"].items() if k not in hidden}, "required": [k for k in s.get("required", []) if k not in hidden]}
-    base = ("name", "image", "um_per_px")
+    base = ("name", "image", "um_per_px", "level_from", "level_to", "position")
     n = form("section.neurons", (*base, "cells", "points", "gray", "atlas", "quarter_turns"))
     return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns")), "cells": None},
             {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем уровень, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
@@ -181,31 +196,19 @@ def pipelines():
 async def process(request: Request, sid: str, body: Process, user: dict = Depends(researcher)):
     st = request.app.state
     s = st.sections.get(sid)
-    base = {**body.params, "name": s["name"], "image": s["image"], "um_per_px": s["um_per_px"]}
+    base = {**body.params, **st.sections.inputs(s), "atlas": st.atlas.snapshot()}
     common = {"section": sid, "priority": body.priority}
-    g = st.sections.annotation(sid, "gray")
-    turns = s["quarter_turns"]
-    if g and g["quarter_turns"] != turns:
-        raise HTTPException(409, "контур серого вещества обведён при другом повороте снимка: обведите его заново или верните прежний поворот")
-    # Входы замораживаются сейчас: пока расчёт ждёт очереди, разметку и атлас могут исправить
-    base |= {"quarter_turns": turns, "gray": st.sections.freeze(sid, "gray"), "atlas": st.atlas.snapshot()}
+    title = lambda kind: {"type": kind, "title": st.sections.title(s, kind), **common}
     if body.pipeline == "myelin":
-        items = [{"type": "section.myelin", "title": f"{s['name']}: карта пластин", "params": base, **common}]
+        items = [{**title("section.myelin"), "params": base}]
+    elif body.pipeline == "neurons":
+        items = [{**title("cells.segment"), "params": {**body.cells, "image": s["image"]}},
+                 {**title("section.neurons"), "params": {**base, "cells": "@0/cells.npz"}, "after": [0]}]
+    elif body.pipeline == "neurons-from-points":
+        items = [{**title("section.neurons"), "params": {**base, "points": st.sections.marked(sid)}}]
     else:
-        last = {"type": "section.neurons", "title": f"{s['name']}: нейроны по пластинам", **common}
-        if body.pipeline == "neurons":
-            items = [{"type": "cells.segment", "title": f"{s['name']}: поиск нейронов", "params": {**body.cells, "image": s["image"]}, **common},
-                     {**last, "params": {**base, "cells": "@0/cells.npz"}, "after": [0]}]
-        elif body.pipeline == "neurons-from-points":
-            p = st.sections.annotation(sid, "points")
-            if not p or not any(q["sure"] for q in p["points"]):
-                raise HTTPException(422, "на срезе нет уверенных точек: сначала разметьте нейроны")
-            if p.get("areas"):
-                raise HTTPException(422, "размечены только отдельные участки, а не весь снимок: по ним можно оценить программу, но не посчитать нейроны среза")
-            items = [{**last, "params": {**base, "points": st.sections.freeze(sid, "points")}}]
-        else:
-            job = (await st.queue.call("GET", f"/jobs/{body.cells_job}")) if body.cells_job else None
-            if not job or job["type"] != "cells.segment" or job["state"] != "done" or job["section"] != sid:
-                raise HTTPException(422, "выберите законченный поиск нейронов на этом срезе")
-            items = [{**last, "params": {**base, "cells": f"runs/{job['id']}/cells.npz"}, "depends_on": [job["id"]]}]
+        job = (await st.queue.call("GET", f"/jobs/{body.cells_job}")) if body.cells_job else None
+        if not job or job["type"] != "cells.segment" or job["state"] != "done" or job["section"] != sid:
+            raise HTTPException(422, "выберите законченный поиск нейронов на этом срезе")
+        items = [{**title("section.neurons"), "params": {**base, "cells": f"runs/{job['id']}/cells.npz"}, "depends_on": [job["id"]]}]
     return await st.queue.call("POST", "/jobs", {"items": items, "created_by": user["name"]})

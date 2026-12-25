@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..core import io
+from ..core import contour, io, neurons, pipeline
 
 SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -127,6 +127,8 @@ class Sections:
             new = {**content(g), "xy": rotate(g["xy"], turn, *size), "quarter_turns": meta.quarter_turns, "note": "повёрнут вместе со снимком"}
             if g.get("canal"):
                 new["canal"] = rotate([g["canal"]], turn, *size)[0]
+            if g.get("cord"):
+                new["cord"] = rotate(g["cord"], turn, *size)
             self.save_annotation(sid, "gray", new, author or g.get("author", ""), g.get("revision", 0))
         write_json(p, {**old, **meta.model_dump(), "project": meta.project or old.get("project", "")})
         return self.get(sid)
@@ -160,6 +162,21 @@ class Sections:
             os.replace(tmp, out)
         return out
 
+    def contour(self, sid: str, cells_job: str | None) -> dict:
+        """Контуры, найденные программой на повёрнутом снимке."""
+        d = self.get(sid)
+        img = pipeline.turned(io.imread(self.ws / d["image"]), d["quarter_turns"])
+        if d["stain"] != "neun":
+            return {**contour.myelin(img), "quarter_turns": d["quarter_turns"]}
+        p = self.annotation(sid, "points")
+        if p and not p.get("areas") and sum(q["sure"] for q in p["points"]) >= 20:
+            xy = [[q["x"], q["y"]] for q in p["points"] if q["sure"]]
+        elif cells_job:
+            xy = neurons.centers(np.load(self.ws / "runs" / cells_job / "cells.npz")["labels"].astype(np.int32))[0].tolist()
+        else:
+            raise SectionError("контур на NeuN находится по нейронам: сначала запустите поиск нейронов или обведите контур сами", 409)
+        return {**contour.neun(np.array(rotate(xy, d["quarter_turns"], d["width"], d["height"])), img.shape[:2]), "quarter_turns": d["quarter_turns"]}
+
     # --- разметка ---
     def annotation(self, sid: str, kind: str) -> dict | None:
         self.folder(sid)
@@ -188,6 +205,26 @@ class Sections:
         if not p.is_file():
             write_json(p, d)
         return p.relative_to(self.ws).as_posix()
+
+    def inputs(self, s: dict) -> dict:
+        """Снимок и разметка среза для расчёта, замороженные на этот момент: пока расчёт ждёт очереди, их могут исправить."""
+        g = self.annotation(s["id"], "gray")
+        if g and g["quarter_turns"] != s["quarter_turns"]:
+            raise SectionError("контур серого вещества обведён при другом повороте снимка: обведите его заново или верните прежний поворот", 409)
+        return {"name": s["name"], "image": s["image"], "um_per_px": s["um_per_px"], "quarter_turns": s["quarter_turns"], "gray": self.freeze(s["id"], "gray")}
+
+    def marked(self, sid: str) -> str:
+        """Нейроны, отмеченные человеком на всём снимке."""
+        p = self.annotation(sid, "points")
+        if not p or not any(q["sure"] for q in p["points"]):
+            raise SectionError("на срезе нет уверенных точек: сначала разметьте нейроны", 422)
+        if p.get("areas"):
+            raise SectionError("размечены только отдельные участки, а не весь снимок: по ним можно оценить программу, но не посчитать нейроны среза", 422)
+        return self.freeze(sid, "points")
+
+    @staticmethod
+    def title(s: dict, kind: str) -> str:
+        return f"{s['name']}: " + {"section.myelin": "карта пластин", "section.neurons": "нейроны по пластинам", "cells.segment": "поиск нейронов"}[kind]
 
     def versions(self, sid: str, kind: str) -> list[dict]:
         """История разметки, новые версии первыми."""

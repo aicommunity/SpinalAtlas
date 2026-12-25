@@ -1,5 +1,5 @@
-import { memo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { memo, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { get, put, url, type Job, type Section } from '../api';
 import { Canvas, type Pointer } from '../Canvas';
 import { dist } from '../geometry';
@@ -8,6 +8,7 @@ import { useHistory } from '../history';
 import { useT } from '../i18n';
 import { useSession } from '../session';
 import { Button, Loaded, Page, useLoad, useNotice } from '../ui';
+import { Versions } from '../Versions';
 import { useLeaveGuard } from './AtlasEditor';
 
 interface Point { x: number; y: number; sure: boolean }
@@ -33,13 +34,15 @@ function Editor({ section, saved }: { section: Section; saved: Saved | null }) {
   const areas = saved?.areas ?? [];
   const [area, setArea] = useState('');
   const near = areas.find((a) => a.name === area);
-  const revision = useRef(saved?.revision ?? 0);
+  const [revision, setRevision] = useState(saved?.revision ?? 0);
+  const back = useSearchParams()[0].get('result');
   useLeaveGuard(h.dirty);
   const click = (p: Pointer) => {
     if (!edit || p.at[0] < 0 || p.at[1] < 0 || p.at[0] > section.width || p.at[1] > section.height) return;
     let best = -1, d = 8 / p.k;
     h.now.forEach((q, i) => { const e = dist([q.x, q.y], p.at); if (e < d) { d = e; best = i; } });
-    h.set((s) => (best >= 0 ? s.filter((_, i) => i !== best) : [...s, { x: Math.round(p.at[0] * 10) / 10, y: Math.round(p.at[1] * 10) / 10, sure }]));
+    // Щелчок по точке другого вида меняет её вид, по точке того же вида — убирает
+    h.set((s) => (best >= 0 ? (s[best].sure === sure ? s.filter((_, i) => i !== best) : s.map((q, i) => (i === best ? { ...q, sure } : q))) : [...s, { x: Math.round(p.at[0] * 10) / 10, y: Math.round(p.at[1] * 10) / 10, sure }]));
   };
   const fromJob = async () => {
     try {
@@ -50,11 +53,11 @@ function Editor({ section, saved }: { section: Section; saved: Saved | null }) {
       if (!h.now.length || confirm(t('points.fromJobAsk', { n: rows.length }))) h.set(() => rows.map((r) => ({ x: Number(r[1]), y: Number(r[2]), sure: true })));
     } catch (e) { fail(e); }
   };
-  const save = () => put<Saved>(`/sections/${section.id}/points`, { points: h.now, areas, base: revision.current }).then((r) => { revision.current = r.revision; h.reset(h.now); ok(t('saved')); }, fail);
+  const save = () => put<Saved>(`/sections/${section.id}/points`, { points: h.now, areas, base: revision }).then((r) => { setRevision(r.revision); h.reset(h.now); ok(t('saved')); }, fail);
   const n = h.now.filter((p) => p.sure).length;
   useProject(section.project, section.project_name);
   const trail = [...useProjectTrail(section.project, section.project_name), [section.name, `/sections/${section.id}`] as [string, string]];
-  return <Page wide title={t('points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={`/sections/${section.id}`}>{t('back')}</Link>{edit && <Button kind="main" disabled={!h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
+  return <Page wide title={t('points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>{edit && <Button kind="main" disabled={!h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <div className="editor">
       <Canvas width={section.width} height={section.height} image={url(`/sections/${section.id}/image?width=6000`)} cursor={edit ? 'crosshair' : 'default'} onClick={click} focus={near && { x: near.x, y: near.y, w: near.width, h: near.height }}>
         {(v) => <>{areas.map((a) => <g key={a.name} className="area"><rect x={a.x} y={a.y} width={a.width} height={a.height} /><text x={a.x} y={a.y - 6 / v.k} fontSize={14 / v.k}>{a.name}</text></g>)}<Dots points={h.now} k={v.k} /></>}</Canvas>
@@ -62,6 +65,7 @@ function Editor({ section, saved }: { section: Section; saved: Saved | null }) {
         {areas.length > 0 && <label className="field"><span className="field-label">{t('points.area')}</span><select value={area} onChange={(e) => setArea(e.target.value)}><option value="">{t('points.whole')}</option>{areas.map((a) => <option key={a.name}>{a.name}</option>)}</select></label>}
         {edit && <><div className="toolset" role="group"><Button kind={sure ? 'main' : 'plain'} aria-pressed={sure} onClick={() => setSure(true)}>{t('points.sure')}</Button><Button kind={sure ? 'plain' : 'main'} aria-pressed={!sure} onClick={() => setSure(false)}>{t('points.doubt')}</Button></div>
           <p className="hint">{t('points.help')}</p><div className="actions"><Button small disabled={!h.canUndo} onClick={h.undo}>{t('tool.undo')}</Button><Button small disabled={!h.canRedo} onClick={h.redo}>{t('tool.redo')}</Button></div>
-          <Button small onClick={() => void fromJob()}>{t('points.fromJob')}</Button></>}</aside>
+          <Button small onClick={() => void fromJob()}>{t('points.fromJob')}</Button></>}
+        <Versions<Saved> section={section.id} kind="points" current={revision} onPick={(v) => h.set(() => v.points)} /></aside>
     </div></Page>;
 }

@@ -14,9 +14,8 @@ import numpy as np
 from shapely.geometry import Polygon, box, mapping, shape
 
 from .paths import resolve
+from .segments import SEGMENTS
 
-SEGMENTS = [f"C{i}" for i in range(1, 9)] + [f"T{i}" for i in range(1, 14)] + [f"L{i}" for i in range(1, 8)] \
-    + [f"S{i}" for i in range(1, 4)] + ["Co1", "Co2"]
 PARTS = {"Rostral": "R", "Middle": "M", "Caudal": "C"}
 SOURCE = "Veshchitskii et al., 2022, doi:10.3389/fnana.2022.1034395, CC BY 4.0"
 # Область схемы на странице 1494x1931

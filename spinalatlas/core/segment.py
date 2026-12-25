@@ -20,21 +20,31 @@ def _largest(mask: np.ndarray, what: str = "ткань среза") -> np.ndarra
     return (lab == 1 + np.argmax(st[1:, 4])).astype(np.uint8)
 
 
-def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None) -> dict:
+def _filled(ring, f: float, shape: tuple[int, int]) -> np.ndarray:
+    m = np.zeros(shape, np.uint8)
+    cv2.fillPoly(m, [np.round(np.asarray(ring, float) * f).astype(np.int32)], 1)
+    return m
+
+
+def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None) -> dict:
     """Порог Оцу и морфология на уменьшенном снимке. Радиусы заданы для ширины 1047 px.
 
-    gray — край серого вещества, обведённый человеком, center — указанный им канал; оба в пикселях снимка.
+    gray — край серого вещества, обведённый человеком, center — указанный им канал,
+    edge — обведённый им край среза; всё в пикселях снимка.
     """
     f = width / img.shape[1]
     small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
     light = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2LAB)[..., 0], (0, 0), 2)
     t, _ = cv2.threshold(light, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
-    white = _largest(cv2.morphologyEx((light < t).astype(np.uint8), cv2.MORPH_CLOSE, _disk(9)))
-    cs, _ = cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    cord = np.zeros_like(white)
-    cv2.drawContours(cord, [max(cs, key=cv2.contourArea)], -1, 1, -1)
-    cord = _largest(cv2.morphologyEx(cord, cv2.MORPH_OPEN, _disk(15)))
+    if edge is not None:
+        cord = _filled(edge, f, light.shape)
+    else:
+        white = _largest(cv2.morphologyEx((light < t).astype(np.uint8), cv2.MORPH_CLOSE, _disk(9)))
+        cs, _ = cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        cord = np.zeros_like(white)
+        cv2.drawContours(cord, [max(cs, key=cv2.contourArea)], -1, 1, -1)
+        cord = _largest(cv2.morphologyEx(cord, cv2.MORPH_OPEN, _disk(15)))
 
     auto = None
     try:
@@ -45,8 +55,7 @@ def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None) -> dict:
         if gray is None:
             raise
     if gray is not None:
-        gm = np.zeros_like(cord)
-        cv2.fillPoly(gm, [np.round(np.asarray(gray, float) * f).astype(np.int32)], 1)
+        gm = _filled(gray, f, light.shape)
         cord = np.maximum(cord, gm)  # обведённое человеком серое вещество не может лежать вне среза
     at = tuple(float(v) * f for v in center) if center is not None else canal(small, gm)
     return {"cord": cord, "gm": gm, "canal": at, "scale": f, "threshold": float(t), "auto": auto}

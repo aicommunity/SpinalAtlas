@@ -103,3 +103,57 @@ def test_smallest_section_fails_clearly_or_works(ws):
         run(ws, "c", image="images/c.png")
     except segment.NotFound as e:
         assert "Проверьте" in str(e)
+
+
+def test_known_level_limits_the_choice(ws):
+    """Уровень известен из протокола: чужие сегменты не рассматриваются, а выбор программы без ограничения виден."""
+    io.imwrite("images/a.png", synthetic.section("L4_M", "myelin", 3)[0])
+    free, _ = run(ws, "free", image="images/a.png")
+    got, out = run(ws, "held", image="images/a.png", level={**LEVEL, "limit": ["L7", "L6"]})
+    assert got["level"]["best_segment"] in ("L6", "L7") and got["level"]["limit"] == ["L6", "L7"]
+    assert {k for k, v in got["level"]["segments"].items() if v > 0} == {"L6", "L7"} and sum(got["level"]["segments"].values()) == pytest.approx(1)
+    assert got["level"]["unlimited"] == {k: free["level"][k] for k in ("best_segment", "mass_within_1")}
+    assert "ограничен человеком: от L6 до L7" in (out / "report.html").read_text(encoding="utf-8")
+    assert "limit" not in free["level"] and "position" not in free and "turn_hint" not in free
+
+
+@pytest.mark.parametrize("stain", ["myelin", "neun"])
+def test_chosen_variant_makes_the_map(ws, stain):
+    img, truth = synthetic.section("L4_M", stain, 3)
+    io.imwrite("images/a.png", img)
+    extra = {}
+    if stain == "neun":
+        (ws / "p.json").write_text(json.dumps({"points": [{"x": q["x"], "y": q["y"], "sure": True} for q in truth["neurons"]]}), encoding="utf-8")
+        extra = {"points": str(ws / "p.json"), "quarter_turns": 0, "notes": []}
+    free, _ = run(ws, "free", image="images/a.png", stain=stain, candidates=3, **extra)
+    other = list(free["candidates"])[1]
+    got, out = run(ws, "own", image="images/a.png", stain=stain, candidates=3, position=other, **extra)
+    assert list(got["candidates"])[0] == other == got["position"] and set(got["candidates"]) == set(free["candidates"])
+    only, _ = run(ws, "only", image="images/a.png", stain=stain, candidates=1, position=other, **extra)
+    name, size = ("name", "area") if stain == "myelin" else ("region", "neurons")
+    assert {r[name]: r[size] for r in got["regions"]} == {r[name]: r[size] for r in only["regions"]}  # метки — только из выбранного варианта
+    assert got["sure_share"] < 1  # но видно, где остальные с ним не согласны
+    assert "выбрал человек" in (out / "report.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("turns", [0, 1, 2, 3])
+def test_program_notices_a_turned_section(ws, turns):
+    io.imwrite("images/a.png", np.ascontiguousarray(np.rot90(synthetic.section("L4_M", "myelin", 3)[0], -turns)))
+    r, out = run(ws, "a", image="images/a.png")
+    assert r.get("turn_hint", 0) == turns
+    assert ("Проверьте поворот" in (out / "report.html").read_text(encoding="utf-8")) == bool(turns)
+
+
+def test_hand_edge_of_the_section(ws):
+    """Край среза, обведённый человеком, меняет долю серого вещества."""
+    img = synthetic.section("L4_M", "myelin", 3)[0]
+    ring, canal = outline(img)
+    io.imwrite("images/a.png", img)
+    s = segment.myelin(img)
+    c = max(cv2.findContours(s["cord"], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0] / s["scale"]
+    wide = c.mean(0) + (c - c.mean(0)) * 1.1
+    (ws / "g.json").write_text(json.dumps({"xy": ring.tolist(), "canal": canal.tolist(), "cord": wide.tolist(), "quarter_turns": 0}), encoding="utf-8")
+    a, _ = run(ws, "a", image="images/a.png")
+    b, out = run(ws, "b", image="images/a.png", gray=str(ws / "g.json"))
+    assert b["fraction"] == pytest.approx(a["fraction"] / 1.21, rel=0.03)
+    assert json.loads((out / "contours.geojson").read_text(encoding="utf-8"))["features"][0]["properties"]["origin"] == "manual"

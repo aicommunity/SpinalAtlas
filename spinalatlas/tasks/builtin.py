@@ -7,6 +7,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ..core.segments import SEGMENTS
 from .base import Context, Task, register
 
 NEUN_NOTES = [
@@ -25,6 +26,9 @@ class Params(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+Segment = Literal[tuple(SEGMENTS)]
+
+
 class LevelParams(Params):
     name: str = Field("срез", title="Название", max_length=120)
     image: str = Field(..., title="Снимок", description="Путь внутри рабочего пространства", json_schema_extra={"format": "workspace-path"})
@@ -34,9 +38,14 @@ class LevelParams(Params):
     fraction_log_sd: float = Field(0.25, gt=0, le=2, title="Разброс доли серого вещества", description="Насколько слабо доля влияет на уровень. Между животными не измерен, 0,25 — допущение")
     min_mass: float = Field(0.5, ge=0, le=1, title="Порог отказа", description="Отказ, если на лучший сегмент и двух соседей приходится меньше")
     note: str = Field("", title="Примечание в отчёт", max_length=2000)
+    level_from: Optional[Segment] = Field(None, title="Уровень от", description="Если уровень известен из протокола. Остальные сегменты не рассматриваются")
+    level_to: Optional[Segment] = Field(None, title="Уровень до")
+    position: Optional[str] = Field(None, title="Вариант уровня", description="Позиция атласа, по которой строить карту. Пусто — выбирает программа", pattern=r"^(C[1-8]|T([1-9]|1[0-3])|L[1-7]|S[1-3]|Co[12])_[RMC]$")
 
     def level(self) -> dict:
-        return {"fraction_log_sd": self.fraction_log_sd, "min_mass": self.min_mass, "validation": LEVEL_NOTE}
+        ends = [s for s in (self.level_from, self.level_to) if s]
+        limit = {"limit": [ends[0], ends[-1]]} if ends else {}
+        return {"fraction_log_sd": self.fraction_log_sd, "min_mass": self.min_mass, "validation": LEVEL_NOTE, **limit}
 
 
 def _atlas_edits(ws: Path) -> list[str]:
@@ -55,14 +64,20 @@ class MyelinParams(LevelParams):
     quarter_turns: int = Field(0, **TURNS)
 
 
+def _said(res: dict) -> dict:
+    """Для списков: ограничен ли уровень человеком и не лежит ли срез набок."""
+    limit = res["level"].get("limit")
+    return ({"limit": limit} if limit else {}) | {k: res[k] for k in ("position", "turn_hint") if k in res}
+
+
 def run_myelin(p: MyelinParams, ctx: Context) -> dict:
     from ..core import pipeline
     r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "myelin", "um_per_px": p.um_per_px,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
-                             "candidates": p.candidates, "min_agreement": p.min_agreement, "note": p.note}, ctx.out, ctx.say)
+                             "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "note": p.note}, ctx.out, ctx.say)
     print(r["text"])
     lev = r["result"]["level"]
-    return {"report": "report.html", "text": r["text"], "level": lev["best_segment"], "refused": lev["refused"], "sure_share": r["result"]["sure_share"]}
+    return {"report": "report.html", "text": r["text"], "level": lev["best_segment"], "refused": lev["refused"], "sure_share": r["result"]["sure_share"], **_said(r["result"])}
 
 
 class NeuronParams(LevelParams):
@@ -87,11 +102,11 @@ def run_neurons(p: NeuronParams, ctx: Context) -> dict:
     r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "neun", "um_per_px": p.um_per_px,
                              "cells": str(ctx.path(p.cells)) if p.cells else None, "points": str(ctx.path(p.points)) if p.points else None,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
-                             "candidates": p.candidates, "min_agreement": p.min_agreement, "notes": notes}, ctx.out, ctx.say)
+                             "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "notes": notes}, ctx.out, ctx.say)
     print(r["text"])
     q = r["result"]
     return {"report": "report.html", "text": r["text"], "level": q["level"]["best_segment"], "refused": q["level"]["refused"],
-            "neurons": q["neurons"], "inside": q["inside"], "sure_share": q["sure_share"]}
+            "neurons": q["neurons"], "inside": q["inside"], "sure_share": q["sure_share"], **_said(q)}
 
 
 class CellParams(Params):

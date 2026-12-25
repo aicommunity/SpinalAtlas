@@ -168,3 +168,53 @@ def test_queue_of_the_previous_build_opens(ws):
     assert q.job(i)["extra"] == {} and q.by_section() == {}
     assert q.submit([{"type": "system.selftest", "params": {"seconds": 0}, "extra": {"repeat_of": i}}], "кто-то")[0]["extra"] == {"repeat_of": i}
     q.close()
+
+
+def test_wrong_answer_is_fixed_step_by_step(live, ws):
+    """Режим А целиком: программа подсказала поворот, человек поправил его, контур и уровень, карта пересчитана."""
+    c = live
+    img = synthetic.section("L4_M", "myelin", 3)[0]
+    io.imwrite(ws / "a.png", np.ascontiguousarray(np.rot90(img, -2)))
+    s = upload(c, ws / "a.png", stain="myelin").json()
+    sid = s["id"]
+    bad = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin", "params": {"candidates": 2}}).json()[0]["id"])
+    m = c.get(f"{A}/jobs/{bad['id']}/map").json()
+    assert m["turn_hint"] == 2 and bad["result"]["turn_hint"] == 2
+    meta = {k: s[k] for k in ("name", "stain", "um_per_px", "segment", "note")}
+    c.put(f"{A}/sections/{sid}", json={**meta, "quarter_turns": 2})
+    f = c.get(f"{A}/sections/{sid}/contour").json()
+    assert 10 < len(f["xy"]) < 400 and len(f["cord"]) > 10 and f["quarter_turns"] == 2
+    x, y = f["canal"]
+    assert c.put(f"{A}/sections/{sid}/gray", json={"xy": f["xy"], "canal": [x + 2, y], "quarter_turns": 2}).status_code == 200
+    r = c.post(f"{A}/jobs/{bad['id']}/again", json={"params": {"level_from": "L3", "level_to": "L5"}}).json()
+    good = finished(c, r["id"])
+    m = c.get(f"{A}/jobs/{good['id']}/map").json()
+    assert good["params"]["candidates"] == 2 and good["extra"] == {"after": bad["id"]}  # прочие параметры прежние
+    assert m["level"]["best_segment"] == "L4" and m["level"]["limit"] == ["L3", "L5"] and m["turn_hint"] is None
+    assert m["origin"] == {"cord": "image", "gray": "manual", "canal": "manual"} and m["quarter_turns"] == 2
+    assert {q["id"] for q in m["candidates"]} == set(m["regions"]) and m["width"] == img.shape[1]
+    png_ = c.get(f"{A}/jobs/{good['id']}/doubt.png?limit=0.9")
+    assert png_.headers["content-type"] == "image/png" and cv2.imdecode(np.frombuffer(png_.content, np.uint8), -1).shape[2] == 4
+    assert c.post(f"{A}/jobs/{bad['id']}/again", json={"params": {"gray": "x"}}).status_code == 422
+    assert c.post(f"{A}/jobs/{bad['id']}/again", json={"params": {"position": "Z9_M"}}).status_code == 422
+
+
+def test_neurons_marked_by_hand_replace_the_found(live, ws):
+    c = live
+    img, truth = synthetic.section("L5_M", "neun", 11)
+    io.imwrite(ws / "n.png", img)
+    sid = upload(c, ws / "n.png", stain="neun", um_per_px=4.0, quarter_turns=1).json()["id"]
+    assert c.get(f"{A}/sections/{sid}/contour").status_code == 409  # клеток ещё нет
+    pts = [{"x": q["x"], "y": q["y"], "sure": True} for q in truth["neurons"]]
+    c.put(f"{A}/sections/{sid}/points", json={"points": pts})
+    assert len(c.get(f"{A}/sections/{sid}/contour").json()["xy"]) > 10
+    j = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "neurons-from-points"}).json()[0]["id"])
+    m = c.get(f"{A}/jobs/{j['id']}/map").json()
+    assert m["count"] == len(pts) == len(m["neurons"]) and m["width"] == img.shape[0]
+    x, y = pts[0]["x"], pts[0]["y"]
+    assert m["neurons"][0]["at"] == pytest.approx([y, img.shape[1] - 1 - x], abs=0.2)
+    c.put(f"{A}/sections/{sid}/points", json={"points": pts[:-5], "base": 1})
+    assert [q["what"] for q in c.get(f"{A}/jobs/{j['id']}/inputs").json()["stale"]] == ["points"]
+    k = finished(c, c.post(f"{A}/jobs/{j['id']}/again", json={}).json()["id"])
+    assert k["result"]["neurons"] == len(pts) - 5
+    assert c.post(f"{A}/jobs/{j['id']}/again", json={"source": "cells"}).status_code == 409
