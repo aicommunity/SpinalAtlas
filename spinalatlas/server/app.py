@@ -14,6 +14,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .. import __version__
 from ..core.paths import init_workspace, learn_root
+from ..core.section_edit import NoBorders
 from ..learn.routes import PracticeError, make_router
 from ..orchestrator.secrets import internal_token
 from ..orchestrator.store import QueueError
@@ -88,6 +89,7 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
 
     for kind in (SectionError, EditError, QueueError, PracticeError):
         app.add_exception_handler(kind, _known)
+    app.add_exception_handler(NoBorders, lambda _, e: JSONResponse({"detail": str(e)}, status_code=409))
     app.add_exception_handler(AccountError, lambda _, e: JSONResponse({"detail": str(e)}, status_code=422))
     for part in (auth, projects, sections, jobs, atlas, access, system):
         app.include_router(part.router, prefix="/api/v1")

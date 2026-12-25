@@ -151,3 +151,36 @@ th{{font-weight:600;font-size:14px}}td i{{display:inline-block;width:14px;height
     p = out / "report.html"
     p.write_text(html, encoding="utf-8")
     return str(p)
+
+
+def edited(out, cfg, res, img, gray, made) -> str:
+    """Отчёт карты, границы которой правил человек: видно, что провёл он, а что перенесла программа."""
+    z = 1100 / img.shape[1]
+    v = cv2.resize(img, None, fx=z, fy=z, interpolation=cv2.INTER_AREA)
+    fill = v.copy()
+    for r in made["regions"]:
+        cv2.fillPoly(fill, [np.round(np.array(r["polygon"].exterior.coords) * z).astype(np.int32)], _bgr(COLORS[r["name"]]))
+    v = cv2.addWeighted(v, 0.45, fill, 0.55, 0)
+    for b in sorted(made["borders"], key=lambda b: b["origin"] == "manual"):
+        cv2.polylines(v, [np.round(b["line"] * z).astype(np.int32)], False, (91, 24, 194) if b["origin"] == "manual" else (20, 20, 20), 3 if b["origin"] == "manual" else 1, cv2.LINE_AA)
+    _draw(v, gray, z, (60, 170, 0), 2)
+    _names(v, made["regions"], z)
+    x0, y0, x1, y1 = (int(t * z) for t in gray.bounds)
+    v = v[max(0, y0 - 15):y1 + 15, max(0, x0 - 15):x1 + 15]
+    pct = lambda t: "—" if t is None else f"{100 * t:.0f} %"
+    mm, cells, m = "gray_mm2" in res, any("neurons" in r for r in res["regions"]), res["manual"]
+    rows = "".join(f"<tr><td><i style='background:{COLORS[r['name']]}'></i>{r['name']}{' — ' + FULL[r['name']] if r['name'] in FULL else ''}<td>{'правил человек' if r['manual'] else 'программа'}<td>{100 * r['area']:.1f} %"
+                   + (f"<td>{ru(r['area_mm2'], 3)}" if mm else "") + (f"<td>{r['neurons']}" if cells else "") + (f"<td>{ru(r['density_per_mm2'], 0)}" if mm and cells else "") + f"<td>{pct(r['sure'])}" for r in res["regions"])
+    L = res["level"]
+    html = f"""<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(cfg['id'])}: карта с правкой границ</title>
+<style>body{{font:16px/1.5 "Segoe UI",sans-serif;color:#222;background:#fff;max-width:1120px;margin:0 auto;padding:24px 16px}}h1{{font-size:26px;margin:0 0 4px}}h2{{font-size:19px;margin:34px 0 8px}}.lead{{font-size:18px}}
+img{{width:100%;height:auto;display:block;border:1px solid #ddd}}figure{{margin:0}}figcaption{{font-size:14px;color:#444;margin-top:6px}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:5px 18px 5px 0;border-bottom:1px solid #e3e3e3}}
+th{{font-size:14px}}td i{{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:1px solid #777}}li{{margin-bottom:6px}}</style>
+<h1>{escape(cfg['id'])}: карта пластин с правкой границ</h1>
+<p class="lead">Границы правил человек: {escape(m['author'] or 'имя не указано')}. Вручную проведено {pct(m['share'])} длины границ, остальные перенесены из атласа программой.</p>
+{told(res)}<figure>{_img(v, 'Карта пластин с правкой границ')}<figcaption>Толстые линии провёл человек, тонкие перенесены из атласа. Зелёная линия — край серого вещества.</figcaption></figure>
+<h2>Области</h2><table><tr><th>Область<th>Границы<th>Доля серого вещества{'<th>Площадь, мм²' if mm else ''}{'<th>Нейронов' if cells else ''}{'<th>Плотность, на мм²' if mm and cells else ''}<th>Согласны варианты программы{rows}</table>
+<h2>Ограничения</h2><ul><li>Уровень ({'не определён, ближе всего ' if L['refused'] else ''}{L['best_segment']}), контур{' и нейроны' if cells else ''} взяты из исходного расчёта {escape(m['base'])}.<li>Правка отражает суждение того, кто её сделал. Программа проверяет только то, что области замкнуты и подписаны.<li>Границы, которых человек не касался, по-прежнему предположение программы: они перенесены из атласа по форме контура.</ul></html>"""
+    p = out / "report.html"
+    p.write_text(html, encoding="utf-8")
+    return str(p)

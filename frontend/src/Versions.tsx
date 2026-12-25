@@ -6,7 +6,7 @@ import { Button, useLoad, useNotice } from './ui';
 interface Row { revision: number; author: string | null; updated_at: number | null; note: string; count: number }
 
 /** История разметки: любую сохранённую версию можно открыть и сохранить как новую. Прежние при этом не пропадают. */
-export function Versions<V>({ section, kind, current, onPick }: { section: string; kind: 'gray' | 'points'; current: number; onPick: (v: V) => void }) {
+export function Versions<V>({ section, kind, current, onPick }: { section: string; kind: 'gray' | 'points' | 'borders'; current: number; onPick: (v: V) => void }) {
   const t = useT();
   const { fail } = useNotice();
   const [open, setOpen] = useState(false);

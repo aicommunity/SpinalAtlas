@@ -109,6 +109,33 @@ def run_neurons(p: NeuronParams, ctx: Context) -> dict:
             "neurons": q["neurons"], "inside": q["inside"], "sure_share": q["sure_share"], **_said(q)}
 
 
+FILE = {"format": "workspace-path"}
+
+
+class BorderParams(Params):
+    name: str = Field("срез", title="Название", max_length=120)
+    image: str = Field(..., title="Снимок", json_schema_extra=FILE)
+    um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель")
+    quarter_turns: int = Field(0, **TURNS)
+    min_agreement: float = Field(0.7, gt=0.3, le=1, title="Порог уверенной метки")
+    base: str = Field(..., title="Исходный расчёт", pattern=r"^[a-z0-9]{1,32}$")
+    geometry: str = Field(..., title="Карта исходного расчёта", json_schema_extra=FILE)
+    numbers: str = Field(..., title="Числа исходного расчёта", json_schema_extra=FILE)
+    neurons: Optional[str] = Field(None, title="Нейроны исходного расчёта", json_schema_extra=FILE)
+    borders: str = Field(..., title="Границы, проведённые человеком", json_schema_extra=FILE)
+
+
+def run_borders(p: BorderParams, ctx: Context) -> dict:
+    from ..core import io, section_edit
+    files = {k: str(ctx.path(getattr(p, k))) if getattr(p, k) else None for k in ("image", "geometry", "numbers", "neurons", "borders")}
+    cfg = {"id": p.name, "um_per_px": p.um_per_px, "quarter_turns": p.quarter_turns, "min_agreement": p.min_agreement, "base": p.base, **files}
+    r = section_edit.run(cfg, io.stamp(ctx.out, cfg), ctx.say)
+    print(r["text"])
+    q = r["result"]
+    return {"report": "report.html", "text": r["text"], "level": q["level"]["best_segment"], "refused": q["level"]["refused"], "sure_share": q["sure_share"], "manual_share": q["manual"]["share"],
+            **({"neurons": q["neurons"], "inside": q["inside"]} if p.neurons else {}), **_said(q)}
+
+
 class CellParams(Params):
     image: str = Field(..., title="Снимок", json_schema_extra={"format": "workspace-path"})
     cellpose_size: float = Field(45, gt=4, le=300, title="Диаметр клетки для Cellpose, пиксели")
@@ -183,6 +210,8 @@ register(Task("cells.segment", "Поиск нейронов", "Cellpose и StarD
               inputs=lambda p, ws: [p.image], needs=("nets",), keep_inputs=True))
 register(Task("section.neurons", "Нейроны по пластинам", "Уровень, пластины и таблица нейронов на снимке NeuN", NeuronParams, run_neurons,
               inputs=lambda p, ws: [p.image, *(q for q in (p.cells, p.points, p.gray) if q), *([p.atlas] if p.atlas else _atlas_edits(ws))], keep_inputs=True))
+register(Task("section.borders", "Карта с правкой границ", "Области, площади и нейроны по границам, которые человек передвинул на срезе", BorderParams, run_borders,
+              inputs=lambda p, ws: [p.image, p.geometry, p.numbers, p.borders, *([p.neurons] if p.neurons else [])], keep_inputs=True))
 register(Task("check.run", "Проверка качества", "Повторяет проверку и сравнивает показатели с заданными пределами", CheckParams, run_check, remote=False, max_attempts=1))
 register(Task("atlas.rebuild", "Пересборка правок атласа", "Заново собирает области из линий, сохранённых пользователями", RebuildParams, run_rebuild, remote=False, hidden=True))
 register(Task("system.selftest", "Самопроверка", "Ничего не считает: показывает, что очередь и вычислитель работают", SelftestParams, run_selftest,

@@ -11,7 +11,7 @@ import numpy as np
 from shapely.geometry import Polygon, mapping
 
 from . import assign, atlas, harnie, io, level, measure, neurons, orient, regions, register, report, segment
-from .pipeline import estimate_level, mask_polygon, pick, poly_map, silent, told
+from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, silent, told
 
 OUT = "вне серого вещества"
 
@@ -141,6 +141,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     fs = [{"type": "Feature", "geometry": mapping(gm), "properties": {"name": "gray_matter", "origin": trace["origin"], "status": trace["status"]}}]
     fs += [{"type": "Feature", "geometry": mapping(r["polygon"]), "properties": {"name": r["name"], "origin": "atlas", "side": r["side"], "candidate": i, "weight": w}}
            for i, w in zip(traced, weights) for r in maps[i]]
+    fs += [feat(poly_map(halves[side], fr.to_image), name="half", side=side) for side, fr in frames.items()]
     (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px повёрнутого снимка", "quarter_turns": cfg["quarter_turns"],
                                                       "features": fs}, ensure_ascii=False), encoding="utf-8")
     names = [n for n in [*regions.ORDER, OUT] if any(r["region"] == n for r in rows)]

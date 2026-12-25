@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { post, put, url, type Inputs, type Job, type ResultMap, type Section, type SectionMeta, type XY } from '../api';
 import { Canvas, type Pointer } from '../Canvas';
-import { dist, inside, path } from '../geometry';
+import { dist, path } from '../geometry';
 import { num, percent, useT, type Key, type T } from '../i18n';
 import { Button, Dialog, useNotice } from '../ui';
 import { Limits, type Range } from './Limits';
@@ -23,7 +23,7 @@ export function MiniMap({ map, section }: { map: ResultMap; section: Section }) 
   return <svg className="photo minimap" viewBox={`0 0 ${map.width} ${map.height}`} role="img" aria-label={section.name}>
     <image href={url(`/sections/${section.id}/image?width=1200&turns=${map.quarter_turns}`)} width={map.width} height={map.height} preserveAspectRatio="none" />
     {regions.map((r, i) => <path key={i} d={shapeOf(r.rings)} fill={color[r.name]} fillOpacity={0.45} fillRule="evenodd" className="border" />)}
-    {regions.map((r, i) => { const [x, y] = inside(r.rings[0]); return <text key={i} x={x} y={y} fontSize={size} strokeWidth={size / 5} className="region-name">{r.name}</text>; })}</svg>;
+    {regions.map((r, i) => { const [x, y] = r.at; return <text key={i} x={x} y={y} fontSize={size} strokeWidth={size / 5} className="region-name">{r.name}</text>; })}</svg>;
 }
 
 type Spot = { kind: 'cell'; i: number } | { kind: 'place'; at: XY };
@@ -40,7 +40,7 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
   const name = useMemo(() => Object.fromEntries(map.names.map((n) => [n.name, n])), [map]);
   const regions = map.regions[variant] ?? [];
   const limit = Number(job.params.min_agreement ?? 0.7);
-  const shapes = useMemo(() => regions.map((r) => ({ ...r, d: shapeOf(r.rings), label: inside(r.rings[0]) })), [regions]);
+  const shapes = useMemo(() => regions.map((r) => ({ ...r, d: shapeOf(r.rings), label: r.at })), [regions]);
   const click = (p: Pointer) => {
     if (ruler) { setLine((l) => (l.length === 1 ? [...l, p.at] : [p.at])); return; }
     let best = -1, d = 9 / p.k;
@@ -53,7 +53,8 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
     <Canvas width={map.width} height={map.height} image={url(`/sections/${section.id}/image?width=4000&turns=${map.quarter_turns}`)} photo={photo / 100} cursor={ruler ? 'crosshair' : 'default'} onClick={click}>{(v) => <>
       {layers.fill && shapes.map((r, i) => <path key={i} d={r.d} fill={name[r.name]?.color} fillOpacity={0.45} fillRule="evenodd" />)}
       {layers.doubt && map.doubt && <image href={url(`/jobs/${job.id}/doubt.png?limit=${limit}`)} width={map.width} height={map.height} preserveAspectRatio="none" />}
-      {layers.lines && shapes.map((r, i) => <path key={i} d={r.d} className={r.origin === 'manual' ? 'border border-own' : 'border'} />)}
+      {layers.lines && shapes.map((r, i) => <path key={i} d={r.d} className="border" />)}
+      {layers.lines && variant === map.candidates[0].id && map.hand.map((q, i) => <path key={i} d={path(q)} className="border border-own" />)}
       {layers.contour && <><path d={shapeOf(map.cord)} className="border border-cord" /><path d={shapeOf(map.gray)} className="border border-gray" />
         {map.canal && <circle cx={map.canal[0]} cy={map.canal[1]} r={5 / v.k} className="canal" />}</>}
       {layers.cells && map.neurons.map((q, i) => <circle key={q.id} cx={q.at[0]} cy={q.at[1]} r={(spot?.kind === 'cell' && spot.i === i ? 7 : 4) / v.k} fill={q.sure ? name[q.region]?.color ?? '#000' : 'none'} stroke={q.sure ? '#222' : name[q.region]?.color ?? '#000'} className="neuron" />)}
@@ -88,10 +89,10 @@ function SpotCard({ spot, map, name }: { spot: Spot; map: ResultMap; name: Recor
 export function RegionTable({ map }: { map: ResultMap }) {
   const t = useT();
   const color = Object.fromEntries(map.names.map((n) => [n.name, n]));
-  const cells = map.table.some((r) => r.neurons != null), mm = map.gray_mm2 != null;
-  return <div className="scroll"><table><thead><tr><th>{t('result.region')}</th>{cells && <th>{t('result.count')}</th>}<th>{t('result.areaShare')}</th>{mm && <th>{t('result.area')}</th>}{mm && cells && <th>{t('result.density')}</th>}<th>{t('result.sure')}</th></tr></thead>
+  const cells = map.table.some((r) => r.neurons != null), mm = map.gray_mm2 != null, hand = !!map.manual;
+  return <div className="scroll"><table><thead><tr><th>{t('result.region')}</th>{cells && <th>{t('result.count')}</th>}<th>{t('result.areaShare')}</th>{mm && <th>{t('result.area')}</th>}{mm && cells && <th>{t('result.density')}</th>}<th>{t('result.sure')}</th>{hand && <th>{t('result.borders')}</th>}</tr></thead>
     <tbody>{map.table.map((r) => <tr key={r.name}><td><i className="swatch" style={{ background: color[r.name]?.color ?? '#000' }} />{r.name}{color[r.name]?.title && ` — ${color[r.name].title}`}</td>
-      {cells && <td>{r.neurons}</td>}<td>{r.area == null || !color[r.name] ? '—' : percent(r.area)}</td>{mm && <td>{r.area_mm2 == null ? '—' : num(r.area_mm2, 3)}</td>}{mm && cells && <td>{r.density_per_mm2 == null ? '—' : num(Math.round(r.density_per_mm2))}</td>}<td>{percent(r.sure)}</td></tr>)}</tbody></table></div>;
+      {cells && <td>{r.neurons}</td>}<td>{r.area == null || !color[r.name] ? '—' : percent(r.area)}</td>{mm && <td>{r.area_mm2 == null ? '—' : num(r.area_mm2, 3)}</td>}{mm && cells && <td>{r.density_per_mm2 == null ? '—' : num(Math.round(r.density_per_mm2))}</td>}<td>{r.sure == null ? '—' : percent(r.sure)}</td>{hand && <td>{t(r.manual ? 'result.byHuman' : 'result.byProgram')}</td>}</tr>)}</tbody></table></div>;
 }
 
 /** Что задал человек, что изменилось после расчёта, что подозрительно. */
@@ -102,6 +103,7 @@ export function Warnings({ map, inputs, onFix }: { map: ResultMap; inputs?: Inpu
     {map.turn_hint && <p className="warning">{t('result.turn', { v: t(`turn.${map.turn_hint}` as Key) })}{fix}</p>}
     {inputs?.stale && inputs.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.stale) })}{fix}</p>}
     {L.limit && <p className="note">{t('result.limited', { v: L.limit[0] === L.limit[1] ? L.limit[0] : `${L.limit[0]}–${L.limit[1]}`, free: L.unlimited!.best_segment, p: percent(L.unlimited!.mass_within_1) })}</p>}
+    {map.manual && <p className="note">{t('result.manual', { who: map.manual.author ?? '', p: percent(map.manual.share) })}{map.manual.note && ` ${t('result.why', { v: map.manual.note })}`} <Link to={`/jobs/${map.manual.base}`}>{t('repeat.first')}</Link></p>}
     {map.position && <p className="note">{t('result.chosen', { v: map.candidates[0].title })}</p>}
     {inputs?.repeat && <p className={inputs.repeat.numbers ? 'note' : 'warning'}>{t(inputs.repeat.same ? 'repeat.same' : inputs.repeat.numbers ? 'repeat.numbers' : 'repeat.differs', { files: inputs.repeat.files.join(', ') })} <Link to={`/jobs/${inputs.repeat_of}`}>{t('repeat.first')}</Link></p>}
   </>;
@@ -115,9 +117,10 @@ export function Fix({ job, map, section, onClose }: { job: Job; map: ResultMap; 
   const [turns, setTurns] = useState(section.quarter_turns);
   const [range, setRange] = useState<Range>(() => (map.level.limit ? { from: map.level.limit[0], to: map.level.limit[1] } : null));
   const [position, setPosition] = useState(map.position ?? '');
-  const [source, setSource] = useState<'cells' | 'points'>(job.params.points ? 'points' : 'cells');
+  const [source, setSource] = useState<'cells' | 'points'>(job.params.points || !job.params.cells ? 'points' : 'cells');
+  const [mode, setMode] = useState<'a' | 'b'>(map.manual ? 'b' : 'a');
   const [busy, setBusy] = useState(false);
-  const neun = job.type === 'section.neurons';
+  const neun = map.neurons.length > 0;
   const start = async () => {
     setBusy(true);
     try {
@@ -130,8 +133,9 @@ export function Fix({ job, map, section, onClose }: { job: Job; map: ResultMap; 
     } catch (e) { fail(e); setBusy(false); }
   };
   const step = (title: string, body: ReactNode) => <section className="fix-step"><h3>{title}</h3>{body}</section>;
-  return <Dialog title={t('fix.title')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" disabled={busy} onClick={() => void start()}>{t('fix.start')}</Button></>}>
-    <p className="hint">{t('fix.about')}</p>
+  return <Dialog title={t('fix.title')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button>{mode === 'a' ? <Button kind="main" disabled={busy} onClick={() => void start()}>{t('fix.start')}</Button> : <Button kind="main" onClick={() => go(`/jobs/${job.id}/borders`)}>{t('fix.openBorders')}</Button>}</>}>
+    <fieldset className="choices"><legend>{t('fix.how')}</legend>{(['a', 'b'] as const).map((m) => <label key={m} className="choice"><input type="radio" name="mode" checked={mode === m} onChange={() => setMode(m)} /><span><strong>{t(`fix.mode.${m}` as Key)}</strong><br /><span className="hint">{t(`fix.mode.${m}.about` as Key)}</span></span></label>)}</fieldset>
+    {mode === 'a' && <>
     {step(t('fix.turn'), <div className="turns" role="radiogroup" aria-label={t('fix.turn')}>{[0, 1, 2, 3].map((n) => <button type="button" key={n} role="radio" aria-checked={turns === n} className={turns === n ? 'turn turn-on' : 'turn'} onClick={() => setTurns(n)}>
       <img src={url(`/sections/${section.id}/image?width=240&turns=${n}`)} alt="" /><span>{n * 90}°{map.turn_hint && (map.quarter_turns + map.turn_hint) % 4 === n ? `, ${t('fix.likely')}` : ''}</span></button>)}</div>)}
     {step(t('fix.contour'), <p>{t(section.has_gray ? 'fix.contourOwn' : 'fix.contourAuto')} <Link to={`/sections/${section.id}/gray?result=${job.id}`}>{t('fix.contourEdit')}</Link></p>)}
@@ -140,7 +144,7 @@ export function Fix({ job, map, section, onClose }: { job: Job; map: ResultMap; 
       <label className="check"><input type="radio" name="source" checked={source === 'points'} disabled={!section.has_points} onChange={() => setSource('points')} /> {t('fix.cellsMine')}</label></>)}
     {step(t('fix.level'), <Limits value={range} onChange={setRange} />)}
     {step(t('fix.variant'), <><label className="check"><input type="radio" name="position" checked={!position} onChange={() => setPosition('')} /> {t('fix.variantAuto')}</label>
-      {map.candidates.map((c) => <label className="check" key={c.id}><input type="radio" name="position" checked={position === c.id} onChange={() => setPosition(c.id)} /> {c.title}, {percent(c.probability)}</label>)}</>)}
+      {map.candidates.map((c) => <label className="check" key={c.id}><input type="radio" name="position" checked={position === c.id} onChange={() => setPosition(c.id)} /> {c.title}, {percent(c.probability)}</label>)}</>)}</>}
   </Dialog>;
 }
 

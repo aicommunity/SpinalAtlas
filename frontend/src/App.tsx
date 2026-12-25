@@ -5,6 +5,7 @@ import { I18n, useT, type Key } from './i18n';
 import { AccessPage } from './pages/Access';
 import { AccountPage } from './pages/Account';
 import { AtlasEditor } from './pages/AtlasEditor';
+import { BordersPage } from './pages/Borders';
 import { AtlasPage } from './pages/Atlas';
 import { ChecksPage } from './pages/Checks';
 import { ConnectionsPage } from './pages/Connections';
@@ -83,7 +84,7 @@ const router = createBrowserRouter([{
     { path: '/', element: <Home /> }, { path: '/projects', element: <ProjectsPage /> }, { path: '/projects/:pid', element: <ProjectPage /> }, { path: '/projects/:pid/sections', element: <ProjectSectionsPage /> },
     { path: '/sections', element: <Navigate to="/projects" replace /> }, { path: '/sections/:id', element: <SectionPage /> },
     { path: '/sections/:id/gray', element: <GrayPage /> }, { path: '/sections/:id/points', element: <PointsPage /> },
-    { path: '/jobs', element: <JobsPage /> }, { path: '/jobs/:id', element: <JobPage /> }, { path: '/atlas', element: <AtlasPage /> }, { path: '/atlas/:id', element: <AtlasEditor /> },
+    { path: '/jobs', element: <JobsPage /> }, { path: '/jobs/:id', element: <JobPage /> }, { path: '/jobs/:id/borders', element: <BordersPage /> }, { path: '/atlas', element: <AtlasPage /> }, { path: '/atlas/:id', element: <AtlasEditor /> },
     { path: '/learn', element: <LearnPage /> }, { path: '/learn/:id', element: <LessonPage /> }, { path: '/checks', element: <ChecksPage /> }, { path: '/workers', element: <WorkersPage /> }, { path: '/connections', element: <ConnectionsPage /> },
     { path: '/users', element: <UsersPage /> }, { path: '/access', element: <AccessPage /> }, { path: '/logs', element: <LogsPage /> }, { path: '/account', element: <AccountPage /> }, { path: '*', element: <Missing /> },
   ],

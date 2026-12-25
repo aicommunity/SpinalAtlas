@@ -127,6 +127,10 @@ def turned(img: np.ndarray, quarter: int) -> np.ndarray:
     return np.ascontiguousarray(np.rot90(img, quarter % 4)) if quarter % 4 else img
 
 
+def feat(g, **p) -> dict:
+    return {"type": "Feature", "geometry": mapping(g), "properties": p}
+
+
 def told(cfg: dict, hint: int) -> dict:
     """Чего в обычном результате нет: выбор человека и предупреждение о повороте."""
     return ({"position": cfg["position"]} if cfg.get("position") else {}) | ({"turn_hint": hint} if hint else {})
@@ -176,12 +180,13 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     gm_px, cord_px = Polygon(trace["xy"]).buffer(0) if trace else mask_polygon(s["gm"], k), mask_polygon(s["cord"], k)
     if trace and trace.get("cord"):
         cord_px = Polygon(trace["cord"]).buffer(0)
-    maps, reg = {i: [] for i in traced}, {}
+    maps, reg, halves = {i: [] for i in traced}, {}, []
     for step, side in enumerate(("left", "right")):
         say(0.45 + 0.2 * step, "Совмещение с атласом")
         fr = Frame(s["canal"], tilt, side, k)
         target = poly_map(gm_px, fr.to_half).buffer(0).intersection(box(0, -1e5, 1e5, 1e5))
         target = max(getattr(target, "geoms", [target]), key=lambda g: g.area)
+        halves.append(feat(poly_map(target, fr.to_image), name="half", side=side))
         for i in traced:
             regs = regions.load(i, edits)
             body = regions.main_body(at[i]["gray_matter"], regs)
@@ -211,17 +216,16 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
             stats.append({"name": n, "level": regions.level_of(n), "area": float(a.sum() / inside.sum()), "sure": float((sure & a).sum() / a.sum())})
     size = measure.add(stats, "area", gm_px.area, cfg.get("um_per_px"))
 
-    # Файлы
+    # Файлы. Половины серого вещества нужны, чтобы человек мог двигать границы пластин на срезе
     for n, m in (("cord", s["cord"]), ("gray_matter", s["gm"])):
         io.imwrite(out / f"mask_{n}.tif", cv2.resize(m * 255, img.shape[1::-1], interpolation=cv2.INTER_NEAREST))
     io.imwrite(out / "labels.tif", (lab + 1).astype(np.uint8))
     io.imwrite(out / "agreement.tif", (agree * 255).astype(np.uint8))
-    feat = lambda g, **p: {"type": "Feature", "geometry": mapping(g), "properties": p}
     canal_px = (np.array(s["canal"]) / k).tolist()
     fs = [feat(cord_px, name="cord", origin="manual" if trace and trace.get("cord") else "image"), feat(gm_px, name="gray_matter", origin="manual" if trace else "image"),
           {"type": "Feature", "geometry": {"type": "Point", "coordinates": canal_px}, "properties": {"name": "canal", "origin": "manual" if trace and trace.get("canal") else "image"}}]
     fs += [feat(r["polygon"], name=r["name"], level=r["level"], origin="atlas", side=r["side"], candidate=i, weight=weights[i],
-                virtual_border=r["virtual_border"], atlas_status=r["status"]) for i in traced for r in maps[i]]
+                virtual_border=r["virtual_border"], atlas_status=r["status"]) for i in traced for r in maps[i]] + halves
     (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px повёрнутого снимка" if cfg.get("quarter_turns") else "px", "quarter_turns": cfg.get("quarter_turns", 0), "features": fs}, ensure_ascii=False), encoding="utf-8")
     io.write_json(out / "transforms.json", reg)
     res = {"id": cfg["id"], "canal_px": canal_px, "tilt_deg": tilt, "symmetry": symmetry, "fraction": float(s["gm"].sum() / s["cord"].sum()),

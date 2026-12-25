@@ -226,6 +226,52 @@ def test_mode_a_fixes_a_wrong_map(local, page, tmp_path):
     expect(page.get_by_text("Версия 1")).to_be_visible()
 
 
+def test_mode_b_moves_a_border(local, page, tmp_path):
+    """Границу двигают мышью на снимке: таблица меняется, в результате видно, что провёл человек, правку можно найти в истории."""
+    _, url = local
+    io.imwrite(tmp_path / "b.png", synthetic.section("L5_M", "myelin", 41)[0])
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("b.png", (tmp_path / "b.png").read_bytes())}, data={"meta": '{"name": "Для границ", "stain": "myelin", "um_per_px": 4}'}).json()
+    j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 2}}).json()[0]
+    page.goto(f"{url}/jobs/{j['id']}")
+    page.get_by_role("button", name="Исправить", exact=True).click(timeout=60000)
+    page.get_by_role("radio", name=re.compile("Двигать границы на срезе")).check()
+    shot(page, "fix_mode")
+    page.get_by_role("button", name="Перейти к границам").click()
+    expect(page.get_by_text("Замечаний нет")).to_be_visible()
+    expect(page.get_by_role("button", name="Пересчитать")).to_be_disabled()  # ничего не изменено
+    # самая широкая граница: точка на её середине в координатах экрана
+    at = page.evaluate("""() => {
+        const all = [...document.querySelectorAll('.border-lines')].map((e) => [e, e.getBoundingClientRect()]);
+        const e = all.sort((a, b) => b[1].width / (1 + b[1].height) - a[1].width / (1 + a[1].height))[0][0];
+        const p = e.getPointAtLength(e.getTotalLength() / 2).matrixTransform(e.getScreenCTM());
+        return [p.x, p.y];
+    }""")
+    page.mouse.click(*at)
+    expect(page.locator(".border-lines.picked")).to_have_count(1)
+    page.mouse.click(*at)  # ещё один щелчок вставляет точку, если её здесь не было
+    v = page.evaluate("""([x, y]) => { const q = [...document.querySelectorAll('.vertex')].map((e) => { const b = e.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; });
+        return q.sort((a, b) => Math.hypot(a[0] - x, a[1] - y) - Math.hypot(b[0] - x, b[1] - y))[0]; }""", at)
+    page.mouse.move(*v)
+    page.mouse.down()
+    page.mouse.move(v[0], v[1] + 5, steps=3)
+    page.mouse.move(v[0], v[1] + 9, steps=3)
+    page.mouse.up()
+    expect(page.locator(".border-lines.border-own")).to_have_count(1)
+    expect(page.get_by_text(re.compile("Проведено человеком: [1-9]"))).to_be_visible()
+    page.get_by_label("Почему сдвинуто").fill("край виден на снимке")
+    shot(page, "borders")
+    page.get_by_role("button", name="Пересчитать").click()
+    note = page.locator(".note", has_text="Границы правил человек")
+    expect(note).to_contain_text("край виден на снимке", timeout=60000)
+    expect(page.get_by_role("cell", name="правил человек").first).to_be_visible()
+    expect(page.locator(".result .border-own")).to_have_count(1)
+    shot(page, "result_manual")
+    page.get_by_role("button", name="Повторить").click()
+    expect(page.get_by_text("Результат совпал с исходным полностью")).to_be_visible(timeout=60000)
+    page.goto(f"{url}/sections/{s['id']}")
+    expect(page.get_by_role("link", name="Для границ: карта с правкой границ").first).to_be_visible()
+
+
 def test_network_page_before_opening(local, page):
     """Сеть не открывается без пароля. Само открытие проверяется в tests/system и в приёмке: здесь адрес не меняется."""
     _, url = local

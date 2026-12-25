@@ -72,17 +72,18 @@ export interface Job {
 export interface ResultMap {
   quarter_turns: number; width: number; height: number; gray: XY[][]; cord: XY[][]; canal: XY | null; origin: Partial<Record<'gray' | 'cord' | 'canal', string>>;
   candidates: { id: string; title: string; probability: number; weight: number }[];
-  regions: Record<string, { name: string; side: string; origin: string; rings: XY[][] }[]>;
+  regions: Record<string, { name: string; side: string; origin: string; rings: XY[][]; at: XY }[]>;
   level: { best_segment: string; mass_within_1: number; refused: boolean; limit: [string, string] | null; unlimited: { best_segment: string; mass_within_1: number } | null; top: [string, number][] };
-  table: { name: string; area: number | null; area_mm2?: number; density_per_mm2?: number | null; neurons?: number; sure: number }[];
+  table: { name: string; area: number | null; area_mm2?: number; density_per_mm2?: number | null; neurons?: number; sure: number | null; manual?: boolean }[];
   sure_share: number; gray_mm2: number | null; um_per_px: number | null; position: string | null; turn_hint: 1 | 2 | 3 | null; count: number | null; inside: number | null; auto_contour_dice: number | null; fraction: number | null;
   neurons: { id: number; at: XY; region: string; weight: number; other: string; other_weight: number; sure: boolean; source: string; area_px: string | null }[];
   names: { name: string; color: string; title: string; group: string }[]; doubt: boolean;
+  hand: XY[][]; manual: { share: number; author: string | null; at: number | null; note: string; base: string } | null;
 }
 export interface Comparison { same: boolean; numbers: boolean; files: string[]; inputs: string[]; params: { what: string; a: unknown; b: unknown }[] }
 export interface Inputs {
   recorded: { type: string; params: Record<string, unknown>; files: Record<string, { path: string | null; sha256: string; copy?: string }>; program: { version: string; build: string } } | null;
-  stale: { what: 'quarter_turns' | 'um_per_px' | 'gray' | 'points' | 'atlas'; positions?: string[] }[] | null; repeat_of: string | null; repeat: Comparison | null;
+  stale: { what: 'quarter_turns' | 'um_per_px' | 'gray' | 'points' | 'atlas' | 'borders'; positions?: string[] }[] | null; repeat_of: string | null; repeat: Comparison | null;
 }
 export interface JsonSchema {
   type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]; anyOf?: JsonSchema[]; const?: unknown;

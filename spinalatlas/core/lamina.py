@@ -91,8 +91,11 @@ def faces(gray: Polygon, lines: list[np.ndarray]) -> list[Polygon]:
     return [f for f in polygonize(unary_union([gray.exterior, *fixed])) if gray.contains(f.representative_point()) and f.area > MIN_FACE_MM2]
 
 
-def regions(gray: Polygon, lines: list[np.ndarray], labels: list[tuple[str, tuple[float, float]]]) -> tuple[list[dict], list[str]]:
-    """Области с именами и список проблем: без имени, с двумя именами, подпись вне областей."""
+def regions(gray: Polygon, lines: list[np.ndarray], labels: list[tuple[str, tuple[float, float]]], sliver: float = SLIVER_MM2) -> tuple[list[dict], list[str]]:
+    """Области с именами и список проблем: без имени, с двумя именами, подпись вне областей.
+
+    sliver — область без подписи меньше этой площади, мм², отходит соседу.
+    """
     fs, names, problems = faces(gray, lines), {}, []
     for name, xy in labels:
         k = next((i for i, f in enumerate(fs) if f.contains(Point(xy))), None)
@@ -100,7 +103,7 @@ def regions(gray: Polygon, lines: list[np.ndarray], labels: list[tuple[str, tupl
             problems.append(f"подпись {name} не попала ни в одну область")
         else:
             names.setdefault(k, set()).add(name)
-    for k in [k for k, f in enumerate(fs) if k not in names and f.area < SLIVER_MM2]:
+    for k in [k for k, f in enumerate(fs) if k not in names and f.area < sliver]:
         near = max((j for j in range(len(fs)) if j != k and fs[j] is not None), key=lambda j: fs[j].buffer(1e-6).intersection(fs[k].exterior).length)
         merged = unary_union([fs[near].buffer(1e-6), fs[k].buffer(1e-6)]).buffer(-1e-6)
         if merged.geom_type == "Polygon":

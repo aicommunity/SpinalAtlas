@@ -7,17 +7,20 @@ import zipfile
 from pathlib import Path
 from typing import Any, Literal, Optional
 
+import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from ...core import evals
+from ...core import evals, report, section_edit
 from ...core.paths import use_workspace
+from ...core.regions import ORDER
 from ...orchestrator.store import QueueError, inside
 from .. import view
 from ..access import RANK, observer, researcher
+from ..sections import rotate
 
 router = APIRouter()
 # Отчёт — готовая страница. Показывается без скриптов и без доступа к сеансу пользователя
@@ -115,11 +118,17 @@ async def again(request: Request, job_id: str, body: Again, user: dict = Depends
     """Режим А: тот же расчёт на нынешних контуре, повороте, масштабе и правках атласа."""
     st = request.app.state
     j = await st.queue.call("GET", f"/jobs/{_id(job_id)}")
-    if j["state"] != "done" or j["type"] not in ("section.myelin", "section.neurons"):
+    if j["state"] != "done" or j["type"] not in ("section.myelin", "section.neurons", "section.borders"):
         raise HTTPException(409, "пересчитать можно только готовую карту пластин")
     if set(body.params) & {"image", "gray", "atlas", "cells", "points"}:
         raise HTTPException(422, "файлы входов выбирает программа")
     s = st.sections.get(j["section"])
+    if j["type"] == "section.borders":
+        first = await st.queue.call("GET", f"/jobs/{j['params']['base']}")
+        rest = [q for q in st.results.stale(first["id"], s) or [] if q["what"] != "um_per_px"]
+        if not rest and not body.params and not body.source and (st.sections.annotation(s["id"], "borders") or {}).get("job") == first["id"]:
+            return (await st.queue.call("POST", "/jobs", {"items": [st.results.with_borders(first, s)], "created_by": user["name"]}))[0]
+        j = first  # изменилось то, на чём стоит правка: сначала новая карта, затем правку можно перенести на неё
     p = {k: v for k, v in {**j["params"], **body.params}.items() if v is not None}
     p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot()}
     item = {"type": j["type"], "title": st.sections.title(s, j["type"]), "section": s["id"]}
@@ -133,6 +142,83 @@ async def again(request: Request, job_id: str, body: Again, user: dict = Depends
                 raise HTTPException(409, "в этом расчёте нейроны отмечены человеком, найденных программой нет")
             item["depends_on"] = [j["params"]["cells"].split("/")[1]]
     return (await st.queue.call("POST", "/jobs", {"items": [{**item, "params": p, "extra": {"after": job_id}}], "created_by": user["name"]}))[0]
+
+
+class Borders(BaseModel):
+    """Границы пластин на срезе, в пикселях повёрнутого снимка."""
+    lines: list[list[tuple[float, float]]] = Field(..., max_length=2000)
+    labels: list[tuple[str, float, float]] = Field(..., max_length=1000)
+    note: str = Field("", max_length=1000)
+    base: Optional[int] = None
+
+
+async def _edited(request: Request, job_id: str) -> tuple[dict, dict]:
+    """Исходный расчёт правки и его срез."""
+    st = request.app.state
+    j = await st.queue.call("GET", f"/jobs/{_id(job_id)}")
+    if j["state"] != "done" or not j["type"].startswith("section."):
+        raise HTTPException(409, "границы можно править только на готовой карте")
+    if (first := st.results.base(j)) != j["id"]:
+        j = await st.queue.call("GET", f"/jobs/{first}")
+    return j, st.sections.get(j["section"])
+
+
+def _shown(made: dict) -> dict:
+    color = lambda n: report.COLORS.get(n, "#888888")
+    return {"problems": made["problems"], "spots": made["spots"], "changed": made["changed"], "manual_share": made["manual_share"],
+            "regions": [{"name": r["name"], "color": color(r["name"]), "title": report.FULL.get(r["name"], ""), "origin": r["origin"], "polygon": np.round(np.array(r["polygon"].exterior.coords), 1).tolist()}
+                        for r in sorted(made["regions"], key=lambda r: -r["polygon"].area)]}
+
+
+def _named(labels: list) -> list:
+    if wrong := {n for n, *_ in labels} - set(ORDER):
+        raise HTTPException(422, f"неизвестное имя области: {', '.join(sorted(wrong))}")
+    return labels
+
+
+@router.get("/jobs/{job_id}/borders", dependencies=[Depends(observer)])
+async def borders(request: Request, job_id: str):
+    """Режим Б: линии и подписи для правки. Прежняя правка другого расчёта сама не применяется, её можно перенести."""
+    st = request.app.state
+    first, s = await _edited(request, job_id)
+    base = await run_in_threadpool(st.results.borders, first["id"])
+    turns = first["params"].get("quarter_turns", 0)
+    start, saved = section_edit.drawing(base), st.sections.annotation(s["id"], "borders")
+    own = saved if saved and saved["job"] == first["id"] else None
+    other = None
+    if saved and not own:
+        w, h = (s["width"], s["height"]) if saved["quarter_turns"] % 2 == 0 else (s["height"], s["width"])
+        move = lambda q: rotate(q, turns - saved["quarter_turns"], w, h)
+        other = {"lines": [move(q) for q in saved["lines"]], "labels": [[n, *move([[x, y]])[0]] for n, x, y in saved["labels"]], "author": saved["author"], "updated_at": saved["updated_at"]}
+    d = {"lines": own["lines"], "labels": own["labels"]} if own else start
+    made = await run_in_threadpool(section_edit.build, base, d["lines"], d["labels"])
+    return {**d, **_shown(made), "job": first["id"], "section": s["id"], "start": start, "other": other, "revision": (saved or {}).get("revision", 0), "author": (own or {}).get("author"), "updated_at": (own or {}).get("updated_at"),
+            "quarter_turns": turns, "width": s["height"] if turns % 2 else s["width"], "height": s["width"] if turns % 2 else s["height"], "outline": [np.round(np.array(h.outline.exterior.coords), 1).tolist() for h in base.halves],
+            "names": [{"name": n, "color": report.COLORS.get(n, "#888888"), "title": report.FULL.get(n, "")} for n in ORDER]}
+
+
+@router.post("/jobs/{job_id}/borders/check", dependencies=[Depends(observer)])
+async def check_borders(request: Request, job_id: str, body: Borders):
+    first, _ = await _edited(request, job_id)
+    base = await run_in_threadpool(request.app.state.results.borders, first["id"])
+    return _shown(await run_in_threadpool(section_edit.build, base, body.lines, _named(body.labels)))
+
+
+@router.put("/jobs/{job_id}/borders")
+async def save_borders(request: Request, job_id: str, body: Borders, compute: bool = False, user: dict = Depends(researcher)):
+    """Сохраняет правку и, если попросили, ставит пересчёт областей, площадей и нейронов."""
+    st = request.app.state
+    first, s = await _edited(request, job_id)
+    if compute:
+        made = await run_in_threadpool(section_edit.build, await run_in_threadpool(st.results.borders, first["id"]), body.lines, _named(body.labels))
+        if made["problems"]:
+            raise HTTPException(422, "границы не собираются в области: " + "; ".join(made["problems"][:5]))
+        if not made["changed"]:
+            raise HTTPException(422, "границы не отличаются от найденных программой: пересчитывать нечего")
+    data = {**body.model_dump(mode="json", exclude={"base"}), "job": first["id"], "quarter_turns": first["params"].get("quarter_turns", 0)}
+    saved = st.sections.save_annotation(s["id"], "borders", data, user["name"], body.base)
+    job = (await st.queue.call("POST", "/jobs", {"items": [st.results.with_borders(first, s)], "created_by": user["name"]}))[0] if compute else None
+    return {"revision": saved["revision"], "author": saved["author"], "updated_at": saved["updated_at"], "job": job}
 
 
 @router.get("/jobs/{job_id}/map", dependencies=[Depends(observer)])

@@ -5,7 +5,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from ..core import compare, io
+from ..core import compare, io, section_edit
 from ..core.paths import use_workspace
 from ..core.regions import current_edits
 from ..orchestrator.store import QueueError
@@ -24,6 +24,11 @@ def _frozen(run: Path, stamp: float) -> tuple[dict, dict, dict]:
     except (OSError, ValueError, KeyError):
         used = []
     return d, copies, {i: edits.get(i) for i in used}
+
+
+@lru_cache(8)
+def _base(run: Path, stamp: float) -> section_edit.Base:
+    return section_edit.load(run / "contours.geojson", run / "result.json")
 
 
 class Results:
@@ -49,6 +54,12 @@ class Results:
             return None
         d, copies, atlas = got
         p, out = d["params"], []
+        if d["type"] == "section.borders":  # исходный расчёт тоже мог устареть; масштаб у карты с правкой свой
+            out = [q for q in self.stale(p["base"], section, edits) or [] if q["what"] != "um_per_px"]
+            now = self.sections.annotation(section["id"], "borders")
+            if now and now["job"] == p["base"] and content(now) != content(copies["borders"]):
+                out.append({"what": "borders", "was": copies["borders"].get("revision"), "now": now.get("revision")})
+            return out + ([{"what": "um_per_px", "was": p["um_per_px"], "now": section["um_per_px"]}] if p["um_per_px"] != section["um_per_px"] else [])
         for k in ("quarter_turns", "um_per_px"):
             if k in p and p[k] != section[k]:
                 out.append({"what": k, "was": p[k], "now": section[k]})
@@ -77,6 +88,24 @@ class Results:
                 raise QueueError("снимок с тех пор удалён или заменён: повторить расчёт нельзя", 409)
         return {"type": job["type"], "title": f"{job['title']}, повтор"[:200], "params": params, "section": job["section"], "depends_on": [job["id"]],
                 "extra": {"repeat_of": job["id"]}}
+
+    def base(self, job: dict) -> str:
+        """Расчёт, с карты которого начинается правка границ: у карты с правкой это её исходный расчёт."""
+        return job["params"]["base"] if job["type"] == "section.borders" else job["id"]
+
+    def borders(self, base: str) -> section_edit.Base:
+        p = self.folder(base) / "contours.geojson"
+        if not p.is_file():
+            raise QueueError("у этого расчёта нет карты", 404)
+        return _base(p.parent, p.stat().st_mtime)
+
+    def with_borders(self, base: dict, s: dict) -> dict:
+        """Задача: карта базового расчёта с нынешней правкой границ."""
+        run, here = f"runs/{base['id']}", self.folder(base["id"])
+        return {"type": "section.borders", "title": self.sections.title(s, "section.borders"), "section": s["id"], "depends_on": [base["id"]], "extra": {"after": base["id"]},
+                "params": {"name": s["name"], "image": s["image"], "um_per_px": s["um_per_px"], "quarter_turns": base["params"].get("quarter_turns", 0), "min_agreement": base["params"].get("min_agreement", 0.7),
+                           "base": base["id"], "geometry": f"{run}/contours.geojson", "numbers": f"{run}/result.json", "neurons": f"{run}/neurons.csv" if (here / "neurons.csv").is_file() else None,
+                           "borders": self.sections.freeze(s["id"], "borders")}}
 
     def compare(self, a: str, b: str) -> dict:
         for i in (a, b):

@@ -163,14 +163,14 @@ async def found(request: Request, sid: str):
 
 
 @router.get("/sections/{sid}/versions/{kind}", dependencies=[Depends(observer)])
-def versions(request: Request, sid: str, kind: Literal["gray", "points"]):
+def versions(request: Request, sid: str, kind: Literal["gray", "points", "borders"]):
     """Все сохранённые версии разметки: кто, когда, сколько точек. Сама версия — по её номеру."""
-    return [{"revision": v.get("revision", 0), "author": v.get("author"), "updated_at": v.get("updated_at"), "note": v.get("note", ""), "count": len(v.get("points") or v.get("xy") or [])}
+    return [{"revision": v.get("revision", 0), "author": v.get("author"), "updated_at": v.get("updated_at"), "note": v.get("note", ""), "count": len(v.get("points") or v.get("xy") or v.get("lines") or [])}
             for v in request.app.state.sections.versions(sid, kind)]
 
 
 @router.get("/sections/{sid}/versions/{kind}/{revision}", dependencies=[Depends(observer)])
-def version(request: Request, sid: str, kind: Literal["gray", "points"], revision: int):
+def version(request: Request, sid: str, kind: Literal["gray", "points", "borders"], revision: int):
     found = next((v for v in request.app.state.sections.versions(sid, kind) if v.get("revision", 0) == revision), None)
     if found is None:
         raise HTTPException(404, "нет такой версии разметки")

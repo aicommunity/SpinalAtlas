@@ -224,7 +224,7 @@ class Sections:
 
     @staticmethod
     def title(s: dict, kind: str) -> str:
-        return f"{s['name']}: " + {"section.myelin": "карта пластин", "section.neurons": "нейроны по пластинам", "cells.segment": "поиск нейронов"}[kind]
+        return f"{s['name']}: " + {"section.myelin": "карта пластин", "section.neurons": "нейроны по пластинам", "section.borders": "карта с правкой границ", "cells.segment": "поиск нейронов"}[kind]
 
     def versions(self, sid: str, kind: str) -> list[dict]:
         """История разметки, новые версии первыми."""

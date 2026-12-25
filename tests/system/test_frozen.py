@@ -218,3 +218,52 @@ def test_neurons_marked_by_hand_replace_the_found(live, ws):
     k = finished(c, c.post(f"{A}/jobs/{j['id']}/again", json={}).json()["id"])
     assert k["result"]["neurons"] == len(pts) - 5
     assert c.post(f"{A}/jobs/{j['id']}/again", json={"source": "cells"}).status_code == 409
+
+
+@pytest.mark.parametrize("stain", ["myelin", "neun"])
+def test_borders_moved_on_the_section(live, ws, stain):
+    """Режим Б целиком: сдвинули границу — изменились площади и нейроны, повтор совпал, правку можно перенести на новую карту."""
+    c = live
+    img, truth = synthetic.section("L5_M", stain, 11)
+    io.imwrite(ws / "a.png", img)
+    s = upload(c, ws / "a.png", stain=stain, um_per_px=4.0).json()
+    sid = s["id"]
+    if stain == "neun":
+        c.put(f"{A}/sections/{sid}/points", json={"points": [{"x": q["x"], "y": q["y"]} for q in truth["neurons"]]})
+    first = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin" if stain == "myelin" else "neurons-from-points", "params": {"candidates": 2}}).json()[0]["id"])
+    url = f"{A}/jobs/{first['id']}/borders"
+    d = c.get(url).json()
+    assert d["problems"] == [] and not d["changed"] and d["revision"] == 0 and d["other"] is None
+    assert c.put(f"{url}?compute=true", json={"lines": d["lines"], "labels": d["labels"]}).status_code == 422  # ничего не изменено
+    # граница между V и VI: сдвинуть вниз там, где она самая длинная
+    longest = max((i for i, q in enumerate(d["lines"]) if len(q) > 3 and q[0] != q[-1]), key=lambda i: abs(d["lines"][i][0][0] - d["lines"][i][-1][0]))
+    lines = [q if i != longest else [[x, y + 10 * np.sin(np.pi * k / (len(q) - 1))] for k, (x, y) in enumerate(q)] for i, q in enumerate(d["lines"])]
+    r = c.post(f"{url}/check", json={"lines": lines, "labels": d["labels"]}).json()
+    assert r["problems"] == [] and r["changed"] and r["manual_share"] > 0
+    assert c.post(f"{url}/check", json={"lines": lines, "labels": [["Ы", 1, 1]]}).status_code == 422
+    out = c.put(f"{url}?compute=true", json={"lines": lines, "labels": d["labels"], "note": "по ходу волокон"}).json()
+    b = finished(c, out["job"]["id"])
+    m, was = c.get(f"{A}/jobs/{b['id']}/map").json(), c.get(f"{A}/jobs/{first['id']}/map").json()
+    assert m["manual"]["share"] > 0 and m["manual"]["note"] == "по ходу волокон" and len(m["hand"]) == 1 and m["level"] == was["level"]
+    assert sum(q["area"] for q in m["table"]) == pytest.approx(1, abs=0.01) and m["gray_mm2"] == pytest.approx(was["gray_mm2"])
+    assert sum(q["manual"] for q in m["table"]) >= 2
+    if stain == "neun":
+        assert m["count"] == was["count"] and [q["region"] for q in m["neurons"]] != [q["region"] for q in was["neurons"]]
+        t = next(q for q in m["table"] if q["neurons"])
+        assert t["density_per_mm2"] == pytest.approx(t["neurons"] / t["area_mm2"])
+    assert "Границы правил человек" in c.get(f"{A}/jobs/{b['id']}/files/report.html").text
+    again = finished(c, c.post(f"{A}/jobs/{b['id']}/repeat").json()["id"])
+    assert c.get(f"{A}/jobs/{again['id']}/inputs").json()["repeat"]["same"]
+    # масштаб уточнили: карта с правкой пересчитывается сразу, без новой карты программы
+    meta = {k: s[k] for k in ("name", "stain", "segment", "quarter_turns", "note")}
+    c.put(f"{A}/sections/{sid}", json={**meta, "um_per_px": 2.0})
+    assert [q["what"] for q in c.get(f"{A}/jobs/{b['id']}/inputs").json()["stale"]] == ["um_per_px"]
+    k = finished(c, c.post(f"{A}/jobs/{b['id']}/again", json={}).json()["id"])
+    assert k["type"] == "section.borders" and c.get(f"{A}/jobs/{k['id']}/map").json()["gray_mm2"] == pytest.approx(was["gray_mm2"] / 4)
+    # повернули срез: нужна новая карта, прежняя правка предлагается к переносу и поворачивается вместе со снимком
+    c.put(f"{A}/sections/{sid}", json={**meta, "um_per_px": 2.0, "quarter_turns": 2})
+    n = finished(c, c.post(f"{A}/jobs/{k['id']}/again", json={"params": {"candidates": 1}}).json()["id"])
+    assert n["type"] == first["type"]
+    e = c.get(f"{A}/jobs/{n['id']}/borders").json()
+    assert e["other"] and not e["changed"] and e["other"]["lines"][longest][0] == pytest.approx([img.shape[1] - 1 - lines[longest][0][0], img.shape[0] - 1 - lines[longest][0][1]], abs=0.1)
+    assert [v["revision"] for v in c.get(f"{A}/sections/{sid}/versions/borders").json()] == [1]
