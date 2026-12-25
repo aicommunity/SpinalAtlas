@@ -87,6 +87,20 @@ def test_two_learners_on_one_server(tmp_path):
         assert c.get(f"{T}/projects").status_code == 410
 
 
+def test_copies_started_at_the_same_moment_do_not_collide(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from spinalatlas.learn.sandbox import Sandboxes
+    s = Sandboxes(tmp_path)
+    try:
+        with ThreadPoolExecutor(4) as p:
+            made = list(p.map(s.ensure, ("а", "б", "в", "г")))
+        assert len({c.url for c in made}) == 4 and all(c.alive for c in made)
+    finally:
+        s.close()
+    assert not any(c.alive for c in made)
+
+
 def test_every_lesson_has_materials_and_truth():
     units = {k: u for k, u in catalog.load()["units"].items() if u["kind"] == "training"}
     assert set(units) == set(LESSONS) and len(units) == 14

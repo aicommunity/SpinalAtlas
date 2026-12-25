@@ -47,7 +47,7 @@ SCENES = {
     **{f"cat{10 + a}-{n}": Scene(p, "neun", 100 + 10 * a + n, thinned=t) for a, t in ((0, 0.0), (1, 0.0), (2, 0.45), (3, 0.45)) for n, p in ((1, "L5_M"), (2, "L6_M"))},
     "cat14-1": Scene("C7_M", "neun", 12, um=2.0, specks=3),
     "cat15-1": Scene("L4_M", "myelin", 5),
-    "cat16-1": Scene("L5_M", "myelin", 9, lying=1),
+    "cat16-1": Scene("L4_M", "myelin", 9, lying=1),
     "final-1": Scene("C8_M", "myelin", 31), "final-2": Scene("L5_M", "myelin", 32, lying=1), "final-3": Scene("L4_M", "myelin", 33, blot=(330, 60, 190)),
 }
 
@@ -61,13 +61,14 @@ def _turned(x: float, y: float, quarter: int, w: int, h: int) -> tuple[float, fl
 def _seam(img: np.ndarray, truth: dict, down: int) -> list:
     """Видимая граница: верхний край пластины VI слева, сдвинутый вниз."""
     ring = max((np.array(f["geometry"]["coordinates"][0]) for f in truth["regions"]["features"] if f["properties"] == {"name": "VI", "side": "left"}), key=len)
-    xs = np.linspace(ring[:, 0].min() + 8, ring[:, 0].max() - 14, 40)
+    lo, wide = ring[:, 0].min(), np.ptp(ring[:, 0])
+    xs = np.linspace(lo + 0.05 * wide, lo + 0.84 * wide, 40)  # без краёв: там граница поворачивает вдоль контура
     line = []
     for x in xs:
         cut = [a[1] + (x - a[0]) * (b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(ring[:-1], ring[1:]) if (a[0] <= x) != (b[0] <= x)]
         if cut:
             line.append([float(x), float(min(cut) + down * np.sin(np.pi * (x - xs[0]) / (xs[-1] - xs[0])) ** 0.6)])
-    cv2.polylines(img, [np.round(np.array(line) * 16).astype(np.int32)], False, (70, 90, 120), 3, cv2.LINE_AA, 4)
+    cv2.polylines(img, [np.round(np.array(line) * 16).astype(np.int32)], False, (112, 154, 182), 4, cv2.LINE_AA, 4)  # темнее серого вещества, но светлее белого: контур она рвать не должна
     return line
 
 
@@ -88,10 +89,15 @@ def draw(s: Scene) -> tuple[np.ndarray, dict]:
     if s.seam:
         truth["seam"] = _seam(img, truth, s.seam)
     if s.specks:
-        at = [q for q in truth["neurons"] if q["region"] == "VII"]
-        truth["specks"] = []
-        for q in rng.choice(at, s.specks, replace=False):
-            x, y, r = q["x"] + 30, q["y"] + 14, 26 / s.um
+        every = np.array([[q["x"], q["y"]] for q in truth["neurons"]])
+        truth["specks"], r = [], 26 / s.um
+        for q in rng.permutation([[q["x"] + 30, q["y"] + 14] for q in truth["neurons"] if q["region"] == "VII"]):
+            x, y = float(q[0]), float(q[1])
+            # соринка лежит отдельно: иначе её точку не отличить от точки соседней клетки
+            if np.hypot(*(every - q).T).min() < 30 or any(np.hypot(x - a, y - b) < 80 for a, b in truth["specks"]):
+                continue
+            if len(truth["specks"]) == s.specks:
+                break
             cv2.fillPoly(img, [np.round((np.array([[-1.2, -0.3], [0.1, -1.1], [1.3, 0.2], [0.2, 0.4], [-0.4, 1.2]]) * r + [x, y]) * 16).astype(np.int32)], (30, 24, 20), cv2.LINE_AA, 4)
             truth["specks"].append([round(x, 1), round(y, 1)])
     if s.bar_um:

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { get, post, put, type Access, type Health } from '../api';
+import { get, post, put, TRAINING, type Access, type Health } from '../api';
 import { day, useT } from '../i18n';
 import { useSession } from '../session';
 import { Button, CopyBox, errorText, Field, Loaded, Page, useLoad, useNotice } from '../ui';
@@ -21,12 +21,12 @@ export function AccessPage() {
     setBusy(true); setError('');
     try {
       await put('/access', { open, ...who });
-      for (let i = 0; i < 60; i++) { // страницы перезапускаются несколько секунд
+      for (let i = 0; i < 60 && !TRAINING; i++) { // страницы перезапускаются несколько секунд
         await pause(700);
         const h = await get<Health>('/health').catch(() => null);
         if (h && h.auth_required === open) break;
       }
-      if (open) await post('/auth/login', who);
+      if (open && !TRAINING) await post('/auth/login', who);
       setAsking(false); setWho({ name: '', password: '' });
       await refresh(); state.reload();
     } catch (e) { if (open) setError(errorText(e, t('app.offline'))); else fail(e); } finally { setBusy(false); }
@@ -41,7 +41,7 @@ export function AccessPage() {
         <section className={a.open ? 'card card-on' : 'card'}><h2>{t('access.open')} {a.open && <span className="mark mark-done">{t('access.now')}</span>}</h2><p>{t('access.openText')}</p>
           {!a.open && a.changeable && !asking && <Button kind="main" onClick={() => setAsking(true)}>{t('access.turnOn')}</Button>}
           {!a.open && asking && <form onSubmit={submit}><p className="hint">{a.has_admin ? t('access.adminOld') : t('access.adminNew')}</p>
-            <Field label={t('login.name')}><input required autoFocus autoComplete="username" maxLength={64} value={who.name} onChange={(e) => setWho({ ...who, name: e.target.value })} /></Field>
+            <Field label={t('login.name')} hint={t('access.nameHint')}><input required autoFocus autoComplete="username" maxLength={64} value={who.name} onChange={(e) => setWho({ ...who, name: e.target.value })} /></Field>
             <Field label={t('login.password')} hint={t('password.hint')} error={error}><input required type="password" minLength={8} autoComplete="new-password" value={who.password} onChange={(e) => setWho({ ...who, password: e.target.value })} /></Field>
             <div className="actions"><Button kind="main" type="submit" disabled={busy}>{t('access.turnOn')}</Button><Button disabled={busy} onClick={() => setAsking(false)}>{t('cancel')}</Button></div></form>}</section>
       </div>

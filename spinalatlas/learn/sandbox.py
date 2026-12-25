@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -25,11 +26,17 @@ from .demo_nets import DemoNets
 log = logging.getLogger("spinalatlas.learn")
 IDLE_S = 30 * 60
 LIMIT = 6  # одновременно работающих копий: каждая занимает около 250 МБ памяти
-PORT = 8450
 
 
 class SandboxError(RuntimeError):
     pass
+
+
+def _free_ports() -> tuple[int, int]:
+    with socket.socket() as a, socket.socket() as b:
+        a.bind(("127.0.0.1", 0))
+        b.bind(("127.0.0.1", 0))
+        return a.getsockname()[1], b.getsockname()[1]
 
 
 class _Copy:
@@ -68,7 +75,13 @@ class Sandboxes:
             if c.alive:
                 return c
             self._room(c)
-            self._start(c)
+            for last in (False, True):
+                try:
+                    self._start(c)
+                    return c
+                except SandboxError:  # порт мог занять кто-то другой, пока копия запускалась
+                    if last:
+                        raise
             return c
 
     def _room(self, new: _Copy) -> None:
@@ -82,7 +95,9 @@ class Sandboxes:
 
     def _start(self, c: _Copy) -> None:
         init_workspace(c.ws)
-        s = settings.Settings(port=PORT, orchestrator_port=PORT + 1, cpu_slots=max(1, min(3, (os.cpu_count() or 2) // 2)), nets=False, training=True)
+        # Порты выдаёт система: копии, запущенные в одну секунду, иначе выбрали бы один и тот же
+        port, orch = _free_ports()
+        s = settings.Settings(port=port, orchestrator_port=orch, cpu_slots=max(1, min(3, (os.cpu_count() or 2) // 2)), nets=False, training=True)
         settings.save(c.ws, s)
         env = {**os.environ, ENV: str(c.ws), "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
         for k in ("SPINALATLAS_SUPERVISED", "SPINALATLAS_URL", "SPINALATLAS_TOKEN"):
@@ -96,7 +111,7 @@ class Sandboxes:
                 if text.startswith(READY):
                     got.append(json.loads(text[len(READY):]))
         threading.Thread(target=read, daemon=True).start()
-        end = time.monotonic() + 90
+        end = time.monotonic() + 45
         while not got and p.poll() is None and time.monotonic() < end:
             time.sleep(0.1)
         if not got:

@@ -629,7 +629,10 @@ def test_course_quiz_and_code_lesson(local, page):
 
     page.goto(url)
     page.get_by_role("link", name="Курс", exact=True).click()
-    expect(page.get_by_text(re.compile("^Пройдено 0 из"))).to_be_visible()
+    expect(page.get_by_text("Пройдено 0 из 14")).to_be_visible()  # по умолчанию — работа в программе
+    expect(page.get_by_role("link", name="Начать: Первый результат")).to_be_visible()
+    expect(page.get_by_text("не просмотрел гистолог")).to_have_count(0)
+    page.get_by_role("button", name="С анатомией среза").click()
     expect(page.get_by_text("не просмотрел гистолог")).to_be_visible()
     shot(page, "learn")
     page.get_by_role("link", name=re.compile("^Начать:")).click()

@@ -60,7 +60,7 @@ export function Upload({ project, onClose, onDone }: { project: ProjectMeta & { 
   const take = (list: File[]) => {
     const q = list.map((file) => ({ file }));
     setFiles(q);
-    if (q.length === 1 && !meta.name) setMeta({ ...meta, name: title(q[0].file) });
+    if (q.length === 1) setMeta((m) => (m.name ? m : { ...m, name: title(q[0].file) })); // поля могли заполнить, пока снимок загружался
   };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -80,7 +80,7 @@ export function Upload({ project, onClose, onDone }: { project: ProjectMeta & { 
     <form id="upload" onSubmit={(e) => void submit(e)}>
       <Field label={t('section.file')} hint={t('section.fileHint')}><input ref={input} className="visually-hidden" type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.bmp" onChange={(e) => pick(e.target.files)} />
         <span className="picker"><Button onClick={() => input.current?.click()}>{t('section.pick')}</Button><span className="hint">{files.length > 1 ? t('section.picked', { n: files.length }) : files[0]?.file.name}</span></span></Field>
-      {TRAINING && <Samples taken={files.map((f) => f.file.name)} onPick={(f) => take([...files.map((q) => q.file), f])} />}
+      {TRAINING && <Samples taken={files.map((f) => f.file.name)} onPick={(f) => setFiles((now) => { const q = [...now, { file: f }]; if (q.length === 1) setMeta((m) => (m.name ? m : { ...m, name: title(f) })); return q; })} />}
       {(files.length > 1 || files.some((f) => f.error)) && <ul className="picked">{files.map((f) => <li key={f.file.name}><span className="grow">{f.file.name}{f.error && <span className="field-error">{f.error}</span>}</span>
         <Button small kind="quiet" aria-label={`${t('section.remove')}: ${f.file.name}`} onClick={() => setFiles(files.filter((q) => q !== f))}>✕</Button></li>)}</ul>}
       <Previews files={files.map((f) => f.file)} turns={meta.quarter_turns} />
