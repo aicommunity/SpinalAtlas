@@ -14,7 +14,7 @@ const TOPICS = [
 ] as const;
 const MARKS = { good: ['mark-done', '✓'], part: ['mark-waiting', '!'], weak: ['mark-waiting', '?'] } as const;
 
-/** Насколько верить результатам и правильно ли программа считает на этом компьютере. */
+/** Точность и ограничения результатам и правильно ли программа считает на этом компьютере. */
 export function TrustPage() {
   const t = useT();
   const { can } = useSession();
