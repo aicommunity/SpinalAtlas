@@ -9,7 +9,7 @@ import numpy as np
 from shapely.geometry import Polygon, box, mapping
 from shapely.ops import unary_union
 
-from . import atlas, io, level, measure, orient, regions, register, report, segment
+from . import atlas, io, level, measure, orient, regions, register, report, segment, segments
 
 
 def axis_tilt(gm: np.ndarray, canal) -> tuple[float, float]:
@@ -57,18 +57,19 @@ def mask_polygon(mask: np.ndarray, k: float) -> Polygon:
 
 def _best(seg: dict[str, float]) -> tuple[str, float]:
     """Самый вероятный сегмент и вероятность вместе с двумя соседями."""
-    best = max(seg, key=seg.get)
-    n = atlas.SEGMENTS.index(best)
-    return best, sum(seg.get(s, 0) for s in atlas.SEGMENTS[max(0, n - 1):n + 2])
+    best, order = max(seg, key=seg.get), list(seg)
+    n = order.index(best)
+    return best, sum(seg[s] for s in order[max(0, n - 1):n + 2])
 
 
 def pick(order: list[str], prob: dict[str, float], cfg: dict, edits: dict | None) -> tuple[list[str], list[str], dict[str, float], float]:
     """Варианты уровня для карты, более вероятные позиции без обводки, веса вариантов и сколько вероятности они покрывают."""
-    known = [i for i in order if (prob[i] > 0 or not cfg["level"].get("limit")) and regions.load(i, edits)]
+    root = cfg.get("atlas_dir", segments.BUILTIN)
+    known = [i for i in order if (prob[i] > 0 or not cfg["level"].get("limit")) and regions.load(i, edits, root)]
     traced = known[:cfg["candidates"]]
     skipped = [i for i in order[:order.index(traced[-1])] if i not in traced]
     if chosen := cfg.get("position"):  # вариант назвал человек: карта строится по нему, остальные показывают, где они не согласны
-        if not regions.load(chosen, edits):
+        if not regions.load(chosen, edits, root):
             raise ValueError(f"в атласе нет позиции {chosen}")
         traced = [chosen, *(i for i in traced if i != chosen)][:cfg["candidates"]]
     total = sum(prob[i] for i in traced)
@@ -87,10 +88,11 @@ def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
         by_side[k] = f / f.sum()
     free, extra = np.mean(list(by_side.values()), 0), {}
     if cfg.get("limit"):  # сегмент известен человеку: остальные позиции не рассматриваются
-        lo, hi = sorted(atlas.SEGMENTS.index(s) for s in cfg["limit"])
-        allowed = np.array([lo <= atlas.SEGMENTS.index(i.split("_")[0]) <= hi for i in ids])
+        order = segments.order(ids)
+        lo, hi = sorted(order.index(s) for s in cfg["limit"])
+        allowed = np.array([lo <= order.index(i.split("_")[0]) <= hi for i in ids])
         best, mass = _best(level.by_segment(free, ids))
-        extra = {"limit": [atlas.SEGMENTS[lo], atlas.SEGMENTS[hi]], "unlimited": {"best_segment": best, "mass_within_1": mass}}
+        extra = {"limit": [order[lo], order[hi]], "unlimited": {"best_segment": best, "mass_within_1": mass}}
         by_side = {k: np.where(allowed, v, 0) / v[allowed].sum() for k, v in by_side.items()}
     p = np.mean(list(by_side.values()), 0)
     seg = level.by_segment(p, ids)
@@ -132,8 +134,9 @@ def feat(g, **p) -> dict:
 
 
 def told(cfg: dict, hint: int, doubts: list[str] | None = None) -> dict:
-    """Чего в обычном результате нет: выбор человека, предупреждение о повороте, сомнения в контуре."""
-    return ({"position": cfg["position"]} if cfg.get("position") else {}) | ({"turn_hint": hint} if hint else {}) | ({"doubts": doubts} if doubts else {})
+    """Чего в обычном результате нет: выбор человека, предупреждение о повороте, сомнения в контуре, имя атласа."""
+    src = segments.about(cfg.get("atlas_dir", segments.BUILTIN))
+    return ({"atlas": {k: src[k] for k in ("id", "species", "source")}} if cfg.get("name_atlas") else {}) | ({"position": cfg["position"]} if cfg.get("position") else {}) | ({"turn_hint": hint} if hint else {}) | ({"doubts": doubts} if doubts else {})
 
 
 def silent(share: float, stage: str) -> None:
@@ -159,7 +162,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     k = s["scale"]
     ring = np.array(mask_polygon(s["gm"], k).exterior.coords)
     if s["canal"] is None:
-        hint = orient.from_ring(ring, [level.from_atlas(v) for v in atlas.load().values()])
+        hint = orient.from_ring(ring, [level.from_atlas(v) for v in atlas.load(cfg.get("atlas_dir", segments.BUILTIN)).values()])
         raise segment.NotFound("центральный канал не найден. " + (f"Похоже, срез нужно повернуть ещё {report.TURN[hint]}. " if hint else "Проверьте поворот среза. ")
                                + "Канал можно указать и вручную вместе с контуром серого вещества")
     tilt, symmetry = axis_tilt(s["gm"], s["canal"])
@@ -167,7 +170,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     upright = {n: cv2.warpAffine(s[n], rot, s["gm"].shape[::-1], flags=cv2.INTER_NEAREST) for n in ("gm", "cord")}
 
     say(0.2, "Сегмент среза")
-    at = atlas.load()
+    at = atlas.load(cfg.get("atlas_dir", segments.BUILTIN))
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     sides = {n: level.from_masks(upright["gm"], upright["cord"], s["canal"], n) for n in ("left", "right")}
     lev = estimate_level(sides, ref, cfg["level"])
@@ -189,7 +192,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         target = max(getattr(target, "geoms", [target]), key=lambda g: g.area)
         halves.append(feat(poly_map(target, fr.to_image), name="half", side=side))
         for i in traced:
-            regs = regions.load(i, edits)
+            regs = regions.load(i, edits, cfg.get("atlas_dir", segments.BUILTIN))
             body = regions.main_body(at[i]["gray_matter"], regs)
             t = register.fit(body, target)
             reg[f"{i}_{side}"] = register.quality(t, body, target)

@@ -88,9 +88,9 @@ export function ProjectPage() {
   useProject(state.data?.id, state.data?.name);
   const trail = useProjectTrail();
   return <Loaded state={state}>{(p) => {
-    const facts = ([['project.animal', p.animal], ['project.group', p.group], ['project.sex', p.sex && t(`project.sex.${p.sex}` as Key)], ['project.age', p.age], ['project.protocol', p.protocol],
+    const facts = ([['project.animal', p.animal], ['project.species', p.species], ['project.group', p.group], ['project.sex', p.sex && t(`project.sex.${p.sex}` as Key)], ['project.age', p.age], ['project.protocol', p.protocol],
       ['section.stain', p.stain && t(`stain.${p.stain}` as Key)], ['section.scale', p.um_per_px ? num(p.um_per_px, 3) : '']] as [Key, string][]).filter(([, v]) => v);
-    const meta = ({ name, animal, group, sex, age, protocol, note, stain, um_per_px, quarter_turns }: FullProject): ProjectMeta => ({ name, animal, group, sex, age, protocol, note, stain, um_per_px, quarter_turns });
+    const meta = ({ name, animal, species, group, sex, age, protocol, note, stain, um_per_px, quarter_turns }: FullProject): ProjectMeta => ({ name, animal, species, group, sex, age, protocol, note, stain, um_per_px, quarter_turns });
     return <Page title={p.name} trail={trail} actions={<><Button onClick={() => setSaving(true)}>{t('archive.exportShort')}</Button>{can('researcher') && <Button onClick={() => setDraft(meta(p))}>{t('project.edit')}</Button>}</>}>
       {saving && <ExportDialog project={p.id} name={p.name} onClose={() => setSaving(false)} />}
       <Path c={p.counts} />

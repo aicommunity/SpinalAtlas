@@ -9,6 +9,7 @@ from shapely.ops import unary_union
 
 from .lamina import LAMINAE, NUCLEI, UNNAMED
 from .paths import resolve
+from .segments import BUILTIN
 
 # Крупные области A1. CN, CCN и IMM лежат на границе дорсального рога и промежуточной зоны, отнесены к последней.
 # Ядра CDN, CoN и ON окружены пластинами VIII-IX, DGC лежит над каналом. LCN находится в белом веществе и рога не имеет
@@ -25,15 +26,15 @@ def current_edits() -> dict[str, dict]:
     return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(resolve("atlas_edits/regions").glob("*.geojson"))}
 
 
-def load(pid: str, edits: dict[str, dict] | None = None) -> list[dict] | None:
-    """Области позиции: правка пользователя, а если её нет — встроенная обводка. edits — правки, записанные вместе с расчётом."""
+def load(pid: str, edits: dict[str, dict] | None = None, atlas_dir: str = BUILTIN) -> list[dict] | None:
+    """Области позиции: правка пользователя, а если её нет — обводка из атласа. edits — правки, записанные вместе с расчётом."""
     if edits is None:
         p = resolve("atlas_edits/regions") / f"{pid}.geojson"
         got = json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
     else:
         got = edits.get(pid)
     if got is None:
-        p = resolve("pkg:atlas/regions") / f"{pid}.geojson"
+        p = resolve(atlas_dir) / "regions" / f"{pid}.geojson"
         if not p.exists():
             return None
         got = json.loads(p.read_text(encoding="utf-8"))

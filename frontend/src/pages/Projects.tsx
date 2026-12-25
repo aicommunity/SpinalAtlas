@@ -7,7 +7,7 @@ import { NumberInput } from '../SchemaForm';
 import { useSession } from '../session';
 import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 
-export const BLANK: ProjectMeta = { name: '', animal: '', group: '', sex: '', age: '', protocol: '', note: '', stain: '', um_per_px: null, quarter_turns: 0 };
+export const BLANK: ProjectMeta = { name: '', animal: '', species: '', group: '', sex: '', age: '', protocol: '', note: '', stain: '', um_per_px: null, quarter_turns: 0 };
 
 export function ProjectFields({ value, onChange }: { value: ProjectMeta; onChange: (m: ProjectMeta) => void }) {
   const t = useT();
@@ -16,10 +16,12 @@ export function ProjectFields({ value, onChange }: { value: ProjectMeta; onChang
     <Field label={t('project.name')} hint={t('project.nameHint')}><input value={value.name} maxLength={120} required autoFocus onChange={(e) => set('name', e.target.value)} /></Field>
     <div className="form-grid">
       <Field label={t('project.animal')} hint={t('project.animalHint')}><input value={value.animal} maxLength={80} onChange={(e) => set('animal', e.target.value)} /></Field>
+      <Field label={t('project.species')} hint={t('project.speciesHint')}><input value={value.species ?? ''} maxLength={80} list="species" onChange={(e) => set('species', e.target.value)} /></Field>
       <Field label={t('project.group')} hint={t('project.groupHint')}><input value={value.group} maxLength={80} onChange={(e) => set('group', e.target.value)} /></Field>
       <Field label={t('project.sex')}><select value={value.sex} onChange={(e) => set('sex', e.target.value as ProjectMeta['sex'])}>{(['', 'female', 'male'] as const).map((s) => <option key={s} value={s}>{t(`project.sex.${s}` as Key)}</option>)}</select></Field>
       <Field label={t('project.age')}><input value={value.age} maxLength={80} onChange={(e) => set('age', e.target.value)} /></Field>
     </div>
+    <datalist id="species">{t('project.speciesList').split(', ').map((v) => <option key={v} value={v} />)}</datalist>
     <Field label={t('project.protocol')}><textarea rows={2} maxLength={4000} value={value.protocol} onChange={(e) => set('protocol', e.target.value)} /></Field>
     <Field label={t('project.note')} hint={t('section.unknownHint')}><textarea rows={2} maxLength={4000} value={value.note} onChange={(e) => set('note', e.target.value)} /></Field>
     <fieldset className="group"><legend>{t('project.defaults')}</legend><p className="hint">{t('project.defaultsHint')}</p><div className="form-grid">

@@ -36,17 +36,17 @@ def table(rows: list[dict]) -> str:
     return "\ufeff" + f.getvalue()  # с меткой кодировки Excel открывает кириллицу сразу
 
 
-def animal(sections: list[dict], metric: str, first: str | None = None, last: str | None = None, grouped: bool = False) -> dict[str, dict]:
+def animal(sections: list[dict], metric: str, first: str | None = None, last: str | None = None, grouped: bool = False, order: list[str] = SEGMENTS) -> dict[str, dict]:
     """Одно число на область для одного животного.
 
     Плотность — все нейроны области на всю её площадь, а не среднее по срезам: иначе маленький срез весил бы столько же, сколько большой.
     Остальное — среднее по срезам, на которых область есть.
     """
-    lo, hi = SEGMENTS.index(first) if first else 0, SEGMENTS.index(last) if last else len(SEGMENTS) - 1
+    lo, hi = order.index(first) if first else 0, order.index(last) if last else len(order) - 1
     lo, hi = min(lo, hi), max(lo, hi)
     found: dict[str, list[dict]] = {}
     for s in sections:
-        if not lo <= SEGMENTS.index(s["level"]) <= hi:
+        if not lo <= order.index(s["level"]) <= hi:
             continue
         here: dict[str, dict] = {}
         for r in s["regions"]:

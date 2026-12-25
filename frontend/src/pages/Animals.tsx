@@ -5,7 +5,7 @@ import { Plot, tick, ticks } from '../chart';
 import { useT, type Key } from '../i18n';
 import { saveAs } from '../png';
 import { Button, Field, Loaded, Page, useLoad } from '../ui';
-import { SEGMENTS } from './Limits';
+import { atlas } from '../atlas';
 import { showValue, type Metric } from './Summary';
 
 interface Animal { project: string; name: string; animal: string; group: string; accepted: number; used: number; no_scale: number; stale: number; values: Record<string, { value: number; sections: number }> }
@@ -18,12 +18,12 @@ export function AnimalsPage() {
   const [off, setOff] = useState<string[]>([]);
   const [metric, setMetric] = useState<Metric>('density');
   const [grouped, setGrouped] = useState(true);
-  const [from, setFrom] = useState('C1'), [to, setTo] = useState('Co2');
+  const [from, setFrom] = useState(atlas.segments[0]), [to, setTo] = useState(atlas.segments[atlas.segments.length - 1]);
   const [stain, setStain] = useState<Stain>('');
   const ready = projects.data?.filter((p) => p.counts.accepted > 0) ?? [], chosen = ready.filter((p) => !off.includes(p.id));
   const query = new URLSearchParams([['metric', metric], ['grouped', String(grouped)], ['level_from', from], ['level_to', to], ['stain', stain], ...chosen.map((p) => ['project', p.id])]).toString();
   const state = useLoad((s) => (chosen.length ? get<Data>(`/animals?${query}`, s) : Promise.resolve(null)), [query]);
-  const list = (v: string, set: (s: string) => void) => <select value={v} onChange={(e) => set(e.target.value)}>{SEGMENTS.map((s) => <option key={s}>{s}</option>)}</select>;
+  const list = (v: string, set: (s: string) => void) => <select value={v} onChange={(e) => set(e.target.value)}>{atlas.segments.map((s) => <option key={s}>{s}</option>)}</select>;
   return <Page title={t('nav.compare')} wide><p className="lead">{t('animals.about')}</p>
     <Loaded state={projects}>{(all) => ready.length === 0 ? <p className="empty">{t('animals.empty')}</p> : <>
       <fieldset className="group"><legend>{t('animals.which')}</legend><div className="checks">{ready.map((p) => <label key={p.id} className="check"><input type="checkbox" checked={!off.includes(p.id)} onChange={(e) => setOff(e.target.checked ? off.filter((q) => q !== p.id) : [...off, p.id])} /> {p.name} <span className="hint">{p.group || t('animals.noGroup')}</span></label>)}</div>

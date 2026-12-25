@@ -23,6 +23,7 @@ class ProjectMeta(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=1, max_length=120)
     animal: str = Field("", max_length=80)
+    species: str = Field("", max_length=80)
     group: str = Field("", max_length=80)
     sex: Literal["", "female", "male"] = ""
     age: str = Field("", max_length=80)

@@ -75,7 +75,7 @@ def sections(request: Request):
 
 def _view(st, s: dict) -> dict:
     p = st.projects.get(s["project"])
-    return {**s, "animal": p["animal"], "project_name": p["name"]}
+    return {**s, "animal": p["animal"], "species": p.get("species", ""), "project_name": p["name"]}
 
 
 def _place(st, meta: Meta, user: dict) -> Meta:

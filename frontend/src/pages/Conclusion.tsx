@@ -4,7 +4,7 @@ import { put, type Job, type ResultMap, type Section } from '../api';
 import { day, useT } from '../i18n';
 import { useSession } from '../session';
 import { Button, Field, useNotice } from '../ui';
-import { SEGMENTS } from './Limits';
+import { atlas } from '../atlas';
 
 /** Заключение: какой расчёт человек считает верным и какой уровень называет окончательным. В итоги идут только принятые. */
 export function ConclusionCard({ job, map, section, onDone }: { job: Job; map: ResultMap; section: Section; onDone: () => void }) {
@@ -24,7 +24,7 @@ export function ConclusionCard({ job, map, section, onDone }: { job: Job; map: R
     {!open && (mine ? <p><strong>{t('conclusion.level', { level: now!.level })}</strong>{now!.note && <> — {now!.note}</>}<br /><span className="hint">{[now!.author, day(now!.updated_at)].join(', ')}</span></p>
       : <p className="hint">{t(now ? 'conclusion.other' : 'conclusion.none')}</p>)}
     {open && <form onSubmit={(e) => { e.preventDefault(); void send({ job: job.id, level, note }, t('conclusion.saved')); }}>
-      <div className="form-grid"><Field label={t('conclusion.final')} hint={t('conclusion.finalHint')}><select required value={level ?? ''} onChange={(e) => setLevel(e.target.value)}><option value="">{t('conclusion.pick')}</option>{SEGMENTS.map((s) => <option key={s}>{s}</option>)}</select></Field>
+      <div className="form-grid"><Field label={t('conclusion.final')} hint={t('conclusion.finalHint')}><select required value={level ?? ''} onChange={(e) => setLevel(e.target.value)}><option value="">{t('conclusion.pick')}</option>{atlas.segments.map((s) => <option key={s}>{s}</option>)}</select></Field>
         <Field label={t('conclusion.note')}><textarea rows={2} maxLength={4000} value={note} onChange={(e) => setNote(e.target.value)} /></Field></div>
       <div className="actions"><Button kind="main" type="submit" disabled={!level}>{t('conclusion.accept')}</Button><Button onClick={() => setOpen(false)}>{t('cancel')}</Button></div></form>}
   </section>;

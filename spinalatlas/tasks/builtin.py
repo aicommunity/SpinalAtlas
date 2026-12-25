@@ -5,9 +5,9 @@ import time
 from pathlib import Path
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ..core.segments import SEGMENTS
+from ..core.segments import SEGMENTS, about
 from .base import Context, Task, register
 
 NEUN_NOTES = [
@@ -44,7 +44,14 @@ class LevelParams(Params):
     note: str = Field("", title="Примечание в отчёт", max_length=2000)
     level_from: Optional[Segment] = Field(None, title="Сегмент от", description="Если сегмент известен из протокола. Остальные сегменты не рассматриваются")
     level_to: Optional[Segment] = Field(None, title="Сегмент до")
-    position: Optional[str] = Field(None, title="Вариант уровня", description="Уровень — сегмент и его часть, например «L4, каудальная». По этой позиции атласа строится карта. Пусто — выбирает программа", pattern=r"^(C[1-8]|T([1-9]|1[0-3])|L[1-7]|S[1-3]|Co[12])_[RMC]$")
+    position: Optional[str] = Field(None, title="Вариант уровня", description="Уровень — сегмент и его часть, например «L4, каудальная». По этой позиции атласа строится карта. Пусто — выбирает программа")
+
+    @field_validator("position")
+    @classmethod
+    def _in_atlas(cls, v: str | None) -> str | None:
+        if v is not None and v not in about()["positions"]:
+            raise ValueError(f"в атласе нет позиции {v[:20]}")
+        return v
 
     def level(self) -> dict:
         ends = [s for s in (self.level_from, self.level_to) if s]
@@ -78,7 +85,7 @@ def run_myelin(p: MyelinParams, ctx: Context) -> dict:
     from ..core import pipeline
     r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "myelin", "um_per_px": p.um_per_px,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
-                             "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "note": p.note}, ctx.out, ctx.say)
+                             "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "note": p.note, "name_atlas": True}, ctx.out, ctx.say)
     print(r["text"])
     lev = r["result"]["level"]
     return {"report": "report.html", "text": r["text"], "level": lev["best_segment"], "refused": lev["refused"], "sure_share": r["result"]["sure_share"], **_said(r["result"])}
@@ -106,7 +113,7 @@ def run_neurons(p: NeuronParams, ctx: Context) -> dict:
     r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "neun", "um_per_px": p.um_per_px,
                              "cells": str(ctx.path(p.cells)) if p.cells else None, "points": str(ctx.path(p.points)) if p.points else None,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
-                             "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "notes": notes}, ctx.out, ctx.say)
+                             "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "notes": notes, "name_atlas": True}, ctx.out, ctx.say)
     print(r["text"])
     q = r["result"]
     return {"report": "report.html", "text": r["text"], "level": q["level"]["best_segment"], "refused": q["level"]["refused"],

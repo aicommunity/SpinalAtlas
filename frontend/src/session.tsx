@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { loadAtlas } from './atlas';
 import { ApiError, get, post, TRAINING, watchUnauthorized, type Health, type Me, type Role } from './api';
 import { useT } from './i18n';
 import { Wake } from './training';
@@ -18,6 +19,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     try {
       const h = await get<Health>('/health');
       setMe(h.mode === 'client' && !h.server ? null : await get<Me>('/auth/me').catch((e) => { if (h.mode === 'client') return null; throw e; }));
+      if (h.mode !== 'client' || h.server) await loadAtlas();
       setHealth(h); setError(undefined);
     } catch (e) { setError(e); }
   }, []);

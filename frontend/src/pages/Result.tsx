@@ -6,6 +6,7 @@ import { dist, path } from '../geometry';
 import { num, percent, useT, type Key, type T } from '../i18n';
 import { Button, Dialog, useNotice } from '../ui';
 import { Workspace } from '../Workspace';
+import { atlas, otherSpecies } from '../atlas';
 import { Limits, type Range } from './Limits';
 
 const within = (rings: XY[][], p: XY) => rings.reduce((odd, r) => {
@@ -100,10 +101,11 @@ export function RegionTable({ map }: { map: ResultMap }) {
 }
 
 /** Что задал человек, что изменилось после расчёта, что подозрительно. */
-export function Warnings({ map, inputs, onFix }: { map: ResultMap; inputs?: Inputs; onFix?: () => void }) {
+export function Warnings({ map, species, inputs, onFix }: { map: ResultMap; species?: string; inputs?: Inputs; onFix?: () => void }) {
   const t = useT();
   const L = map.level, fix = onFix && <> <Button small onClick={onFix}>{t('fix.open')}</Button></>;
   return <>
+    {otherSpecies(species, map.atlas?.species) && <p className="warning">{t('species.other', { v: species!, atlas: map.atlas?.species ?? atlas.species })}</p>}
     {map.doubts?.map((v) => <p key={v} className="warning">{v}.{fix}</p>)}
     {map.turn_hint && <p className="warning">{t('result.turn', { v: t(`turn.${map.turn_hint}` as Key) })}{fix}</p>}
     {inputs?.stale && inputs.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.stale) })}{fix}</p>}

@@ -588,6 +588,28 @@ def test_thoracic_level_comes_with_a_warning(local, page, tmp_path):
         expect(page.get_by_text("Срезы от T3 до T12 почти одинаковы")).to_have_count(count)
 
 
+def test_other_species_comes_with_a_warning(local, page, tmp_path):
+    """Атлас сделан по кошке: у проекта с крысой об этом сказано и до расчёта, и на карте. Без вида — молчание."""
+    _, url = local
+    io.imwrite(tmp_path / "r.png", synthetic.section("L4_M", "myelin", 41)[0])
+    page.goto(f"{url}/projects")
+    page.get_by_role("button", name="Новый проект").click()
+    d = page.get_by_role("dialog")
+    d.get_by_label("Название").fill("Крыса 7")
+    d.get_by_label("Вид животного").fill("крыса")
+    d.get_by_role("button", name="Создать проект").click()
+    page.wait_for_url(lambda u: "/projects/" in u)
+    pid = page.url.split("/projects/")[1].split("/")[0]
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("r.png", (tmp_path / "r.png").read_bytes())}, data={"meta": json.dumps({"name": "Крысиный", "stain": "myelin", "project": pid})}).json()
+    page.goto(f"{url}/sections/{s['id']}")
+    page.get_by_role("button", name=re.compile("Рассчитать|Построить")).first.click()
+    expect(page.get_by_role("dialog").locator(".warning")).to_contain_text("Животное — крыса, а атлас сделан по виду «кошка»")
+    page.get_by_role("dialog").get_by_role("button", name="Отмена").click()
+    j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]
+    page.goto(f"{url}/jobs/{j['id']}")
+    expect(page.locator(".warning", has_text="Животное — крыса")).to_be_visible(timeout=60000)
+
+
 def test_trash_and_help(local, page, tmp_path):
     """Удалённый срез возвращается из корзины; знак «?» открывает статью о той странице, где он нажат."""
     _, url = local

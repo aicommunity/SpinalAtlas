@@ -60,13 +60,13 @@ export interface SectionMeta {
 }
 export interface Section extends SectionMeta {
   id: string; image: string; width: number; height: number; original_name: string; created_by: string; created_at: number;
-  has_gray: boolean; has_points: boolean; has_control: boolean; animal: string; scale_from?: string; project_name?: string;
+  has_gray: boolean; has_points: boolean; has_control: boolean; animal: string; species?: string; scale_from?: string; project_name?: string;
   conclusion: { job: string; level: string; note: string; author: string; updated_at: number; stale?: Inputs['stale'] } | null; conclusion_revision: number;
 }
 /** Что уже посчитано по срезу. null — очередь расчётов сейчас недоступна. */
 export interface Work { done: { id: string; type: string; result: Record<string, unknown> | null; finished_at: number; stale: Inputs['stale'] } | null; open: number; failed: { id: string; error: string } | null }
 export interface ProjectMeta {
-  name: string; animal: string; group: string; sex: '' | 'female' | 'male'; age: string; protocol: string; note: string; stain: Stain; um_per_px: number | null; quarter_turns: number;
+  name: string; animal: string; species: string; group: string; sex: '' | 'female' | 'male'; age: string; protocol: string; note: string; stain: Stain; um_per_px: number | null; quarter_turns: number;
 }
 export interface Counts { sections: number; contours: number; computed: number; accepted: number; open: number; stale: number; refused: number; no_stain: number }
 export interface Project extends ProjectMeta { id: string; created_by: string; created_at: number; counts: Counts; covers: string[] }
@@ -84,7 +84,7 @@ export interface ResultMap {
   regions: Record<string, { name: string; side: string; origin: string; rings: XY[][]; at: XY }[]>;
   level: { best_segment: string; mass_within_1: number; refused: boolean; limit: [string, string] | null; unlimited: { best_segment: string; mass_within_1: number } | null; top: [string, number][] };
   table: { name: string; area: number | null; area_mm2?: number; density_per_mm2?: number | null; neurons?: number; sure: number | null; manual?: boolean }[];
-  sure_share: number; gray_mm2: number | null; um_per_px: number | null; position: string | null; turn_hint: 1 | 2 | 3 | null; doubts: string[] | null; count: number | null; inside: number | null; auto_contour_dice: number | null; fraction: number | null;
+  sure_share: number; gray_mm2: number | null; um_per_px: number | null; position: string | null; turn_hint: 1 | 2 | 3 | null; doubts: string[] | null; atlas: { id: string; species: string; source: string } | null; count: number | null; inside: number | null; auto_contour_dice: number | null; fraction: number | null;
   neurons: { id: number; at: XY; region: string; weight: number; other: string; other_weight: number; sure: boolean; source: string; area_px: string | null }[];
   names: { name: string; color: string; title: string; group: string }[]; doubt: boolean;
   hand: XY[][]; manual: { share: number; author: string | null; at: number | null; note: string; base: string } | null;

@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from shapely.geometry import Polygon, mapping
 
-from . import assign, atlas, harnie, io, level, measure, neurons, orient, regions, register, report, segment
+from . import assign, atlas, harnie, io, level, measure, neurons, orient, regions, register, report, segment, segments
 from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, silent, told
 
 OUT = "вне серого вещества"
@@ -98,7 +98,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     ring = np.array(gm.segmentize(20).exterior.coords)
     frames = {k: AxisFrame(ring, k) for k in ("left", "right")}
     halves = harnie.halves(frames["left"].poly)
-    at = atlas.load()
+    at = atlas.load(cfg.get("atlas_dir", segments.BUILTIN))
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     lev = estimate_level({k: level.from_polygon(h) for k, h in halves.items()}, ref, cfg["level"])
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
@@ -112,7 +112,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     for step, (side, fr) in enumerate(frames.items()):
         say(0.45 + 0.2 * step, "Совмещение с атласом")
         for i in traced:
-            regs = regions.load(i, edits)
+            regs = regions.load(i, edits, cfg.get("atlas_dir", segments.BUILTIN))
             body = regions.main_body(at[i]["gray_matter"], regs)
             t = register.fit(body, halves[side])
             reg[f"{i}_{side}"] = register.quality(t, body, halves[side])

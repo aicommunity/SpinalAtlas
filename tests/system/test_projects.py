@@ -156,3 +156,12 @@ def test_same_picture_is_not_restored_twice(c, tmp_path):
     c.delete(f"/api/v1/sections/{s}")
     upload(c, png(tmp_path, "a.png", 1), name="Снова")
     assert "Снова" in c.post(f"/api/v1/trash/{c.get('/api/v1/trash').json()[0]['id']}/restore").json()["detail"]
+
+
+def test_species_reaches_the_section(c, tmp_path):
+    p = c.post("/api/v1/projects", json={"name": "Крыса 1", "species": "крыса"}).json()
+    about = c.get("/api/v1/atlas/about").json()
+    assert p["species"] == "крыса" and about["species"] == "кошка" and len(about["segments"]) == 33
+    s = upload(c, png(tmp_path, "r.png", 5), project=p["id"]).json()
+    assert c.get(f"/api/v1/sections/{s['id']}").json()["species"] == "крыса"
+    assert c.post("/api/v1/projects", json={"name": "Без вида"}).json()["species"] == ""

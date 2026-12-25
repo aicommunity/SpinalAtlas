@@ -14,8 +14,9 @@ import numpy as np
 from shapely.geometry import Polygon, box, mapping, shape
 
 from .paths import resolve
-from .segments import SEGMENTS
+from .segments import CAT, SEGMENTS, about
 
+__all__ = ["SEGMENTS", "about", "load"]
 PARTS = {"Rostral": "R", "Middle": "M", "Caudal": "C"}
 SOURCE = "Veshchitskii et al., 2022, doi:10.3389/fnana.2022.1034395, CC BY 4.0"
 # Область схемы на странице 1494x1931
@@ -215,8 +216,8 @@ def build(out_dir: str | Path) -> list[dict]:
         index.append({"id": p.id, "segment": p.segment, "part": p.part, "file": p.file, "page": p.page,
                       "mm_per_px": round(e["mm_per_px"], 7), "mid_px": X0 + e["mid"], "zero_px": round(Y0 + e["zero"], 2),
                       "gray_mm2": round(area["gray"], 3), "cord_mm2": round(area["cord"], 3) or None, "flags": e["flags"]})
-    index.sort(key=lambda r: (SEGMENTS.index(r["segment"]), "RMC".index(r["part"])))
-    (out / "atlas.json").write_text(json.dumps({"source": SOURCE, "units": "mm", "sides": "half; areas are doubled",
+    index.sort(key=lambda r: (CAT.index(r["segment"]), "RMC".index(r["part"])))
+    (out / "atlas.json").write_text(json.dumps({"id": "veshchitskii2022", "species": "кошка", "latin": "Felis catus", "source": SOURCE, "units": "mm", "sides": "half; areas are doubled",
                                                 "status": "A0 извлечён автоматически, гистологом не проверен",
                                                 "positions": index}, ensure_ascii=False, indent=1), encoding="utf-8")
     return index

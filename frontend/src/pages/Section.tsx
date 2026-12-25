@@ -8,6 +8,7 @@ import { SchemaForm, valid, type Values } from '../SchemaForm';
 import { useSession } from '../session';
 import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 import { JobTable } from './Jobs';
+import { atlas, otherSpecies } from '../atlas';
 import { Limits, type Range } from './Limits';
 import { Workspace } from '../Workspace';
 import { turned } from './Gray';
@@ -44,6 +45,7 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
       <fieldset className="choices"><legend>{t('process.what')}</legend>{all.map((q) => <label key={q.name} className="choice">
         <input type="radio" name="pipeline" checked={p?.name === q.name} onChange={() => setChosen(q.name)} /><span><strong>{q.title}</strong><br /><span className="hint">{q.about}</span></span></label>)}</fieldset>
       {p && section.stain && section.stain !== p.stain && <p className="warning">{t('process.stainWarn', { stain: t(`stain.${section.stain}` as Key) })}</p>}
+      {otherSpecies(section.species) && <p className="warning">{t('species.other', { v: section.species!, atlas: atlas.species })}</p>}
       {p && section.has_gray && <p className="hint">{t('process.grayOwn')}</p>}
       {p?.stain === 'neun' && !section.has_gray && <p className="warning">{t('process.grayAuto')} <Link to={`/sections/${section.id}/gray`}>{t('section.gray')}</Link></p>}
       {p?.name === 'neurons' && status.data && !nets && <p className="warning">{t('process.noNets')}</p>}

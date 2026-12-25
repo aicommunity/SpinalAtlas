@@ -393,10 +393,10 @@ def project_list(server: Optional[str] = SERVER) -> None:
 
 
 @project_app.command("add")
-def project_add(name: str, animal: str = "", group: str = typer.Option("", help="Группа для сравнения животных, например «контроль»."), note: str = "", server: Optional[str] = SERVER) -> None:
+def project_add(name: str, animal: str = "", species: str = typer.Option("", help="Вид животного: кошка, крыса…"), group: str = typer.Option("", help="Группа для сравнения животных, например «контроль»."), note: str = "", server: Optional[str] = SERVER) -> None:
     """Создать проект."""
     with _api(server) as s:
-        typer.echo(f"проект {s.post('/projects', {'name': name, 'animal': animal or name, 'group': group, 'note': note})['id']}")
+        typer.echo(f"проект {s.post('/projects', {'name': name, 'animal': animal or name, 'species': species, 'group': group, 'note': note})['id']}")
 
 
 @project_app.command("export")
