@@ -26,7 +26,7 @@ from .accounts import AccountError, Accounts, Throttle
 from .atlas_edit import AtlasEdits, EditError
 from .projects import Projects
 from .results import Results
-from .routes import access, atlas, auth, jobs, projects, sections, series, system
+from .routes import access, atlas, auth, jobs, projects, sections, series, system, trash
 from .sections import SectionError, Sections
 
 log = logging.getLogger("spinalatlas.server")
@@ -95,7 +95,7 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     app.add_exception_handler(NoBorders, lambda _, e: JSONResponse({"detail": str(e)}, status_code=409))
     app.add_exception_handler(AccountError, lambda _, e: JSONResponse({"detail": str(e)}, status_code=422))
     app.include_router(help.router, prefix="/api/v1")
-    for part in (auth, projects, series, sections, jobs, atlas, access, system):
+    for part in (auth, projects, series, sections, jobs, atlas, access, system, trash):
         app.include_router(part.router, prefix="/api/v1")
     if settings.training:  # в учебной копии курса нет: он работает снаружи, и программы учеников здесь не запускаются
         web.pages(app)

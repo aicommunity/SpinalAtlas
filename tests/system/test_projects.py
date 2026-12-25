@@ -129,3 +129,30 @@ def test_only_reachable_addresses_are_offered(monkeypatch):
     monkeypatch.setattr(network, "_main_address", lambda: "10.0.0.12")
     assert network.addresses() == ["10.0.0.12", "10.8.1.7"]
     assert network.own("172.17.0.1") and not network.own("10.0.0.99")
+
+
+def test_deleted_section_and_project_come_back(c, tmp_path):
+    p = c.post("/api/v1/projects", json={"name": "Кошка 12"}).json()["id"]
+    s = upload(c, png(tmp_path, "a.png", 1), project=p, name="Срез").json()
+    c.put(f"/api/v1/sections/{s['id']}/gray", json={"xy": [[1, 1], [50, 1], [50, 40]]})
+    c.delete(f"/api/v1/sections/{s['id']}")
+    t = c.get("/api/v1/trash").json()
+    assert [(q["kind"], q["name"], q["project"]) for q in t] == [("section", "Срез", "Кошка 12")]
+    assert c.post(f"/api/v1/trash/{t[0]['id']}/restore").json() == {"kind": "section", "id": s["id"]}
+    d = c.get(f"/api/v1/sections/{s['id']}").json()
+    assert d["has_gray"] and d["project"] == p and c.get("/api/v1/trash").json() == []
+    c.delete(f"/api/v1/sections/{s['id']}")
+    c.delete(f"/api/v1/projects/{p}")
+    again = upload(c, png(tmp_path, "b.png", 2), name="Срез").json()["id"]  # прежний номер занят другим снимком
+    rows = {q["kind"]: q["id"] for q in c.get("/api/v1/trash").json()}
+    back = c.post(f"/api/v1/trash/{rows['section']}/restore").json()["id"]
+    assert back != again and c.get(f"/api/v1/sections/{back}").json()["project_name"] == "Без животного"  # проект ещё в корзине
+    assert c.post(f"/api/v1/trash/{rows['project']}/restore").json() == {"kind": "project", "id": p}
+    assert c.post("/api/v1/trash/../restore").status_code in (404, 405) and c.post("/api/v1/trash/1-нет/restore").status_code == 404
+
+
+def test_same_picture_is_not_restored_twice(c, tmp_path):
+    s = upload(c, png(tmp_path, "a.png", 1)).json()["id"]
+    c.delete(f"/api/v1/sections/{s}")
+    upload(c, png(tmp_path, "a.png", 1), name="Снова")
+    assert "Снова" in c.post(f"/api/v1/trash/{c.get('/api/v1/trash').json()[0]['id']}/restore").json()["detail"]

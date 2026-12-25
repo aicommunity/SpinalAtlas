@@ -16,17 +16,21 @@
 ## Работа
 
 ```bash
-spinalatlas section add срез.png --name "Опыт 12" --stain myelin --um-per-px 0.65
-spinalatlas section list
+spinalatlas project add "Кошка 12" --animal 12 --group контроль
+spinalatlas section add срез.png --name "Опыт 12" --project koshka-12 --stain myelin --um-per-px 0.65
+spinalatlas section list --project koshka-12
 spinalatlas section process opyt-12 --pipeline myelin --wait
 spinalatlas job list
 spinalatlas job logs НОМЕР --follow
 spinalatlas job download НОМЕР папка
+spinalatlas job repeat НОМЕР --wait
 ```
+
+`job repeat` считает ещё раз с входами, какими они были тогда, и сравнивает результат. Код возврата ненулевой, если числа не совпали.
 
 `--pipeline` принимает `myelin` (карта пластин) и `neurons` (поиск нейронов и карта). С ключом `--wait` команда ждёт конца расчёта. Если он не удался, код возврата будет ненулевым: это удобно в скриптах.
 
-Любой тип задания можно поставить напрямую:
+Любой тип расчёта можно поставить напрямую:
 
 ```bash
 spinalatlas job types

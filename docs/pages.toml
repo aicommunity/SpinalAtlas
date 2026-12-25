@@ -4,7 +4,11 @@ pages = ["index.md"]
 
 [[groups]]
 title = "Пользователю"
-pages = ["user/install.md", "user/start.md", "user/sections.md", "user/atlas.md", "user/commands.md", "user/problems.md"]
+pages = ["user/install.md", "user/start.md", "user/commands.md", "user/problems.md"]
+
+[[groups]]
+title = "Справка по страницам"
+pages = ["help/01-projects.md", "help/02-sections.md", "help/03-contour.md", "help/04-result.md", "help/05-fix.md", "help/06-neurons.md", "help/07-control.md", "help/08-series.md", "help/09-summary.md", "help/10-animals.md", "help/11-atlas.md", "help/12-jobs.md", "help/13-workers.md", "help/14-access.md", "help/15-checks.md", "help/16-course.md"]
 
 [[groups]]
 title = "Администратору"

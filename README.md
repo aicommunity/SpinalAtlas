@@ -13,7 +13,9 @@ SpinalAtlas maps histological sections of the cat spinal cord onto a published a
 | Myelin | gray and white matter contours, segment probabilities, map of laminae and nuclei with zones of disagreement |
 | NeuN | neurons found by Cellpose-SAM and StarDist, the region of each neuron, counts per region |
 
-Atlas borders and neuron annotations can be corrected in the browser. Corrections stay in your workspace and are used by the next computation.
+Work is organised by project, one project per animal. A result can be corrected in two ways: fix the inputs (contour, canal, rotation, known level, neurons) and recompute, or move laminar borders on the section itself. Every result keeps frozen copies of its inputs, so it can be repeated exactly. Accepted results are collected into series, per-animal tables, group comparisons and publication figures (PNG 300 dpi, SVG).
+
+The built-in course teaches a domain specialist to use the program: 14 short lessons in a separate training copy, about 2.5 hours, no server or GPU needed.
 
 ## Install
 

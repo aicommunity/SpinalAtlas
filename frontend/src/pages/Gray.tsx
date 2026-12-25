@@ -66,6 +66,8 @@ function Editor({ section, saved, found, why }: { section: Section; saved: Saved
         const d = e.shiftKey ? 10 : 1, move = (q: XY): XY => [q[0] + step[0] * d, q[1] + step[1] * d];
         if (target === 'canal') h.set((s) => (s.canal ? { ...s, canal: move(s.canal), own: { ...s.own, canal: true } } : s));
         else change((r) => ({ ...r, ring: r.ring.map((q, i) => (i === pick ? move(q) : q)) }));
+      } else if ((e.key === ',' || e.key === '.') && target !== 'canal' && line.length) {
+        setPick(((pick ?? (e.key === '.' ? -1 : 0)) + (e.key === '.' ? 1 : -1) + line.length) % line.length);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && target !== 'canal') {
         change((s) => (pick === null ? (s.closed ? s : { ...s, ring: s.ring.slice(0, -1) }) : s.closed && s.ring.length <= 3 ? s : { ...s, ring: s.ring.filter((_, i) => i !== pick) })); setPick(null);
       } else if (e.key === 'Enter' && !closed && line.length > 2) change((s) => ({ ...s, closed: true }));

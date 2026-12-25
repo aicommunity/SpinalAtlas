@@ -119,3 +119,44 @@ class Projects:
             trash = self.sections.ws / "state" / "trash" / f"{int(time.time())}-project-{pid}"
             trash.parent.mkdir(parents=True, exist_ok=True)
             os.replace(folder, trash)
+
+    # --- корзина ---
+    def trash(self) -> list[dict]:
+        out = []
+        for p in sorted((self.sections.ws / "state" / "trash").glob("*"), reverse=True):
+            when, _, rest = p.name.partition("-")
+            file, kind = (p / "project.json", "project") if rest.startswith("project-") else (p / "image" / "section.json", "section")
+            if not when.isdigit() or not file.is_file():
+                continue
+            d = json.loads(file.read_text(encoding="utf-8"))
+            home = self.root / d.get("project", "") / "project.json" if kind == "section" and d.get("project") else None
+            out.append({"id": p.name, "kind": kind, "name": d["name"], "at": int(when), "project": json.loads(home.read_text(encoding="utf-8"))["name"] if home and home.is_file() else None})
+        return out
+
+    def restore(self, item: str, author: str) -> dict:
+        """Возвращает срез или проект на прежнее место. Если место занято, срез получает новый номер, проект — отказ."""
+        with self._lock:
+            row = next((r for r in self.trash() if r["id"] == item), None)
+            if row is None:
+                raise SectionError("в корзине этого нет", 404)
+            p, rest = self.sections.ws / "state" / "trash" / item, item.partition("-")[2]
+            if row["kind"] == "project":
+                pid = rest.removeprefix("project-")
+                if (self.root / pid).exists() or any(q["name"].casefold() == row["name"].casefold() for q in self.all()):
+                    raise SectionError(f"проект «{row['name']}» уже есть: переименуйте его, чтобы вернуть удалённый", 409)
+                os.replace(p, self.root / pid)
+                return {"kind": "project", "id": pid}
+            d = json.loads((p / "image" / "section.json").read_text(encoding="utf-8"))
+            if same := next((s for s in self.sections.all() if s["sha256"] == d["sha256"]), None):
+                raise SectionError(f"этот снимок снова загружен: «{same['name']}»", 409)
+            sid, n = rest, 2
+            while (self.sections.root / sid).exists() or (self.sections.ws / "annotations" / sid).exists():
+                sid, n = f"{rest}-{n}", n + 1
+            os.replace(p / "image", self.sections.root / sid)
+            if (p / "annotations").exists():
+                os.replace(p / "annotations", self.sections.ws / "annotations" / sid)
+            if not list(p.iterdir()):
+                p.rmdir()
+            if not (self.root / d.get("project", "") / "project.json").is_file() or not d.get("project"):
+                self.sections.move(sid, self.for_animal("", author)["id"])  # прежний проект тоже удалён
+            return {"kind": "section", "id": sid}

@@ -440,6 +440,26 @@ def test_scale_from_the_bar_on_the_picture(local, page, tmp_path):
     assert abs(httpx.get(f"{url}/api/v1/sections/{s['id']}").json()["um_per_px"] - 2) < 0.05
 
 
+def test_trash_and_help(local, page, tmp_path):
+    """Удалённый срез возвращается из корзины; знак «?» открывает статью о той странице, где он нажат."""
+    _, url = local
+    io.imwrite(tmp_path / "t.png", synthetic.section("L4_M", "myelin", 71)[0])
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("t.png", (tmp_path / "t.png").read_bytes())}, data={"meta": '{"name": "Удалённый зря", "stain": "myelin"}'}).json()
+    page.goto(f"{url}/sections/{s['id']}")
+    page.get_by_role("button", name="Изменить сведения").click()
+    page.once("dialog", lambda d: d.accept())
+    page.get_by_role("dialog").get_by_role("button", name="Удалить").click()
+    page.get_by_text("Управление", exact=True).click()
+    page.get_by_role("link", name="Корзина").click()
+    page.get_by_role("row", name=re.compile("Удалённый зря")).get_by_role("button", name="Вернуть").click()
+    expect(page.get_by_role("heading", name="Удалённый зря")).to_be_visible()
+    page.goto(f"{url}/sections/{s['id']}/gray")
+    page.get_by_role("link", name="Справка об этой странице").click()
+    expect(page.get_by_role("heading", name="Контуры и канал", level=1)).to_be_visible()
+    page.get_by_label("Найти в справке").fill("брандмауэр")
+    expect(page.locator(".help nav a")).to_have_count(1)
+
+
 def test_network_page_before_opening(local, page):
     """Сеть не открывается без пароля. Само открытие проверяется в tests/system и в приёмке: здесь адрес не меняется."""
     _, url = local

@@ -18,6 +18,7 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 HERE = Path(__file__).resolve().parent
+HELP = HERE.parent / "spinalatlas" / "help"
 CSS = """:root{--bg:#f7f9f9;--panel:#fff;--ink:#17262b;--soft:#5a6c72;--line:#d6dfe1;--accent:#0b5d74;--code:#eef3f4;--warn:#fff4d6}
 @media(prefers-color-scheme:dark){:root{--bg:#12191c;--panel:#1a2327;--ink:#e4ecee;--soft:#9db0b6;--line:#33434a;--accent:#7cc4d8;--code:#223036;--warn:#3d3417}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 'Segoe UI',system-ui,sans-serif;display:grid;grid-template-columns:270px minmax(0,1fr);min-height:100vh}
@@ -27,6 +28,11 @@ table{border-collapse:collapse;display:block;overflow-x:auto;margin:1rem 0}th,td
 @media(max-width:800px){body{display:block}nav{border:0;border-bottom:1px solid var(--line)}main{padding:1rem}}@media print{nav{display:none}body{display:block}}"""
 
 
+def source(page: str) -> Path:
+    """Статьи справки лежат в пакете: их показывает и сама программа."""
+    return HELP / page.removeprefix("help/") if page.startswith("help/") else HERE / page
+
+
 def slug(value: str, separator: str) -> str:
     return re.sub(r"[^\w]+", separator, value.lower(), flags=re.UNICODE).strip(separator)
 
@@ -34,11 +40,11 @@ def slug(value: str, separator: str) -> str:
 def build(out: Path) -> int:
     groups = tomllib.loads((HERE / "pages.toml").read_text(encoding="utf-8"))["groups"]
     pages = [p for g in groups for p in g["pages"]]
-    known = {p.relative_to(HERE).as_posix() for p in HERE.rglob("*.md")}
+    known = {p.relative_to(HERE).as_posix() for p in HERE.rglob("*.md")} | {f"help/{p.name}" for p in HELP.glob("*.md")}
     if known != set(pages):
         raise SystemExit(f"pages.toml и папка docs расходятся: {sorted(known ^ set(pages))}")
     out.mkdir(parents=True, exist_ok=True)
-    text = {p: (HERE / p).read_text(encoding="utf-8") for p in pages}
+    text = {p: source(p).read_text(encoding="utf-8") for p in pages}
     title = {p: re.search(r"^# (.+)$", t, re.M).group(1) for p, t in text.items()}
     bodies, anchors = {}, {}
     for p in pages:
@@ -61,7 +67,7 @@ def build(out: Path) -> int:
             if anchor and anchor not in anchors[target]:
                 bad.append(f"{page}: нет раздела {url}")
             return f'{m.group(1)}="{path[:-3] + ".html" if path else ""}{"#" + anchor if anchor else ""}"'
-        file = (HERE / Path(page).parent / path).resolve()
+        file = (source(page).parent / path).resolve()
         if not file.is_file():
             bad.append(f"{page}: нет файла {url}")
             return m.group(0)
