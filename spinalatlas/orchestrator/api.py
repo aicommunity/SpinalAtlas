@@ -148,6 +148,10 @@ def create_app(workspace: Path) -> FastAPI:
     def submit(body: Submit):
         return q.submit([i.model_dump() for i in body.items], body.created_by)
 
+    @app.post("/jobs/adopt", dependencies=[Depends(full)], status_code=201)
+    def adopt(body: dict[str, list[dict[str, Any]]]):
+        return q.adopt(body.get("jobs") or [])
+
     @app.get("/jobs/{job_id}", dependencies=[Depends(full)])
     def job(job_id: str):
         return q.job(job_id)

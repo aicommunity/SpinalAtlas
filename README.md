@@ -21,9 +21,11 @@ The built-in course teaches a domain specialist to use the program: 14 short les
 
 Python 3.10–3.13, Windows or Linux.
 
+The package is not on PyPI yet and the installers are not published. Until then, install from source:
+
 ```bash
-pip install spinalatlas                # server, web interface, course, CPU computations
-pip install "spinalatlas[worker]"      # also neural networks for neuron detection (PyTorch)
+pip install "spinalatlas @ git+https://github.com/aicommunity/SpinalAtlas"           # server, web interface, course, CPU computations
+pip install "spinalatlas[worker] @ git+https://github.com/aicommunity/SpinalAtlas"      # also neural networks for neuron detection (PyTorch)
 spinalatlas up --open
 ```
 

@@ -29,9 +29,11 @@ SpinalAtlas переносит на гистологический срез сп
 
 **Linux и Windows с Python 3.10–3.13:**
 
+Пакет ещё не опубликован в PyPI, а установщики пока не выложены. До этого программа ставится из исходников:
+
 ```bash
-pip install spinalatlas                # сервер, интерфейс, курс, расчёты на процессоре
-pip install "spinalatlas[worker]"      # ещё и нейросети для поиска нейронов (PyTorch)
+pip install "spinalatlas @ git+https://github.com/aicommunity/SpinalAtlas"           # сервер, интерфейс, курс, расчёты на процессоре
+pip install "spinalatlas[worker] @ git+https://github.com/aicommunity/SpinalAtlas"      # ещё и нейросети для поиска нейронов (PyTorch)
 spinalatlas up --open
 ```
 

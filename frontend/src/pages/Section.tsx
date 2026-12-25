@@ -88,7 +88,7 @@ export function SectionPage() {
       <Button onClick={() => { setDraft(meta(s)); setOpen('edit'); }}>{t('section.edit')}</Button>
       <Button kind={last ? 'plain' : 'main'} onClick={() => setOpen('process')}>{t('section.process')}</Button></>}</>}>
     <ol className="path path-section" aria-label={t('section.steps')}>
-      <li className="path-done"><strong>{t('step.image')}</strong><span>{t(`stain.${s.stain}` as Key)}</span></li>
+      <li className={s.stain ? 'path-done' : 'path-part'}><strong>{t('step.image')}</strong><span>{s.stain ? t(`stain.${s.stain}` as Key) : t('step.noStain')}</span></li>
       <li className={s.has_gray ? 'path-done' : 'path-part'}><strong><Link to={`/sections/${id}/gray`}>{t('step.contour')}</Link></strong><span>{t(s.has_gray ? 'step.contourOwn' : 'step.contourAuto')}</span></li>
       <li className={last ? 'path-done' : ''}><strong>{last ? <Link to={`/jobs/${last.id}`}>{t('step.compute')}</Link> : t('step.compute')}</strong><span>{last ? (last.result?.refused ? t('work.refused') : t('work.level', { level: String(last.result?.level ?? '?') })) : t('work.none')}</span></li>
       <li className={s.conclusion ? 'path-done' : ''}><strong>{s.conclusion ? <Link to={`/jobs/${s.conclusion.job}`}>{t('step.accept')}</Link> : t('step.accept')}</strong><span>{s.conclusion ? t('conclusion.level', { level: s.conclusion.level }) : t('step.acceptNone')}</span></li>

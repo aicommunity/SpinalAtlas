@@ -28,7 +28,7 @@ export function SummaryPage() {
     const value = (r: Row, region: string) => r.regions.find((c) => c.region === region);
     const total = (r: Row) => r.regions.reduce((s, c) => s + (c[now] ?? 0), 0);
     const rows = d.rows.filter((r) => r.regions.some((c) => c[now] != null));
-    return <Page title={t('nav.summary')} trail={trail} wide actions={d.rows.length > 0 && <><a className="btn btn-plain" href={url(`/projects/${pid}/archive`)}>{t('summary.archive')}</a><a className="btn btn-main" href={url(`/projects/${pid}/summary.csv`)}>{t('summary.csv')}</a></>}>
+    return <Page title={t('nav.summary')} trail={trail} wide actions={d.rows.length > 0 && <><a className="btn btn-plain" href={url(`/archive?project=${pid}`)}>{t('summary.archive')}</a><a className="btn btn-main" href={url(`/projects/${pid}/summary.csv`)}>{t('summary.csv')}</a></>}>
       <p className="lead">{t('summary.about', { n: d.rows.length, of: d.all })}</p>
       {d.rows.some((r) => r.stale) && <p className="warning">{t('summary.stale', { v: d.rows.filter((r) => r.stale).map((r) => r.name).join(', ') })}</p>}
       {d.rows.some((r) => !r.scaled) && <p className="note">{t('summary.noScale', { v: d.rows.filter((r) => !r.scaled).map((r) => r.name).join(', ') })}</p>}

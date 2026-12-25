@@ -774,10 +774,11 @@ def test_course_quiz_and_code_lesson(local, page):
 
     page.goto(url)
     page.get_by_role("link", name="Курс", exact=True).click()
-    expect(page.get_by_text("Пройдено 0 из 14")).to_be_visible()  # по умолчанию — работа в программе
+    expect(page.get_by_role("radio", name=re.compile("Работа в SpinalAtlas"))).to_have_attribute("aria-checked", "true")  # по умолчанию — работа в программе
+    shot(page, "learn")
     expect(page.get_by_role("link", name="Начать: Первый результат")).to_be_visible()
     expect(page.get_by_text("не просмотрел гистолог")).to_have_count(0)
-    page.get_by_role("button", name="С анатомией среза").click()
+    page.get_by_role("radio", name=re.compile("С анатомией среза")).click()
     expect(page.get_by_text("не просмотрел гистолог")).to_be_visible()
     shot(page, "learn")
     page.get_by_role("link", name=re.compile("^Начать:")).click()
@@ -815,7 +816,7 @@ def test_course_quiz_and_code_lesson(local, page):
     expect(page.locator("#quiz .mark-done")).to_be_visible()
     page.goto(f"{url}/learn")
     expect(page.locator(".unit-done")).to_have_count(2 if page.locator('a[href="/learn/p2_python"]').count() else 1)
-    page.get_by_role("button", name="Разработчик").click()
+    page.get_by_role("radio", name="Разработчик").click()
     expect(page.locator('a[href="/learn/p2_python"] .unit-done')).to_have_count(1)
 
 
@@ -827,6 +828,106 @@ def test_slow_start_of_a_training_lesson(local, page):
     page.get_by_role("button", name="Начать урок").click()
     expect(page.locator(".training-bar")).to_be_visible(timeout=90_000)
     expect(page.locator(".dock").get_by_role("heading").first).to_be_visible()
+
+
+def test_project_goes_to_another_installation(local, browser, page, tmp_path):
+    """Архив скачивают на одной установке и загружают на другой: проект, карта и заключение на месте."""
+    _, url = local
+    p = httpx.post(f"{url}/api/v1/projects", json={"name": "Переезд", "animal": "К9"}).json()["id"]
+    io.imwrite(tmp_path / "m.png", synthetic.section("L6_C", "myelin", 9)[0])
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("m.png", (tmp_path / "m.png").read_bytes())}, data={"meta": json.dumps({"name": "Срез А", "stain": "myelin", "project": p})}).json()
+    j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
+    wait(lambda: httpx.get(f"{url}/api/v1/jobs/{j}").json()["state"] == "done", 60)
+    page.goto(f"{url}/projects/{p}")
+    page.get_by_role("button", name="Выгрузить").click()
+    with page.expect_download() as got:
+        page.get_by_role("dialog").get_by_role("link", name="Скачать архив").click()
+    assert got.value.suggested_filename == "Переезд.zip"
+    got.value.save_as(tmp_path / "п.zip")
+    q, there = start(init_workspace(tmp_path / "other"))
+    try:
+        page.goto(f"{there}/projects")
+        page.get_by_role("button", name="Загрузить архив").click()
+        page.get_by_label("Файл архива").set_input_files(tmp_path / "п.zip")
+        page.get_by_role("dialog").get_by_role("button", name="Загрузить", exact=True).click()
+        d = page.get_by_role("dialog")
+        expect(d.get_by_text("Новых срезов: 1")).to_be_visible()
+        expect(d.get_by_text("Расчётов: 1")).to_be_visible()
+        shot(page, "import")
+        d.get_by_role("link", name="Переезд").click()
+        page.locator(".tile", has_text="Срез А").click()
+        page.get_by_role("link", name="Открыть карту").first.click()
+        expect(page.locator(".result .region-name").first).to_be_visible()
+    finally:
+        q.kill()
+        q.wait()
+
+
+def test_computer_joins_by_code(browser, tmp_path):
+    """Клиент просит, на обоих экранах один код, администратор разрешает — и клиент видит проекты сервера."""
+    ws = init_workspace(tmp_path / "net")
+    a = Accounts(ws / "state")
+    a.create("шеф", "пароль шефа", "admin", must_change=False)
+    a.close()
+    p, url = start(ws, "auth: true\n")
+    port = free_port()
+    k = subprocess.Popen([sys.executable, "-m", "spinalatlas", "client", "--port", str(port), "--no-open"], env={**os.environ, "SPINALATLAS_CONFIG": str(tmp_path / "config"), "SPINALATLAS_LEARN": str(tmp_path / "learn")}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        boss, guest = (browser.new_context(locale="ru-RU").new_page() for _ in range(2))
+        for q in (boss, guest):
+            q.set_default_timeout(20000)
+        boss.goto(url)
+        boss.get_by_label("Имя").fill("шеф")
+        boss.get_by_label("Пароль").fill("пароль шефа")
+        boss.get_by_role("button", name="Войти").click()
+        expect(boss.get_by_role("button", name="Новый проект")).to_be_visible()
+
+        def up():
+            try:
+                return httpx.get(f"http://127.0.0.1:{port}/api/v1/health", timeout=2).is_success
+            except httpx.TransportError:
+                return False
+        wait(up, 40)
+        guest.goto(f"http://127.0.0.1:{port}/connections")
+        guest.get_by_label("Адрес сервера").fill(url)
+        guest.get_by_role("button", name="Без пароля, по коду").click()
+        code = guest.locator(".code-big").inner_text()
+        shot(guest, "pair_guest")
+        boss.get_by_role("button", name="Рассмотреть").click()
+        assert boss.locator(".code-big").inner_text() == code
+        shot(boss, "pair_boss")
+        boss.get_by_label("Имя", exact=True).fill("lab-pc")
+        boss.get_by_role("button", name="Коды совпали, разрешить").click()
+        expect(guest.get_by_text("Сервер подключён")).to_be_visible()
+        guest.get_by_role("link", name="Проекты").first.click()
+        expect(guest.get_by_role("button", name="Новый проект")).to_be_visible()
+        assert "lab-pc" in [u["name"] for u in boss.evaluate("() => fetch('/api/v1/users').then(r => r.json())")]
+    finally:
+        k.kill()
+        p.kill()
+
+
+def test_atlas_shows_pictures_and_doubts(local, page):
+    _, url = local
+    page.goto(f"{url}/atlas")
+    expect(page.locator(".segment")).to_have_count(33)
+    page.wait_for_timeout(1500)
+    assert page.evaluate("() => [...document.querySelectorAll('.segment img')].slice(0, 6).every((i) => i.complete && i.naturalWidth > 0)")
+    shot(page, "atlas")
+    page.get_by_role("button", name=re.compile("^Проверить в первую очередь")).click()
+    expect(page.locator(".segment", has_text="T9")).to_have_count(0)
+    page.get_by_role("link", name=re.compile("^L5, каудальная")).click()
+    expect(page.get_by_text("срезает ядро")).to_be_visible()
+
+
+def test_trust_page_answers_and_checks_this_computer(local, page):
+    _, url = local
+    page.goto(f"{url}/checks")
+    for q in ("Какой это уровень?", "Где проходят границы?", "Сколько нейронов?", "Верны ли площади?"):
+        expect(page.get_by_role("heading", name=q)).to_be_visible()
+    shot(page, "trust")
+    page.get_by_role("button", name="Проверить", exact=True).click()
+    expect(page.get_by_text("считает так же, как у разработчиков")).to_be_visible(timeout=170_000)
 
 
 def test_every_lesson_opens(local, page):

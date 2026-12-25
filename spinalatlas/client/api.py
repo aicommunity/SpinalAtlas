@@ -65,6 +65,21 @@ class Api:
             return self.call("POST", "/sections", files={"file": (p.name, f, mimetypes.guess_type(p.name)[0] or "application/octet-stream")},
                              data={"meta": json.dumps(meta, ensure_ascii=False)}, timeout=None)
 
+    def export(self, projects: list[str], out: str | Path, atlas: bool = False, runs: str = "last", about: str = "") -> Path:
+        """Проекты и правки атласа одним архивом: его можно загрузить в другую установку."""
+        with self.http.stream("GET", "/archive", params={"project": projects, "atlas": atlas, "runs": runs, "about": about}, timeout=None) as r:
+            if r.is_error:
+                r.read()
+                raise ApiError(r.json().get("detail", r.reason_phrase), r.status_code)
+            with open(out, "wb") as f:
+                for block in r.iter_bytes(1 << 20):
+                    f.write(block)
+        return Path(out)
+
+    def load(self, archive: str | Path) -> dict:
+        with open(archive, "rb") as f:
+            return self.call("POST", "/archive", files={"file": (Path(archive).name, f, "application/zip")}, timeout=None)
+
     def process(self, section: str, pipeline: str, **params) -> list[dict]:
         return self.post(f"/sections/{section}/process", {"pipeline": pipeline, "params": params})
 

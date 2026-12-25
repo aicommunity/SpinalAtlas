@@ -23,6 +23,7 @@ PRIVATE_TEXT = re.compile(r"\b10\.245\.\d+\.\d+|\b192\.168\.\d+\.\d+|alexab-unit
 KNOWN = {  # разрешённые совпадения: файл -> выражение
     "tools/export_public.py": ".*", "tests/core/test_package.py": ".*",
     "spinalatlas/courses/quizzes/b1_segments.toml": r"K7_C3",
+    "spinalatlas/server/routes/access.py": r"192\.168\.1\.20", "tests/web/test_lessons.py": r"192\.168\.1\.20",  # пример адреса в учебной копии
 }
 IMAGES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
 

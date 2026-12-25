@@ -96,7 +96,7 @@ def make_router(app: FastAPI, root: Path, user: Callable, code: bool, env: Calla
             rows.append({k: u[k] for k in ("id", "title", "group", "minutes", "tracks", "goal", "kind")} |
                         {"quiz_done": bool(m.get("quiz_at")), "task_done": bool(m.get("task_at")), "done": complete(u, m), "updated": bool(m.get("before")), "started": bool(m.get("answers") or m.get("hints") or m.get("begun_at"))})
         following = next((x["id"] for x in rows if track in x["tracks"] and not x["done"]), None)
-        return {"groups": c["groups"], "tracks": catalog.TRACKS, "track": track, "units": rows, "next": following, "code": code, "reviewed": c["reviewed"]}
+        return {"groups": c["groups"], "tracks": catalog.TRACKS, "about": catalog.ABOUT, "track": track, "units": rows, "next": following, "code": code, "reviewed": c["reviewed"]}
 
     @r.put("/track", status_code=204)
     def choose(body: Track, me: dict = Depends(user)):

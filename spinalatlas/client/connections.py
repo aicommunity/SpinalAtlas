@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import socket
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -70,11 +71,51 @@ def add(url: str, name: str | None = None, user: str | None = None, password: st
             raise ConnectError(r.json().get("detail", "вход не выполнен"))
         d = r.json()
         entry |= {"token": d["token"], "user": d["user"], "role": d["role"]}
+    return _store(entry)
+
+
+def _store(entry: dict) -> dict:
     data = load()
-    data["servers"] = [s for s in data["servers"] if s["name"] != entry["name"] and s["url"] != url] + [entry]
+    data["servers"] = [s for s in data["servers"] if s["name"] != entry["name"] and s["url"] != entry["url"]] + [entry]
     data["current"] = entry["name"]
     private_json(store_path(), data)
     return public(entry)
+
+
+def _said(r: httpx.Response) -> dict:
+    try:
+        d = r.json()
+    except ValueError as e:
+        raise ConnectError("сервер ответил непонятно: возможно, на нём прежняя сборка SpinalAtlas") from e
+    if r.is_error:
+        raise ConnectError(d.get("detail") if isinstance(d.get("detail"), str) else "сервер не принял просьбу")
+    return d
+
+
+def ask(url: str, name: str | None = None, verify: bool = True) -> dict:
+    """Просит сервер о подключении без пароля. Секрет остаётся здесь: по нему заберём ответ."""
+    url = normal_url(url)
+    info = probe(url, verify)
+    name = name or urlsplit(url).hostname
+    if not info["auth_required"]:
+        return {"state": "allowed", "connection": _store({"name": name, "url": url, "verify": verify, "token": None, "user": None, "role": None})}
+    secret, title = secrets.token_urlsafe(32), socket.gethostname()[:80] or "компьютер"
+    try:
+        d = _said(httpx.post(f"{url}/api/v1/pairing", json={"title": title, "secret": secret}, timeout=20, verify=verify))
+    except httpx.TransportError as e:
+        raise ConnectError(f"сервер {url} не отвечает: {e}") from e
+    return {"state": "waiting", "id": d["id"], "code": d["code"], "live_s": d["live_s"], "_": {"url": url, "name": name, "verify": verify, "secret": secret, "title": title}}
+
+
+def answer(i: str, p: dict) -> dict:
+    """Решение администратора. Разрешено — подключение сохраняется."""
+    try:
+        d = _said(httpx.post(f"{p['url']}/api/v1/pairing/{i}/answer", json={"title": p["title"], "secret": p["secret"]}, timeout=20, verify=p["verify"]))
+    except httpx.TransportError:
+        return {"state": "waiting"}  # связь пропала на миг: просьба ещё живёт
+    if d["state"] != "allowed":
+        return {"state": d["state"]}
+    return {"state": "allowed", "connection": _store({"name": p["name"], "url": p["url"], "verify": p["verify"], "token": d["token"], "user": d["user"], "role": d["role"]})}
 
 
 def remove(name: str) -> None:

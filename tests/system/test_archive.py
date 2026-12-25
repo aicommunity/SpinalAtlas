@@ -1,0 +1,135 @@
+"""Перенос проекта архивом: настоящие расчёты на одной установке, загрузка на другой."""
+import io as stdio
+import json
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+
+from spinalatlas.core import io, synthetic
+from spinalatlas.core.paths import init_workspace
+from spinalatlas.server.app import create_app
+from spinalatlas.server.archive import needed
+from spinalatlas.service.settings import Settings
+from tests.system.test_frozen import finished, live, ws  # noqa: F401
+from tests.system.test_server import png, upload
+
+A = "/api/v1"
+
+
+def load(c, data, name="проект.zip"):
+    return c.post(f"{A}/archive", files={"file": (name, data, "application/zip")})
+
+
+@pytest.fixture
+def other(tmp_path):
+    """Вторая установка. Очереди нет: принятые ею расчёты запоминаются."""
+    root = init_workspace(tmp_path / "other")
+    with TestClient(create_app(root, Settings(orchestrator_port=1))) as c:
+        c.ws, c.rows = root, []
+
+        async def queue(method, path, body=None, params=None):
+            if path == "/jobs/adopt":
+                c.rows += body["jobs"]
+            return {} if path == "/sections" else []
+        c.app.state.queue.call = queue
+        yield c
+
+
+def test_project_moves_with_results_and_markup(live, ws, other, tmp_path):  # noqa: F811
+    c = live
+    p = c.post(f"{A}/projects", json={"name": "Кошка: 7/а", "animal": "7", "group": "опыт", "note": "что проверить"}).json()["id"]
+    io.imwrite(tmp_path / "m.png", synthetic.section("L4_M", "myelin", 3)[0])
+    sid = upload(c, tmp_path / "m.png", name="Срез 7", project=p, stain="myelin", um_per_px=4.0).json()["id"]
+    first = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin"}).json()[0]["id"])
+    g = c.get(f"{A}/sections/{sid}/contour").json()
+    c.put(f"{A}/sections/{sid}/gray", json={"xy": [[x + 1, y] for x, y in g["xy"]], "quarter_turns": 0})
+    j = finished(c, c.post(f"{A}/jobs/{first['id']}/again", json={}).json()["id"])
+    assert c.put(f"{A}/sections/{sid}/conclusion", json={"job": j["id"], "level": "L4", "note": "принято"}).status_code == 200
+    c.put(f"{A}/projects/{p}/series", json={"order": [sid]})
+    data = c.get(f"{A}/archive", params={"project": p, "runs": "all"}).content
+    assert len(json.loads(zipfile.ZipFile(stdio.BytesIO(data)).read("manifest.json"))["jobs"]) == 2
+    data = c.get(f"{A}/archive", params={"project": p}).content
+    # на второй установке уже есть другой срез с тем же номером: перенесённый получает свой, и пути в расчёте идут к нему
+    assert upload(other, png(tmp_path, "x.png", 8), name="Срез 7").json()["id"] == sid
+    r = load(other, data)
+    assert r.status_code == 201, r.text
+    r = r.json()
+    new = r["sections"][0]
+    assert new["state"] == "new" and new["id"] != sid and set(new["marks"]) == {"gray", "conclusion"} and r["jobs"] == len(other.rows) == 1 and not r["notes"]
+    row = other.rows[0]
+    assert row["id"] == j["id"] and row["section"] == new["id"] and row["params"]["image"].startswith(f"images/{new['id']}/") and (other.ws / row["params"]["image"]).is_file() and (other.ws / row["params"]["gray"]).is_file()
+    assert (other.ws / "runs" / j["id"] / "result.json").read_bytes() == (ws / "runs" / j["id"] / "result.json").read_bytes() and row["extra"]["imported"]
+    q = other.get(f"{A}/projects/{r['projects'][0]['id']}").json()
+    assert q["name"] == "Кошка: 7/а" and q["group"] == "опыт" and q["note"] == "что проверить" and q["sections"][0]["conclusion"]["level"] == "L4"
+    assert other.get(f"{A}/projects/{q['id']}/series").json()["revision"] == 1
+    # второй раз тот же архив ничего не удваивает
+    again = load(other, data).json()
+    assert again["sections"][0]["state"] == "known" and again["sections"][0]["marks"] == [] and again["jobs"] == 0 and again["known_jobs"] == 1
+    # правка на второй установке возвращается на первую новой версией и сохраняет автора; своя более новая не затирается
+    g = other.get(f"{A}/sections/{new['id']}/gray").json()
+    other.put(f"{A}/sections/{new['id']}/gray", json={"xy": [[x + 5, y] for x, y in g["xy"]], "quarter_turns": 0, "base": g["revision"]})
+    back = load(c, other.get(f"{A}/archive", params={"project": q["id"]}).content).json()
+    assert back["sections"][0]["id"] == sid and back["sections"][0]["marks"] == ["gray"]
+    mine = c.get(f"{A}/sections/{sid}/gray").json()
+    assert mine["revision"] == 2 and mine["xy"][0][0] == pytest.approx(g["xy"][0][0] + 5)
+    c.put(f"{A}/sections/{sid}/gray", json={"xy": g["xy"], "quarter_turns": 0, "base": 2})
+    kept = load(c, other.get(f"{A}/archive", params={"project": q["id"]}).content).json()
+    assert kept["sections"][0]["marks"] == [] and "новее" in kept["notes"][0]
+
+
+def test_imported_result_is_a_usual_result(live, ws, tmp_path):  # noqa: F811
+    """Настоящая очередь принимает расчёт из архива: карта открывается, повтор совпадает."""
+    c = live
+    p = c.post(f"{A}/projects", json={"name": "К1"}).json()["id"]
+    io.imwrite(tmp_path / "m.png", synthetic.section("L5_M", "myelin", 3)[0])
+    sid = upload(c, tmp_path / "m.png", name="Срез", project=p, stain="myelin").json()["id"]
+    j = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin"}).json()[0]["id"])
+    data = c.get(f"{A}/archive", params={"project": p}).content
+    assert c.delete(f"{A}/jobs/{j['id']}").status_code == 204 and c.delete(f"{A}/sections/{sid}").status_code == 204 and c.delete(f"{A}/projects/{p}").status_code == 204
+    r = load(c, data).json()
+    assert r["jobs"] == 1 and r["projects"][0]["state"] == "new"
+    here = r["sections"][0]["id"]
+    assert c.get(f"{A}/jobs/{j['id']}").json()["state"] == "done" and c.get(f"{A}/jobs/{j['id']}/map").json()["level"]["best_segment"] == j["result"]["level"]
+    assert c.get(f"{A}/projects/{r['projects'][0]['id']}").json()["sections"][0]["work"]["done"]["id"] == j["id"]
+    k = finished(c, c.post(f"{A}/jobs/{j['id']}/repeat").json()["id"])
+    assert k["section"] == here and c.get(f"{A}/jobs/{k['id']}/inputs").json()["repeat"]["same"]
+
+
+def test_atlas_edits_travel(live, other):  # noqa: F811
+    for c in (live, other):
+        assert c.get(f"{A}/archive", params={"atlas": True}).status_code == 200
+    a = live.get(f"{A}/atlas/L4_M").json()
+    a["labels"][0][1] += 1
+    body = {k: a[k] for k in ("lines", "virtual", "labels")}
+    assert live.put(f"{A}/atlas/L4_M", json={**body, "reviewed": True, "revision": a["revision"]}).status_code == 200
+    r = load(other, live.get(f"{A}/archive", params={"atlas": True}).content).json()
+    assert r["atlas"] == [{"id": "L4_M", "state": "taken"}]
+    got = other.get(f"{A}/atlas/L4_M").json()
+    assert got["reviewed"] and got["labels"][0][1] == pytest.approx(a["labels"][0][1], abs=0.01)
+    assert load(other, live.get(f"{A}/archive", params={"atlas": True}).content).json()["atlas"][0]["state"] == "same"
+
+
+def test_bad_archives_are_refused(other, tmp_path):
+    def made(files, manifest):
+        b = stdio.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            for k, v in files.items():
+                z.writestr(k, v)
+            if manifest is not None:
+                z.writestr("manifest.json", json.dumps(manifest))
+        return b.getvalue()
+    base = {"format": "spinalatlas-archive", "schema": 1, "projects": [], "sections": [], "jobs": [], "snapshots": [], "atlas": [], "files": {}}
+    bad = [b"not a zip", made({"a": "1"}, None), made({}, {**base, "format": "другой"}), made({}, {**base, "schema": 99}), made({"a.txt": "12"}, {**base, "files": {"a.txt": {"size": 2, "sha256": "0" * 64}}}),
+           made({"../../x": "1"}, {**base, "files": {"../../x": {"size": 1, "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"}}}), made({}, {k: v for k, v in base.items() if k != "jobs"})]
+    for data in bad:
+        r = load(other, data)
+        assert r.status_code == 422, r.text
+    assert not list((other.ws / "state" / "uploads").iterdir()) and other.get(f"{A}/sections").json() == []
+
+
+def test_only_needed_runs_are_packed():
+    j = lambda i, t="section.neurons", s="a", cells=None, **extra: {"id": f"{i:016x}", "type": t, "section": s, "params": {"cells": cells and f"runs/{cells:016x}/cells.npz"}, "depends_on": [], "extra": extra}
+    all_ = [j(6, repeat_of=f"{5:016x}"), j(5, cells=2), j(4, cells=3), j(3, "cells.segment"), j(2, "cells.segment"), j(1, cells=2)]
+    assert [int(q["id"], 16) for q in needed(all_, {f"{1:016x}"})] == [5, 2, 1]
+

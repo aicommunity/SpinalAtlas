@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,11 +15,13 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
 from .. import __version__
-from ..core.paths import init_workspace, learn_root
+from .._build import build
+from ..core.paths import init_workspace, learn_root, workspace_id
 from ..core.section_edit import NoBorders
 from ..learn.routes import PracticeError, make_router
 from ..orchestrator.secrets import internal_token
 from ..orchestrator.store import QueueError
+from ..service import discovery
 from ..service.settings import Settings
 from . import help, network, web
 from .access import LOCAL_HOSTS, observer
@@ -26,7 +29,7 @@ from .accounts import AccountError, Accounts, Throttle
 from .atlas_edit import AtlasEdits, EditError
 from .projects import Projects
 from .results import Results
-from .routes import access, atlas, auth, jobs, projects, sections, series, system, trash
+from .routes import access, archive, atlas, auth, jobs, pairing, projects, sections, series, system, trash
 from .sections import SectionError, Sections
 
 log = logging.getLogger("spinalatlas.server")
@@ -60,7 +63,15 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
 
     @asynccontextmanager
     async def life(app: FastAPI):
+        beacon = None
+        if not settings.local and settings.discoverable and not settings.training:
+            try:
+                beacon = discovery.Beacon(lambda: {"service": "spinalatlas", "id": workspace_id(st.workspace), "name": socket.gethostname(), "port": settings.port, "scheme": "https" if settings.ssl_certfile else "http", "version": __version__, "build": build()})
+            except OSError as e:
+                log.warning("другие компьютеры не найдут этот сервер сами: порт UDP %s занят (%s)", discovery.PORT, e)
         yield
+        if beacon:
+            await run_in_threadpool(beacon.close)
         if hasattr(app.state, "sandboxes"):
             await run_in_threadpool(app.state.sandboxes.close)
         await app.state.queue.http.aclose()
@@ -69,7 +80,7 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     app = FastAPI(title="SpinalAtlas", version=__version__, lifespan=life, docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
     st = app.state
     st.workspace, st.settings, st.internal = Path(workspace), settings, token
-    st.accounts, st.throttle = Accounts(workspace / "state"), Throttle()
+    st.accounts, st.throttle, st.pairing = Accounts(workspace / "state"), Throttle(), pairing.Pairing()
     st.sections, st.atlas, st.queue = Sections(workspace), AtlasEdits(workspace), QueueClient(settings.orchestrator_port, token)
     st.results = Results(Path(workspace), st.sections)
     st.projects, st.seen = Projects(Path(workspace), st.sections), None  # seen — последнее обращение с другого компьютера
@@ -95,7 +106,7 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     app.add_exception_handler(NoBorders, lambda _, e: JSONResponse({"detail": str(e)}, status_code=409))
     app.add_exception_handler(AccountError, lambda _, e: JSONResponse({"detail": str(e)}, status_code=422))
     app.include_router(help.router, prefix="/api/v1")
-    for part in (auth, projects, series, sections, jobs, atlas, access, system, trash):
+    for part in (auth, pairing, archive, projects, series, sections, jobs, atlas, access, system, trash):
         app.include_router(part.router, prefix="/api/v1")
     if settings.training:  # в учебной копии курса нет: он работает снаружи, и программы учеников здесь не запускаются
         web.pages(app)

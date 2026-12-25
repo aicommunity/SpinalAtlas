@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { get, post, url, type Project, type ProjectMeta, type Stain } from '../api';
+import { ImportDialog } from '../Archive';
 import { useT, type Key } from '../i18n';
 import { NumberInput } from '../SchemaForm';
 import { useSession } from '../session';
@@ -43,14 +44,16 @@ export function ProjectsPage() {
   const t = useT();
   const { can } = useSession();
   const [adding, setAdding] = useState(false);
+  const [loading, setLoading] = useState(false);
   const list = useLoad((s) => get<Project[]>('/projects', s), [], 15000);
-  const button = can('researcher') && <Button kind="main" onClick={() => setAdding(true)}>{t('project.new')}</Button>;
+  const button = can('researcher') && <><Button onClick={() => setLoading(true)}>{t('archive.import')}</Button><Button kind="main" onClick={() => setAdding(true)}>{t('project.new')}</Button></>;
   return <Page title={t('nav.projects')} actions={button}><p className="lead">{t('project.intro')}</p>
     <Loaded state={list}>{(all) => all.length === 0 ? <p className="empty">{t('project.empty')}</p>
       : <div className="tiles">{all.map((p) => <Link key={p.id} to={`/projects/${p.id}`} className="tile project">
         <span className="covers">{p.covers.length ? p.covers.map((id) => <img key={id} src={url(`/sections/${id}/image?width=240`)} alt="" loading="lazy" />) : <span className="cover-none" />}</span>
         <strong>{p.name}</strong><span>{[p.animal !== p.name && p.animal, p.group].filter(Boolean).join(', ')}</span>
         <span className="hint">{t('project.sections', { n: p.counts.sections })}, {t('project.computed', { n: p.counts.computed })}</span></Link>)}</div>}</Loaded>
+    {loading && <ImportDialog onClose={() => setLoading(false)} onDone={list.reload} />}
     {adding && <Create onClose={() => setAdding(false)} />}
   </Page>;
 }

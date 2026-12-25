@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import tempfile
 import zipfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -16,7 +17,7 @@ from starlette.background import BackgroundTask
 
 from ... import __version__
 from ...core import evals, figure, io, report, section_edit
-from ...core.paths import use_workspace
+from ...core.paths import RESOURCES, use_workspace
 from ...core.pipeline import turned
 from ...core.regions import ORDER
 from ...orchestrator.store import QueueError, inside
@@ -329,6 +330,27 @@ async def archive(request: Request, job_id: str):
     return FileResponse(z, filename=f"spinalatlas-{job_id}.zip", media_type="application/zip", background=BackgroundTask(z.unlink, missing_ok=True))
 
 
+@lru_cache(1)
+def _reference() -> dict:
+    """Что эти проверки показали у разработчиков: на другом компьютере числа должны быть те же."""
+    return json.loads((RESOURCES / "reference.json").read_text(encoding="utf-8"))
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(map(_same, a, b))
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(a - b) <= max(1e-6, 1e-3 * abs(b))
+    return a == b
+
+
+def _differs(name: str, rows: list[dict]) -> list[str] | None:
+    """Показатели, которые разошлись с эталоном. None — эталона для этой проверки нет."""
+    want = _reference().get(name)
+    got = {r["name"]: r["value"] for r in rows}
+    return None if want is None else sorted(k for k, v in want.items() if k not in got or not _same(got[k], v))
+
+
 @router.get("/checks", dependencies=[Depends(observer)])
 async def checks(request: Request):
     """Проверки качества и последний результат каждой."""
@@ -346,7 +368,7 @@ async def checks(request: Request):
                 pass
         with use_workspace(st.workspace):
             ready = evals.available(name)
-        out.append({"name": name, "title": c.title, "about": c.about, "needs": c.needs, "ready": ready, "last": rows and {**rows, "job": last["id"], "finished_at": last["finished_at"]},
+        out.append({"name": name, "title": c.title, "about": c.about, "needs": c.needs, "ready": ready, "last": rows and {**rows, "job": last["id"], "finished_at": last["finished_at"], "differs": _differs(name, rows["rows"])}, "reference": name in _reference(),
                     "active": next((j["id"] for j in mine if j["state"] in ("queued", "running", "waiting")), None)})
     return out
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -197,6 +198,32 @@ class Queue:
                            (ids[n], seq + n, task.name, (it.get("title") or task.title)[:200], params.model_dump_json(), json.dumps(task.needs), int(not task.remote),
                             int(it.get("priority") or 0), state, json.dumps(deps), group, it.get("section"), created_by, now, task.max_attempts, task.timeout_s, json.dumps(it.get("extra") or {}, ensure_ascii=False)))
         return [self.job(i) for i in ids]
+
+    def adopt(self, items: list[dict]) -> list[str]:
+        """Записывает готовые расчёты, принесённые архивом. Их файлы уже лежат в runs. Известные не трогает."""
+        rows = []
+        for it in items:
+            if not re.fullmatch(r"[0-9a-f]{16}", str(it.get("id"))) or not (self.runs / it["id"]).is_dir():
+                raise QueueError("у перенесённого расчёта нет файлов", 422)
+            try:
+                task = tasks.get(it["type"])
+                rows.append((it, task, task.params.model_validate(it["params"])))
+            except (KeyError, ValidationError) as e:
+                raise QueueError(f"расчёт «{it.get('title')}» не подходит этой сборке: {str(e)[:300]}", 422) from e
+        now = self.clock()
+        with self._tx() as db:
+            known = {r[0] for r in db.execute("SELECT id FROM jobs")}
+            seq = (db.execute("SELECT MAX(seq) FROM jobs").fetchone()[0] or 0) + 1
+            new = [r for r in rows if r[0]["id"] not in known]
+            known |= {r[0]["id"] for r in new}
+            for n, (it, task, params) in enumerate(new):
+                deps = [d for d in it.get("depends_on") or [] if d in known]
+                db.execute("INSERT INTO jobs (id,seq,type,title,params,needs,local_only,priority,state,depends_on,section,created_by,created_at,started_at,finished_at,attempt,max_attempts,timeout_s,worker_name,progress,result,extra)"
+                           " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (it["id"], seq + n, task.name, str(it["title"])[:200], params.model_dump_json(), json.dumps(task.needs), int(not task.remote), 0, DONE, json.dumps(deps), it.get("section"),
+                            str(it["created_by"]), float(it.get("created_at") or now), it.get("started_at"), float(it.get("finished_at") or now), int(it.get("attempt") or 1), task.max_attempts, task.timeout_s,
+                            it.get("worker_name"), 1.0, json.dumps(it.get("result"), ensure_ascii=False), json.dumps(it.get("extra") or {}, ensure_ascii=False)))
+        return [it["id"] for it, _, _ in new]
 
     # --- вычислители ---
     def register_worker(self, worker_id: str, name: str, host: str, caps: list[str], info: dict, remote: bool, token_id: str | None = None, fresh: bool = False) -> None:

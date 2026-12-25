@@ -18,6 +18,7 @@ class Settings(BaseModel):
     cpu_slots: int = Field(default_factory=lambda: max(1, min(4, (os.cpu_count() or 2) // 4)), ge=0, le=64, description="Сколько обычных задач считать сразу")
     nets: bool = Field(True, description="Выполнять задачи с нейросетями, если они установлены")
     auth: Optional[bool] = Field(None, description="Требовать вход. Без значения — требуется, когда сервер доступен из сети")
+    discoverable: bool = Field(True, description="Отвечать, когда другие компьютеры ищут серверы SpinalAtlas в локальной сети. Действует, только если сервер открыт в сеть")
     ssl_certfile: Optional[str] = None
     ssl_keyfile: Optional[str] = None
     training: bool = Field(False, description="Учебная копия: доступ из сети только изображается")

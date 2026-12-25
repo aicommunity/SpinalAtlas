@@ -11,7 +11,8 @@ import { AtlasEditor } from './pages/AtlasEditor';
 import { BordersPage } from './pages/Borders';
 import { ComparePage } from './pages/Compare';
 import { AtlasPage } from './pages/Atlas';
-import { ChecksPage } from './pages/Checks';
+import { PairingNotice } from './Pairing';
+import { TrustPage } from './pages/Trust';
 import { ConnectionsPage } from './pages/Connections';
 import { GrayPage } from './pages/Gray';
 import { HelpPage } from './pages/Help';
@@ -64,7 +65,7 @@ function Shell() {
   const menu = useMenu(/^\/(sections|jobs|atlas)\/./.test(at), at);
   const link = (to: string, key: Key, exact = false) => <NavLink key={to} to={to} end={exact} className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>{t(key)}</NavLink>;
   const ours = !!here && at.startsWith('/jobs/'); // результат среза открыт внутри проекта, а не из очереди
-  const manage = !ours && ['/jobs', '/workers', '/access', '/users', '/checks', '/trash', '/logs', '/account'].some((p) => at.startsWith(p));
+  const manage = !ours && ['/jobs', '/workers', '/access', '/users', '/trash', '/logs', '/account'].some((p) => at.startsWith(p));
   const [open, setOpen] = useState(() => localStorage.getItem('spinalatlas.manage') === '1');
   return <>{TRAINING && <div className="training-bar"><strong>{t('training.title')}</strong><span>{t('training.bar')}</span>{!ALONE && <a href="/projects">{t('training.leave')}</a>}</div>}<div ref={menu.shell} className={ALONE ? 'shell shell-alone' : menu.slim ? 'shell shell-slim' : 'shell'}>
     {!ALONE && menu.slim && <div className="rail"><button type="button" className="rail-open" aria-expanded={menu.peek} aria-label={t('menu.show')} title={t('menu.show')} onClick={() => menu.setPeek(!menu.peek)}>☰</button></div>}
@@ -77,12 +78,12 @@ function Shell() {
             {link(`/projects/${here.id}`, 'nav.overview', true)}<NavLink to={`/projects/${here.id}/sections`} className={({ isActive }) => (isActive || ours || (!!here && at.startsWith('/compare/')) || at.startsWith('/sections/') ? 'nav-link active' : 'nav-link')}>{t('nav.sections')}</NavLink>
             {link(`/projects/${here.id}/series`, 'nav.series')}{link(`/projects/${here.id}/summary`, 'nav.summary')}</div>}
           {link('/animals', 'nav.compare')}{link('/atlas', 'nav.atlas')}</section>}
-        <section><h2>{t('nav.learn')}</h2>{TRAINING ? <a className="nav-link" href="/learn">{t('nav.course')}</a> : link('/learn', 'nav.course')}{link('/help', 'nav.help')}</section>
+        <section><h2>{t('nav.learn')}</h2>{TRAINING ? <a className="nav-link" href="/learn">{t('nav.course')}</a> : link('/learn', 'nav.course')}{link('/help', 'nav.help')}{online && link('/checks', 'nav.checks')}</section>
         {client && <section>{link('/connections', 'nav.connections')}</section>}
         {online && <details className="nav-manage" open={open || manage} onToggle={(e) => { const now = e.currentTarget.open; if (now !== (open || manage)) { setOpen(now); localStorage.setItem('spinalatlas.manage', now ? '1' : ''); } }}>
           <summary>{t('nav.manage')}</summary>
           {link('/jobs', 'nav.jobs', !!here)}{link('/workers', 'nav.workers')}{!client && can('admin') && link('/access', 'nav.access')}{can('admin') && me?.auth_required && link('/users', 'nav.users')}
-          {link('/checks', 'nav.checks')}{link('/trash', 'nav.trash')}{can('admin') && link('/logs', 'nav.logs')}{!client && me?.auth_required && link('/account', 'nav.account')}</details>}
+          {link('/trash', 'nav.trash')}{can('admin') && link('/logs', 'nav.logs')}{!client && me?.auth_required && link('/account', 'nav.account')}</details>}
       </nav>
       <footer>
         {client && <p>{health.server ? t('app.client', { name: health.server.name }) : t('app.noServer')}</p>}
@@ -93,7 +94,7 @@ function Shell() {
         </div>
       </footer>
     </aside>}
-    <main><Outlet /></main>
+    <main>{!client && !TRAINING && me?.auth_required && me.user && can('admin') && <PairingNotice />}<Outlet /></main>
   </div>{TRAINING && !ALONE && <LessonDock />}</>;
 }
 
@@ -116,7 +117,7 @@ const router = createBrowserRouter([{
     { path: '/sections', element: <Navigate to="/projects" replace /> }, { path: '/sections/:id', element: <SectionPage /> },
     { path: '/sections/:id/gray', element: <GrayPage /> }, { path: '/sections/:id/points', element: <PointsPage kind="points" /> }, { path: '/sections/:id/control', element: <PointsPage kind="control" /> }, { path: '/compare/:a/:b', element: <ComparePage /> },
     { path: '/jobs', element: <JobsPage /> }, { path: '/jobs/:id', element: <JobPage /> }, { path: '/jobs/:id/borders', element: <BordersPage /> }, { path: '/atlas', element: <AtlasPage /> }, { path: '/atlas/:id', element: <AtlasEditor /> },
-    { path: '/learn', element: <LearnPage /> }, { path: '/learn/:id', element: <LessonPage /> }, { path: '/checks', element: <ChecksPage /> }, { path: '/workers', element: <WorkersPage /> }, { path: '/connections', element: <ConnectionsPage /> },
+    { path: '/learn', element: <LearnPage /> }, { path: '/learn/:id', element: <LessonPage /> }, { path: '/checks', element: <TrustPage /> }, { path: '/workers', element: <WorkersPage /> }, { path: '/connections', element: <ConnectionsPage /> },
     { path: '/users', element: <UsersPage /> }, { path: '/access', element: <AccessPage /> }, { path: '/logs', element: <LogsPage /> }, { path: '/trash', element: <TrashPage /> }, { path: '/help', element: <HelpPage /> }, { path: '/help/:topic', element: <HelpPage /> }, { path: '/account', element: <AccountPage /> }, { path: '*', element: <Missing /> },
   ] }],
 }], { basename: TRAINING ? '/training' : '/' });

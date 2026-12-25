@@ -1,6 +1,7 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { del, get, post, put, url, type Counts, type FullProject, type ProjectMeta, type Section, type Work } from '../api';
+import { ExportDialog } from '../Archive';
 import { useProject, useProjectTrail } from '../here';
 import { num, useT, type Key } from '../i18n';
 import { useSession } from '../session';
@@ -83,13 +84,15 @@ export function ProjectPage() {
   const { ok, fail } = useNotice();
   const state = useFull(pid);
   const [draft, setDraft] = useState<ProjectMeta>();
+  const [saving, setSaving] = useState(false);
   useProject(state.data?.id, state.data?.name);
   const trail = useProjectTrail();
   return <Loaded state={state}>{(p) => {
     const facts = ([['project.animal', p.animal], ['project.group', p.group], ['project.sex', p.sex && t(`project.sex.${p.sex}` as Key)], ['project.age', p.age], ['project.protocol', p.protocol],
       ['section.stain', p.stain && t(`stain.${p.stain}` as Key)], ['section.scale', p.um_per_px ? num(p.um_per_px, 3) : '']] as [Key, string][]).filter(([, v]) => v);
     const meta = ({ name, animal, group, sex, age, protocol, note, stain, um_per_px, quarter_turns }: FullProject): ProjectMeta => ({ name, animal, group, sex, age, protocol, note, stain, um_per_px, quarter_turns });
-    return <Page title={p.name} trail={trail} actions={can('researcher') && <Button onClick={() => setDraft(meta(p))}>{t('project.edit')}</Button>}>
+    return <Page title={p.name} trail={trail} actions={<><Button onClick={() => setSaving(true)}>{t('archive.exportShort')}</Button>{can('researcher') && <Button onClick={() => setDraft(meta(p))}>{t('project.edit')}</Button>}</>}>
+      {saving && <ExportDialog project={p.id} name={p.name} onClose={() => setSaving(false)} />}
       <Path c={p.counts} />
       <Next p={p} reload={state.reload} />
       {p.sections.length > 0 && <><h2>{t('nav.sections')} <Link className="aside-link" to={`/projects/${p.id}/sections`}>{t('list.all')}</Link></h2><Tiles rows={p.sections.slice(0, 4)} /></>}

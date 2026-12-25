@@ -39,6 +39,15 @@ def _builtin_status() -> dict[str, str]:
     return {i: json.loads((RESOURCES / "atlas" / "edits" / f"{i}.json").read_text(encoding="utf-8"))["status"] for i in positions()}
 
 
+@lru_cache(1)
+def doubts() -> dict[str, str]:
+    """Сомнения, записанные при оцифровке: с них стоит начинать проверку."""
+    return json.loads((RESOURCES / "atlas" / "doubts.json").read_text(encoding="utf-8"))["doubts"]
+
+
+_PREVIEWS: dict[tuple, str] = {}
+
+
 class AtlasEdits:
     def __init__(self, workspace: Path):
         self.ws, self._lock = workspace, threading.Lock()
@@ -59,6 +68,25 @@ class AtlasEdits:
             raise EditError("линия должна быть списком точек [x, y]", 422)
         return lamina.to_mm(p[:, ::-1], pos)
 
+    def preview(self, pid: str) -> str:
+        """Маленькая картинка позиции: край среза и пластины, как они обведены сейчас."""
+        pos, own = self._pos(pid), self.ws / "atlas_edits" / f"{pid}.json"
+        key = (str(self.ws), pid, own.stat().st_mtime_ns if own.exists() else 0)
+        if key not in _PREVIEWS:
+            path = lambda g: "".join("M" + "L".join(f"{x:.0f},{y:.0f}" for x, y in self._to_px(np.array(r.coords)[:-1], pos)) + "Z" for q in getattr(g, "geoms", [g]) for r in (q.exterior, *q.interiors))
+            with use_workspace(self.ws):
+                regs = sorted(regions.load(pid), key=lambda r: -r["polygon"].area)
+            edge, slack = pos.get("cord") or pos["gray_matter"], 1.2 * pos["mm_per_px"]
+            box = np.array(self._to_px(np.array(edge.envelope.exterior.coords), pos))
+            x, y, w, h = *box.min(0), *np.ptp(box, 0)
+            body = "".join(f'<path d="{path(r["polygon"].simplify(slack))}" fill="{report.COLORS.get(r["name"], "#888888")}" stroke="#26343a" stroke-width="{w / 420:.1f}"/>' for r in regs)
+            if len(_PREVIEWS) > 400:
+                _PREVIEWS.clear()
+            _PREVIEWS[key] = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x - w * .03:.0f} {y - h * .03:.0f} {w * 2.06:.0f} {h * 1.06:.0f}"><g id="h">'
+                              f'<path d="{path(edge.simplify(slack))}" fill="#e6e9ea" stroke="#7b8a90" stroke-width="{w / 200:.1f}"/>{body}</g>'
+                              f'<use href="#h" transform="matrix(-1 0 0 1 {2 * (x + w):.0f} 0)"/></svg>')  # в атласе нарисована одна половина среза
+        return _PREVIEWS[key]
+
     def list(self) -> list[dict]:
         out = []
         for pid, p in positions().items():
@@ -66,7 +94,7 @@ class AtlasEdits:
             e = json.loads(own.read_text(encoding="utf-8")) if own.exists() else {}
             status = e.get("status") or _builtin_status()[pid]
             out.append({"id": pid, "segment": p["segment"], "part": p["part"], "gray_mm2": p["gray_mm2"], "edited": own.exists(), "status": status,
-                        "reviewed": status == REVIEWED, "author": e.get("author"), "updated_at": e.get("updated_at")})
+                        "reviewed": status == REVIEWED, "author": e.get("author"), "updated_at": e.get("updated_at"), "revision": e.get("revision", 0), "doubt": doubts().get(pid)})
         return out
 
     def _regions(self, regs, pos) -> list[dict]:
@@ -81,7 +109,7 @@ class AtlasEdits:
                 "outline": self._to_px(np.array(pos["gray_matter"].exterior.coords), pos), "lines": [self._to_px(q, pos) for q in e["lines"]],
                 "virtual": [self._to_px(q, pos) for q in e["virtual"]], "labels": [[n, *self._to_px([xy], pos)[0]] for n, xy in e["labels"]],
                 "regions": self._regions(regs, pos), "status": e["status"], "reviewed": e["status"] == REVIEWED, "author": e.get("author"),
-                "updated_at": e.get("updated_at"), "revision": e.get("revision", 0), "edited": (self.ws / "atlas_edits" / f"{pid}.json").exists(),
+                "updated_at": e.get("updated_at"), "revision": e.get("revision", 0), "edited": (self.ws / "atlas_edits" / f"{pid}.json").exists(), "doubt": doubts().get(pid),
                 "names": [{"name": n, "color": report.COLORS.get(n, "#888888"), "title": report.FULL.get(n, "")} for n in regions.ORDER]}
 
     def snap(self, pid: str, points: list, closed: bool) -> list:
@@ -125,6 +153,30 @@ class AtlasEdits:
             self._keep(pid)
             lamina.save(pid, pos, lines, labels, REVIEWED if reviewed else DRAFT, virtual, {"author": author, "updated_at": time.time(), "revision": revision + 1})
         return {**self.get(pid), "problems": problems}
+
+    def adopt(self, pid: str, e: dict) -> str:
+        """Правка из архива. Своя, более новая, остаётся; прежняя уходит в историю. Возвращает, что сделано."""
+        pos = self._pos(pid)
+        with self._lock, use_workspace(self.ws):
+            old = lamina.load_edit(pid)
+            own = (self.ws / "atlas_edits" / f"{pid}.json").exists()
+            try:
+                shape = lambda d: ([np.asarray(q, float).reshape(-1, 2).tolist() for q in d["lines"]], [np.asarray(q, float).reshape(-1, 2).tolist() for q in d["virtual"]], [[n, [float(v) for v in xy]] for n, xy in d["labels"]])
+                lines, virtual, labels = shape(e)
+            except (KeyError, TypeError, ValueError) as x:
+                raise EditError(f"правка позиции {pid} в архиве испорчена", 422) from x
+            if any(n not in regions.ORDER for n, _ in labels) or not all(np.isfinite(q).all() for q in map(np.asarray, lines + virtual)):
+                raise EditError(f"правка позиции {pid} в архиве испорчена", 422)
+            reviewed = e.get("status") == REVIEWED
+            if shape(old) == (lines, virtual, labels) and (old.get("status") == REVIEWED) == reviewed:
+                return "same"
+            if own and (old.get("updated_at") or 0) >= (e.get("updated_at") or 0):
+                return "older"
+            _, problems = lamina.regions(pos["gray_matter"], [np.asarray(q) for q in (*lines, *virtual)], [(n, tuple(xy)) for n, xy in labels])
+            self._keep(pid)
+            lamina.save(pid, pos, [np.asarray(q) for q in lines], [(n, tuple(xy)) for n, xy in labels], REVIEWED if reviewed and not problems else DRAFT, [np.asarray(q) for q in virtual],
+                        {"author": str(e.get("author") or "из архива"), "updated_at": e.get("updated_at") or time.time(), "revision": old.get("revision", 0) + 1})
+        return "taken"
 
     def snapshot(self) -> str:
         """Нынешние правки одним неизменяемым файлом: расчёт возьмёт их, даже если пока он ждёт, атлас изменят."""

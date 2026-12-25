@@ -111,16 +111,16 @@ export type XY = [number, number];
 export interface RegionName { name: string; color: string; title: string }
 export interface Region extends RegionName { polygon: XY[] }
 export interface AtlasRow {
-  id: string; segment: string; part: 'R' | 'M' | 'C'; gray_mm2: number; edited: boolean; status: string; reviewed: boolean; author: string | null; updated_at: number | null;
+  id: string; segment: string; part: 'R' | 'M' | 'C'; gray_mm2: number; edited: boolean; status: string; reviewed: boolean; author: string | null; updated_at: number | null; revision: number; doubt: string | null;
 }
 export interface AtlasPosition {
   id: string; segment: string; part: 'R' | 'M' | 'C'; outline: XY[]; lines: XY[][]; virtual: XY[][]; labels: [string, number, number][]; regions: Region[];
-  status: string; reviewed: boolean; author: string | null; updated_at: number | null; revision: number; edited: boolean; names: RegionName[]; problems?: string[];
+  status: string; reviewed: boolean; author: string | null; updated_at: number | null; revision: number; edited: boolean; doubt: string | null; names: RegionName[]; problems?: string[];
 }
 export interface CheckRow { name: string; value: unknown; low: number | null; high: number | null; ok: boolean | null }
 export interface Check {
-  name: string; title: string; about: string; needs: string; ready: boolean; active: string | null;
-  last: { rows: CheckRow[]; failed: number; limits: number; job: string; finished_at: number } | null;
+  name: string; title: string; about: string; needs: string; ready: boolean; reference: boolean; active: string | null;
+  last: { rows: CheckRow[]; failed: number; limits: number; job: string; finished_at: number; differs: string[] | null } | null;
 }
 export interface Worker {
   id: string; name: string; host: string; caps: string[]; info: Record<string, string | number | null>; remote: boolean; online: boolean; last_seen: number; jobs: string[];

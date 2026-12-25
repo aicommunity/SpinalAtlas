@@ -6,6 +6,8 @@ import sys
 
 import psutil
 
+from ..service.discovery import PORT
+
 INNER = ("docker", "br-", "veth", "virbr", "vmnet", "lxc", "vethernet", "vmware", "virtualbox")  # сети внутри самой машины
 RESTART = "state/server.restart"  # просьба надзирателю перезапустить только страницы
 
@@ -36,5 +38,6 @@ def addresses() -> list[str]:
 
 def firewall_command(port: int) -> str:
     if sys.platform == "win32":
-        return f"New-NetFirewallRule -DisplayName SpinalAtlas -Direction Inbound -Protocol TCP -LocalPort {port} -Action Allow -Profile Private,Domain"
-    return f"sudo ufw allow {port}/tcp"
+        rule = "New-NetFirewallRule -DisplayName {} -Direction Inbound -Protocol {} -LocalPort {} -Action Allow -Profile Private,Domain"
+        return f"{rule.format('SpinalAtlas', 'TCP', port)}; {rule.format('SpinalAtlasSearch', 'UDP', PORT)}"
+    return f"sudo ufw allow {port}/tcp && sudo ufw allow {PORT}/udp"

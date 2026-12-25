@@ -295,6 +295,17 @@ def connection_add(url: str, name: Optional[str] = None, user: Optional[str] = N
     _connect(url, name, user, not insecure)
 
 
+@connections_app.command("find")
+def connection_find() -> None:
+    """Найти серверы SpinalAtlas в этой сети."""
+    from ..service import discovery
+    found = discovery.find()
+    for s in found:
+        typer.echo(f"{s['name']}  {s['url']}  {s['version']}")
+    if not found:
+        typer.echo("никто не ответил: на сервере должен быть открыт доступ из сети и порт поиска UDP " + str(discovery.PORT))
+
+
 @connections_app.command("list")
 def connection_list() -> None:
     """Показать подключения."""
@@ -386,6 +397,28 @@ def project_add(name: str, animal: str = "", group: str = typer.Option("", help=
     """Создать проект."""
     with _api(server) as s:
         typer.echo(f"проект {s.post('/projects', {'name': name, 'animal': animal or name, 'group': group, 'note': note})['id']}")
+
+
+@project_app.command("export")
+def project_export(projects: list[str] = typer.Argument(None, help="Номера проектов из «project list»."), out: Path = typer.Option(..., "--out", "-o", help="Файл .zip."), atlas: bool = typer.Option(False, "--atlas", help="Добавить свои правки атласа."),
+                   all_runs: bool = typer.Option(False, "--all-runs", help="Все расчёты, а не только принятые и последние."), about: str = typer.Option("", help="Пояснение для того, кто загрузит архив."), server: Optional[str] = SERVER) -> None:
+    """Выгрузить проекты одним архивом для другой установки."""
+    with _api(server) as s:
+        s.export(projects or [], out, atlas, "all" if all_runs else "last", about)
+        typer.echo(f"{out}: {out.stat().st_size / 1e6:.1f} МБ")
+
+
+@project_app.command("import")
+def project_import(archive: Path = typer.Argument(..., exists=True, dir_okay=False), server: Optional[str] = SERVER) -> None:
+    """Загрузить архив. Свои данные не затираются."""
+    with _api(server) as s:
+        r = s.load(archive)
+        for p in r["projects"]:
+            typer.echo(f"проект {p['id']}: {p['name']}{'' if p['state'] == 'new' else ' (уже был)'}")
+        new = sum(q["state"] == "new" for q in r["sections"])
+        typer.echo(f"срезов: новых {new}, известных {len(r['sections']) - new}; расчётов: {r['jobs']}; правок атласа: {sum(q['state'] == 'taken' for q in r['atlas'])}")
+        for n in r["notes"]:
+            typer.echo(n, err=True)
 
 
 section_app = typer.Typer(no_args_is_help=True, help="Срезы.")

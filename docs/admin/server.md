@@ -21,6 +21,8 @@ max_upload_mb: 2048
 > В Windows порт закрыт брандмауэром. Правило добавляет администратор компьютера:
 >
 > `New-NetFirewallRule -DisplayName SpinalAtlas -Direction Inbound -Protocol TCP -LocalPort 8420 -Action Allow -Profile Private`
+>
+> Чтобы другие компьютеры находили сервер сами, откройте ещё порт поиска: `New-NetFirewallRule -DisplayName SpinalAtlasSearch -Direction Inbound -Protocol UDP -LocalPort 48420 -Action Allow -Profile Private`. Обе команды показывает страница «Доступ из сети». Поиск выключает строка `discoverable: false` в `server.yaml`.
 
 ## HTTPS
 

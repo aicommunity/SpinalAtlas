@@ -1,7 +1,7 @@
 """Атлас: просмотр 84 позиций и правка границ."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -35,6 +35,12 @@ def positions(request: Request):
 @router.get("/atlas/{pid}", dependencies=[Depends(observer)])
 def position(request: Request, pid: str):
     return request.app.state.atlas.get(pid)
+
+
+@router.get("/atlas/{pid}/preview", dependencies=[Depends(observer)])
+def preview(request: Request, pid: str):
+    """Картинка для списка. Адрес с ?v=версия меняется вместе с правкой, поэтому браузер может её хранить."""
+    return Response(request.app.state.atlas.preview(pid), media_type="image/svg+xml", headers={"Cache-Control": "private, max-age=604800"})
 
 
 @router.get("/atlas/{pid}/plate", dependencies=[Depends(observer)])

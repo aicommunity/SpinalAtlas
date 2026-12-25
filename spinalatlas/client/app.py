@@ -19,6 +19,7 @@ from ..core.paths import learn_root
 from ..learn.routes import PracticeError, make_router
 from ..server import help, web
 from ..server.relay import relay
+from ..service import discovery
 from . import connections
 
 
@@ -30,10 +31,16 @@ class NewConnection(BaseModel):
     verify: bool = True
 
 
+class Wanted(BaseModel):
+    url: str = Field(..., max_length=300)
+    name: Optional[str] = Field(None, max_length=80)
+    verify: bool = True
+
+
 def create_app(port: int = 8430) -> FastAPI:
     @asynccontextmanager
     async def life(app: FastAPI):
-        app.state.http = {}
+        app.state.http, app.state.asked = {}, {}
         yield
         await run_in_threadpool(app.state.sandboxes.close)
         for c in app.state.http.values():
@@ -59,6 +66,28 @@ def create_app(port: int = 8430) -> FastAPI:
     @app.post("/api/v1/local/connections", status_code=201)
     def add(body: NewConnection):
         return connections.add(body.url, body.name, body.user, body.password, body.verify)
+
+    @app.get("/api/v1/local/discover")
+    def discover():
+        """Серверы в этой сети. Уже подключённые отмечены."""
+        known = {s["url"] for s in connections.load()["servers"]}
+        return [{**s, "known": s["url"] in known} for s in discovery.find()]
+
+    @app.post("/api/v1/local/pairing", status_code=201)
+    def ask(body: Wanted):
+        d = connections.ask(body.url, body.name, body.verify)
+        if mine := d.pop("_", None):
+            app.state.asked = dict(list({**app.state.asked, d["id"]: mine}.items())[-10:])
+        return d
+
+    @app.get("/api/v1/local/pairing/{i}")
+    def answered(i: str):
+        if i not in app.state.asked:
+            raise HTTPException(404, "просьба устарела: попросите ещё раз")
+        d = connections.answer(i, app.state.asked[i])
+        if d["state"] != "waiting":
+            app.state.asked.pop(i, None)
+        return d
 
     @app.post("/api/v1/local/connections/{name}/select", status_code=204)
     def choose(name: str):

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { get, post, put, TRAINING, type Access, type Health } from '../api';
 import { day, useT } from '../i18n';
 import { useSession } from '../session';
+import type { Found } from './Connections';
 import { Button, CopyBox, errorText, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -13,6 +14,7 @@ export function AccessPage() {
   const { refresh } = useSession();
   const { fail } = useNotice();
   const state = useLoad((s) => get<Access>('/access', s), [], 5000);
+  const others = useLoad((s) => (TRAINING ? Promise.resolve([]) : get<Found[]>('/network/servers', s)), []);
   const [asking, setAsking] = useState(false);
   const [who, setWho] = useState({ name: '', password: '' });
   const [error, setError] = useState('');
@@ -52,5 +54,7 @@ export function AccessPage() {
         {a.seen ? <p className="note">{t('access.seen', { address: a.seen.address, when: day(a.seen.at) })}</p>
           : <><p>{t('access.notSeen')} {t(a.windows ? 'access.firewallWin' : 'access.firewallNix')}</p><CopyBox text={a.firewall} /></>}
         {!a.https && <p className="warning">{t('access.plain')}</p>}</section>}
+      <section className="card"><header className="card-head"><div><h2>{t('access.others')}</h2><p className="hint">{t('access.othersAbout')}</p></div><Button small disabled={!others.data && !others.error} onClick={others.reload}>{t('conn.search')}</Button></header>
+        {!others.data && !others.error ? <p className="hint" role="status">{t('conn.searching')}</p> : <Loaded state={others}>{(rows) => rows.length ? <ul className="next">{rows.map((s) => <li key={s.url}><span><strong>{s.name}</strong><br /><span className="hint">{s.url}, {s.version}</span></span><a className="btn btn-plain" href={s.url} target="_blank" rel="noreferrer">{t('open')}</a></li>)}</ul> : <p className="hint">{t('conn.nobody')}</p>}</Loaded>}</section>
     </>}</Loaded></Page>;
 }

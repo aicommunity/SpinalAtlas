@@ -1,18 +1,13 @@
-"""Серия срезов, итоги проекта, сравнение животных и выгрузка проекта одним архивом."""
+"""Серия срезов, итоги проекта, сравнение животных."""
 from __future__ import annotations
 
 import json
 import re
-import tempfile
-import zipfile
-from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
 
 from ...core import series, summary
 from ...core.regions import A1, ORDER
@@ -132,33 +127,3 @@ def animals(request: Request, project: list[str] = Query([], max_length=200), me
                     "no_scale": sum(not s["scaled"] for s in rows), "stale": sum(s["stale"] for s in rows), "values": values})
     names = list(dict.fromkeys(A1.values())) if grouped else ORDER
     return {"metric": metric, "title": summary.METRICS[metric], "regions": [n for n in names if any(n in a["values"] for a in out)], "animals": out}
-
-
-@router.get("/projects/{pid}/archive", dependencies=[Depends(observer)])
-async def archive(request: Request, pid: str):
-    """Снимки, разметка со всей историей, принятые результаты, таблица и порядок серии."""
-    st = request.app.state
-    p = st.projects.get(pid)
-
-    def pack() -> Path:
-        folder = st.workspace / "state" / "uploads"
-        folder.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=folder, suffix=".zip", delete=False) as t:
-            with zipfile.ZipFile(t, "w", zipfile.ZIP_DEFLATED) as z:
-                def add(root: Path, at: str) -> None:
-                    for f in sorted(root.rglob("*")) if root.is_dir() else []:
-                        if f.is_file():
-                            z.write(f, f"{at}/{f.relative_to(root).as_posix()}", zipfile.ZIP_STORED if f.suffix.lower() in (".jpg", ".jpeg", ".png", ".npz") else None)
-                add(st.projects.root / pid, "проект")
-                rows = _accepted(st, p)
-                z.writestr("итоги.csv", summary.table(rows))
-                used = {s["section"]: s for s in rows}
-                for s in (q for q in st.sections.all() if q["project"] == pid):
-                    at = f"срезы/{_safe(s['name'])} ({s['id']})"
-                    add(st.sections.root / s["id"], f"{at}/снимок")
-                    add(st.workspace / "annotations" / s["id"], f"{at}/разметка")
-                    if s["id"] in used:
-                        add(st.results.folder(used[s["id"]]["job"]), f"{at}/принятый результат")
-            return Path(t.name)
-    z = await run_in_threadpool(pack)
-    return FileResponse(z, filename=f"{_safe(p['name'])}.zip", media_type="application/zip", background=BackgroundTask(z.unlink, missing_ok=True))

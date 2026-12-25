@@ -26,13 +26,15 @@ def lab(tmp_path, monkeypatch):
         async def queue(method, path, body=None, params=None):
             if path == "/sections":
                 return {j["section"]: {"done": {"id": j["id"], "type": j["type"], "result": {"level": "L4"}, "finished_at": 1}, "open": 0, "failed": None} for j in jobs.values()}
+            if path == "/jobs":
+                return [j for j in jobs.values() if j["section"] == params["section"]]
             return jobs[path.split("/")[2]]
         monkeypatch.setattr(c.app.state.queue, "call", queue)
 
         def add(name, project, probs, neurons, area, seed, group=""):
             s = upload(c, png(tmp_path, f"{seed}.png", seed), name=name, project=project, stain="neun", um_per_px=2.0).json()
             i = f"job{seed}"
-            jobs[i] = {"id": i, "type": "section.neurons", "state": "done", "section": s["id"]}
+            jobs[i] = {"id": i, "type": "section.neurons", "state": "done", "section": s["id"], "title": name, "params": {}, "depends_on": [], "extra": {}}
             run = ws / "runs" / i
             run.mkdir(parents=True)
             io.write_json(run / "result.json", {"level": {"best_segment": "L4", "refused": False, "positions": probs}, "candidates": {"L4_M": 1.0}, "inside": neurons, "gray_mm2": 5.0,
@@ -74,10 +76,11 @@ def test_only_accepted_results_reach_the_summary(lab, tmp_path):
     r = c.get(f"{A}/projects/{p}/summary.csv")
     rows = list(csv.DictReader(stdio.StringIO(r.content.decode("utf-8-sig"))))
     assert [q["neurons"] for q in rows] == ["90", "10"] and rows[0]["animal_group"] == "опыт" and rows[0]["build"] == "сборка" and "filename" in r.headers["content-disposition"]
-    z = zipfile.ZipFile(stdio.BytesIO(c.get(f"{A}/projects/{p}/archive").content))
+    z = zipfile.ZipFile(stdio.BytesIO(c.get(f"{A}/archive", params={"project": p}).content))
     names = z.namelist()
-    assert "итоги.csv" in names and "проект/series.json" in names and any("принятый результат/result.json" in n for n in names) and sum("/снимок/original.png" in n for n in names) == 3
-    assert not any("третий" in n and "результат" in n for n in names) and json.loads(z.read("проект/project.json"))["name"] == "Кошка 5"
+    assert any(n.endswith("/итоги.csv") for n in names) and any(n.endswith("/series.json") for n in names) and sum(n.endswith("/result.json") for n in names) == 3 and sum("/снимок/original.png" in n for n in names) == 3
+    m = json.loads(z.read("manifest.json"))
+    assert m["format"] == "spinalatlas-archive" and m["projects"][0]["name"] == "Кошка 5" and len(m["sections"]) == 3 and set(m["files"]) <= set(names)
     assert not list((c.app.state.workspace / "state" / "uploads").glob("*.zip"))  # временный архив убран
 
 

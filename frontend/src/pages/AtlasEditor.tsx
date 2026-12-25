@@ -55,6 +55,7 @@ function Editor({ start }: { start: AtlasPosition }) {
     <BorderEditor {...PLATE} image={url(`/atlas/${info.id}/plate`)} focus={box} outline={outline} names={info.names} history={h} edit={edit} readonly={t('atlas.readonly')} onState={setState}
       start={{ regions: start.regions, problems: [] }} check={(d) => post<Checked>(`/atlas/${info.id}/check`, d)}
       snap={async (points, closed) => (await post<{ points: XY[] }>(`/atlas/${info.id}/snap`, { points, closed })).points}
+      top={info.doubt && !info.reviewed ? <p className="warning"><strong>{t('atlas.look')}</strong> {info.doubt}</p> : undefined}
       bottom={<><p className="hint">{info.edited && info.author ? t('atlas.changedBy', { who: info.author, when: info.updated_at ? day(info.updated_at) : '' }) : t('atlas.builtin')}<br />{info.status}</p>
         {edit && info.edited && <Button small onClick={revert}>{t('atlas.revert')}</Button>}</>} />
   </Page>;

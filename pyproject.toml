@@ -39,6 +39,9 @@ build = ["pymupdf>=1.24", "cadquery-ocp>=7.7"]
 dev = ["pytest>=8", "ruff>=0.9", "Markdown>=3.7", "build>=1.2"]
 ui-test = ["playwright>=1.45"]
 
+[project.urls]
+Source = "https://github.com/aicommunity/SpinalAtlas"
+
 [project.scripts]
 spinalatlas = "spinalatlas.cli:main"
 

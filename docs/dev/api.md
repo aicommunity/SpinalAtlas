@@ -23,7 +23,11 @@ Authorization: Bearer sat_…
 | `/sections/{id}/image` | GET | наблюдатель | снимок; `width` уменьшает его |
 | `/projects`, `/projects/{id}` | GET, POST, PUT, DELETE | наблюдатель, исследователь | проекты с числом срезов и расчётов |
 | `/projects/{id}/series` | GET, PUT | наблюдатель, исследователь | порядок срезов и уровни, определённые вместе |
-| `/projects/{id}/summary`, `/summary.csv`, `/archive` | GET | наблюдатель | итоги по принятым результатам, проект целиком |
+| `/projects/{id}/summary`, `/summary.csv` | GET | наблюдатель | итоги по принятым результатам |
+| `/archive` | GET, POST | наблюдатель, исследователь | выгрузить `?project=…&project=…&atlas=true&runs=last\|all`; загрузить `file` |
+| `/network/servers` | GET | наблюдатель | другие серверы в этой сети |
+| `/pairing`, `/pairing/{id}/answer` | POST | без входа | просьба другого компьютера о подключении и ответ на неё |
+| `/pairing`, `/pairing/{id}/decision` | GET, POST | администратор | кто просит; разрешить или отказать |
 | `/animals` | GET | наблюдатель | одно число на животное и область |
 | `/sections/{id}/gray`, `/points`, `/control` | GET, PUT | наблюдатель, исследователь | разметка; `base` — версия, которую вы правили |
 | `/sections/{id}/versions/{вид}` | GET | наблюдатель | история разметки |
@@ -38,10 +42,11 @@ Authorization: Bearer sat_…
 | `/jobs/{id}/inputs`, `/compare/{a}/{b}` | GET | наблюдатель | из чего получен результат и что изменилось; сравнение двух расчётов |
 | `/jobs/{id}/map`, `/doubt.png`, `/figure.svg` | GET | наблюдатель | карта для показа, сомнительные места, рисунок |
 | `/jobs/{id}/borders`, `/borders/check` | GET, PUT, POST | наблюдатель, исследователь | границы на срезе |
-| `/jobs/{id}/log` | GET | наблюдатель | журнал с места `offset` |
+| `/jobs/{id}/log`, `/log/file` | GET | наблюдатель | журнал с места `offset`; журнал целиком |
 | `/jobs/{id}/files`, `/files/{путь}`, `/archive` | GET | наблюдатель | результат |
 | `/checks`, `/checks/{имя}` | GET, POST | наблюдатель, исследователь | проверки качества |
 | `/atlas`, `/atlas/{позиция}` | GET, PUT, DELETE | наблюдатель, исследователь | позиции и правки |
+| `/atlas/{позиция}/preview`, `/plate` | GET | наблюдатель | картинка для списка, страница атласа |
 | `/atlas/{позиция}/check`, `/snap` | POST | исследователь | замечания; притянуть линию к пунктиру |
 | `/access`, `/users`, `/worker-tokens`, `/workers`, `/logs` | разные | администратор | управление |
 | `/trash`, `/trash/{id}/restore` | GET, POST | наблюдатель, исследователь | корзина |
