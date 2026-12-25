@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = ("spinalatlas/", "frontend/", "docs/", "tests/", "installer/", "tools/export_public.py",
-           "pyproject.toml", "LICENSE", "README.md", "README.ru.md", "THIRD_PARTY_NOTICES.md", "CITATION.cff", "CONTRIBUTING.md", ".gitignore", ".gitattributes")
+           "pyproject.toml", "setup.py", "LICENSE", "README.md", "README.ru.md", "THIRD_PARTY_NOTICES.md", "CITATION.cff", "CONTRIBUTING.md", ".gitignore", ".gitattributes")
 PRIVATE_NAME = re.compile(r"K218|K20(?!\d)|K7_C3|NeuN_orig|\.nd2$|\.czi$", re.I)
 PRIVATE_TEXT = re.compile(r"\b10\.245\.\d+\.\d+|\b192\.168\.\d+\.\d+|alexab-unit|CatsBrainData|OneDrive|C:[\\/]Users[\\/]\w+|/home/(?!user\b|a b)\w+|K218|\bK20\b|@[\w-]+\.(?:ru|com)\b", re.I)
 KNOWN = {  # разрешённые совпадения: файл -> выражение
