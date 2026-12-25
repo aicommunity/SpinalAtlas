@@ -189,7 +189,36 @@ namespace SpinalAtlas.Setup
                 ? Report.Existing : null;
         }
 
+        /// <summary>
+        /// Кэш распакованных и скачанных файлов у пользователя один на все установки, в конце его удаляют.
+        /// Поэтому второй установщик ждёт первого, а не пишет в те же файлы.
+        /// </summary>
         public InstallRecord Install(InstallPlan plan, Action<int, string> progress, CancellationToken cancel)
+        {
+            using (var mutex = new Mutex(false, @"Global\SpinalAtlas.Cache." + CacheKey()))
+            {
+                bool told = false;
+                while (true)
+                {
+                    try { if (mutex.WaitOne(500)) break; } catch (AbandonedMutexException) { break; }
+                    cancel.ThrowIfCancellationRequested();
+                    if (told) continue;
+                    told = true;
+                    Log.Write("Идёт другая установка SpinalAtlas, жду её окончания.");
+                    if (progress != null) progress(0, "Идёт другая установка SpinalAtlas. Эта начнётся сразу после неё.");
+                }
+                try { return InstallCore(plan, progress, cancel); }
+                finally { mutex.ReleaseMutex(); }
+            }
+        }
+
+        static string CacheKey()
+        {
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(Downloader.CacheDir.ToUpperInvariant()))).Replace("-", "");
+        }
+
+        InstallRecord InstallCore(InstallPlan plan, Action<int, string> progress, CancellationToken cancel)
         {
             LongPathPolicy.EnsureSupportedForInstall(plan.ProgramDir,
                 Payload.MaxWheelMemberPathChars(plan.ComputeProfile), Report == null ? null : Report.LongPaths);

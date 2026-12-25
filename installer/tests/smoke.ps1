@@ -5,6 +5,7 @@
 param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][ValidateSet('client','cpu','cuda')][string]$Profile,
       [string]$Scratch = "$env:TEMP\sa_setup", [string]$Source, [switch]$Keep, [switch]$NoRepair)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $root = Join-Path $Scratch ('t' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
 $program = Join-Path $root 'Program'; $user = Join-Path $root 'Мои данные'
 New-Item -ItemType Directory -Force $root | Out-Null
