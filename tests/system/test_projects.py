@@ -115,3 +115,17 @@ def test_contour_and_points_reach_the_queue(c, tmp_path, monkeypatch):
     c.put(f"{url}/points", json={"points": [{"x": 1, "y": 1}], "base": 1})
     c.post(f"{url}/process", json={"pipeline": "neurons-from-points"})
     assert sent[-1]["items"][0]["params"]["points"].endswith("points.json") and "cells" not in sent[-1]["items"][0]["params"]
+
+
+def test_only_reachable_addresses_are_offered(monkeypatch):
+    """На машине с Docker десяток внутренних сетей: коллегам их показывать нельзя."""
+    from collections import namedtuple
+
+    from spinalatlas.server import network
+    A, U = namedtuple("A", "family address"), namedtuple("U", "isup")
+    cards = {"lo": "127.0.0.1", "docker0": "172.17.0.1", "br-099a8ca6078e": "172.18.0.1", "vEthernet (WSL)": "172.30.0.1", "tun": "10.8.1.7", "eth0": "10.0.0.12", "eth1": "10.9.9.9"}
+    monkeypatch.setattr(network.psutil, "net_if_addrs", lambda: {n: [A(network.socket.AF_INET, a)] for n, a in cards.items()})
+    monkeypatch.setattr(network.psutil, "net_if_stats", lambda: {n: U(n != "eth1") for n in cards})
+    monkeypatch.setattr(network, "_main_address", lambda: "10.0.0.12")
+    assert network.addresses() == ["10.0.0.12", "10.8.1.7"]
+    assert network.own("172.17.0.1") and not network.own("10.0.0.99")

@@ -78,7 +78,7 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
         r = await call_next(request)
         if ip in (*LOCAL_HOSTS, "testclient", "") or r.status_code >= 400:
             return r
-        if (st.seen or {}).get("address") == ip or ip not in network.addresses():  # свой же сетевой адрес не в счёт
+        if (st.seen or {}).get("address") == ip or not network.own(ip):  # свой же сетевой адрес не в счёт
             st.seen = {"address": ip, "at": time.time()}
         return r
     secret = json.loads((workspace / "state" / "secrets.json").read_text(encoding="utf-8"))["session"]

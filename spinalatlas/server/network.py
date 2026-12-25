@@ -6,6 +6,7 @@ import sys
 
 import psutil
 
+INNER = ("docker", "br-", "veth", "virbr", "vmnet", "lxc", "vethernet", "vmware", "virtualbox")  # сети внутри самой машины
 RESTART = "state/server.restart"  # просьба надзирателю перезапустить только страницы
 
 
@@ -19,10 +20,15 @@ def _main_address() -> str:
             return ""
 
 
+def own(ip: str) -> bool:
+    """Это обращение самой машины к себе по сетевому адресу."""
+    return any(a.address == ip for q in psutil.net_if_addrs().values() for a in q)
+
+
 def addresses() -> list[str]:
-    """Адреса IPv4 этой машины, основной — первым."""
+    """Адреса IPv4, по которым машину видно соседям, основной — первым. Внутренние сети Docker и виртуальных машин не показываются."""
     up = {n for n, v in psutil.net_if_stats().items() if v.isup}
-    found = [a.address for n, q in psutil.net_if_addrs().items() if n in up for a in q if a.family == socket.AF_INET]
+    found = [a.address for n, q in psutil.net_if_addrs().items() if n in up and not n.lower().startswith(INNER) for a in q if a.family == socket.AF_INET]
     found = [a for a in dict.fromkeys(found) if not a.startswith(("127.", "169.254."))]
     first = _main_address()
     return sorted(found, key=lambda a: a != first)
