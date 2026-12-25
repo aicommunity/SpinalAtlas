@@ -352,7 +352,7 @@ def test_m7_neurons(page, base):
     expect(w.main.get_by_text(f"уверенных {count + 5 - 4}, спорных 0")).to_be_visible()
     w.save()
     w.main.get_by_role("link", name="Назад к карте").click()
-    w.dialog().get_by_role("radio", name="взять отмеченные мной").check()
+    w.dialog().get_by_role("radio", name="взять отмеченные человеком").check()
     w.recount()
     w.passes()
 
@@ -410,7 +410,7 @@ def test_m10_animals(page, base):
 
 def test_m11_trust(page, base):
     w = Learner(page, base, "m11_trust")
-    w.go("Оценку на моей разметке")
+    w.go("Проверку поиска нейронов")
     t = w.truth("cat14-1")
     cells = np.array([[q["x"], q["y"]] for q in t["neurons"]])
     big = np.array([[q["x"], q["y"]] for q in t["neurons"] if q["region"] in ("VIII", "IX")])

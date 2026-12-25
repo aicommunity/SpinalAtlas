@@ -236,7 +236,7 @@ def pipelines():
             {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем сегмент, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
              "params": n, "cells": form("cells.segment", ("image",))},
             {"name": "neurons-from-cells", "title": "Нейроны по пластинам, клетки уже найдены", "stain": "neun", "about": "Повторяет расчёт на готовом результате поиска нейронов", "params": n, "cells": None},
-            {"name": "neurons-from-points", "title": "Нейроны по пластинам, по моей разметке", "stain": "neun", "about": "Считает нейроны, которые вы отметили на снимке сами. Спорные точки не входят", "params": n, "cells": None}]
+            {"name": "neurons-from-points", "title": "Нейроны по пластинам, отмеченные человеком", "stain": "neun", "about": "Считает нейроны, которые вы отметили на снимке сами. Спорные точки не входят", "params": n, "cells": None}]
 
 
 @router.post("/sections/{sid}/process", status_code=201)

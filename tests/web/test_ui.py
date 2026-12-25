@@ -335,7 +335,7 @@ def test_areas_and_cells_from_a_table(local, page, tmp_path):
     io.imwrite(tmp_path / "n.png", img)
     s = httpx.post(f"{url}/api/v1/sections", files={"file": ("n.png", (tmp_path / "n.png").read_bytes())}, data={"meta": '{"name": "Для таблицы", "stain": "neun", "um_per_px": 2}'}).json()
     page.goto(f"{url}/sections/{s['id']}")
-    page.get_by_role("link", name="Оценка на моей разметке").click()
+    page.get_by_role("link", name="Проверка поиска нейронов").click()
     b = page.locator(".canvas svg").bounding_box()
     x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
     page.mouse.move(x - 120, y - 80)
