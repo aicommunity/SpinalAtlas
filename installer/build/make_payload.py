@@ -145,5 +145,5 @@ def build(version: str, wheel: Path, docs_dir: Path, tools: list[Path], work: Pa
         out[v] = {"manifest": manifest, "bundle": bundle, "parts": [work / "parts" / p["file"] for ps in parts.values() for p in ps] if v == "full" else []}
         say(f"{v}: внутри {bundle.stat().st_size / 2**20:.0f} МБ, рядом {sum(p.stat().st_size for p in out[v]['parts']) / 2**30:.1f} ГБ")
     for p, d in profiles.items():
-        say(f"  {p}: скачать {d['download_bytes'] / 2**30:.2f} ГБ, на диске {d['installed_bytes_estimate'] / 2**30:.2f} ГБ")
+        say(f"  {p}: скачать {d['download_bytes'] / 2**30:.2f} ГБ, займёт {d['installed_bytes_estimate'] / 2**30:.2f} ГБ")
     return out

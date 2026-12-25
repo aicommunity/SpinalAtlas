@@ -456,7 +456,7 @@ namespace SpinalAtlas.Setup
         {
             bool has = s.Payload.HasProfile(profile);
             string size = !has ? "" : "  (" + (s.IsLite && !s.IsClient ? "скачать " : "") + SizeText(Json.Long(s.Payload.Profile(profile), "download_bytes"))
-                + ", на диске " + SizeText(Json.Long(s.Payload.Profile(profile), "installed_bytes_estimate")) + ")";
+                + ", займёт " + SizeText(Json.Long(s.Payload.Profile(profile), "installed_bytes_estimate")) + ")";
             var radio = PlaceIn(panel, new RadioButton { Text = title + size, AutoSize = true, Enabled = has && (profile != "cuda" || s.Report.CudaSupported) }, 20, 0);
             if (above != null) radio.Top = above.Bottom + D(4);
             return radio;
@@ -466,6 +466,13 @@ namespace SpinalAtlas.Setup
         {
             double mb = bytes / 1e6;
             return mb < 1000 ? mb.ToString("0") + " МБ" : (mb / 1000).ToString("0.0") + " ГБ";
+        }
+
+        /// <summary>Свободное место на диске выбранной папки. −1 — путь ещё не дописан или диск недоступен.</summary>
+        static long FreeSpace(string dir)
+        {
+            try { return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(dir.Trim()))).AvailableFreeSpace; }
+            catch (Exception) { return -1; }
         }
 
         void PageFolders()
@@ -482,7 +489,17 @@ namespace SpinalAtlas.Setup
             var bDir = Place(new Button { Text = "Обзор…", AutoSize = true, MinimumSize = new Size(D(96), D(30)) }, boxW + gap, 0, browseW);
             bDir.Top = tbDir.Top;
             bDir.Click += (o, e) => Browse(tbDir);
-            var l2 = Below(Para("Папка с данными: срезы, результаты и курс. При удалении программы она сохраняется:", 0), bDir, 14);
+            // Сколько займёт программа и сколько места есть — разные числа, поэтому и строка отдельная
+            var room = Below(Para("Свободно", 0), bDir, 4);
+            Action showRoom = () =>
+            {
+                long need = Json.Long(s.Payload.Profile(rbCuda.Checked ? "cuda" : rbCpu.Checked ? "cpu" : "client"), "installed_bytes_estimate"), free = FreeSpace(tbDir.Text);
+                room.ForeColor = free >= 0 && free < need ? Color.Firebrick : Color.DimGray;
+                SetText(room, free < 0 ? "Программа займёт " + SizeText(need) + "." : "Программа займёт " + SizeText(need) + ". Свободно на диске " + Path.GetPathRoot(tbDir.Text.Trim()) + " — " + SizeText(free) + ".");
+            };
+            tbDir.TextChanged += (o, e) => showRoom();
+            showRoom();
+            var l2 = Below(Para("Папка с данными: срезы, результаты и курс. При удалении программы она сохраняется:", 0), room, 10);
             string defaultUserRoot = !string.IsNullOrWhiteSpace(s.Options.UserDir) ? s.Options.UserDir
                 : s.Report.Existing != null && !string.IsNullOrWhiteSpace(s.Report.Existing.UserDir)
                     ? s.Report.Existing.UserDir : InstallRecord.DefaultUserDir();
