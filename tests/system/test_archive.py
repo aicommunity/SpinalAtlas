@@ -48,7 +48,8 @@ def test_project_moves_with_results_and_markup(live, ws, other, tmp_path):  # no
     assert c.put(f"{A}/sections/{sid}/conclusion", json={"job": j["id"], "level": "L4", "note": "принято"}).status_code == 200
     c.put(f"{A}/projects/{p}/series", json={"order": [sid]})
     data = c.get(f"{A}/archive", params={"project": p, "runs": "all"}).content
-    assert len(json.loads(zipfile.ZipFile(stdio.BytesIO(data)).read("manifest.json"))["jobs"]) == 2
+    rows = json.loads(zipfile.ZipFile(stdio.BytesIO(data)).read("manifest.json"))["jobs"]
+    assert len(rows) == 2 and all(v is not None for r in rows for v in r["params"].values())  # иначе прежняя сборка откажется от незнакомых имён
     data = c.get(f"{A}/archive", params={"project": p}).content
     # на второй установке уже есть другой срез с тем же номером: перенесённый получает свой, и пути в расчёте идут к нему
     assert upload(other, png(tmp_path, "x.png", 8), name="Срез 7").json()["id"] == sid

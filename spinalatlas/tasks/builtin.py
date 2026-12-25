@@ -22,6 +22,9 @@ LEVEL_NOTE = ("Проверка на другой кошке (3D-модель Ha
               "в утолщениях в 73 %. По этой же кошке подобрано, как проценты соответствуют правде, поэтому на вашем животном они могут быть другими.")
 
 
+MEASURE = "iou_stretch"  # как сравнивается форма, если в задании это не сказано
+
+
 class Params(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -36,7 +39,7 @@ class LevelParams(Params):
     candidates: int = Field(3, ge=1, le=9, title="Сколько вариантов уровня сравнивать", description="Уровень — место среза вдоль мозга: сегмент и его часть, например «L4, каудальная»")
     min_agreement: float = Field(0.7, gt=0.3, le=1, title="Порог уверенной метки", description="Доля веса вариантов, согласных о пластине")
     fraction_log_sd: float = Field(0.6, gt=0, le=2, title="Разброс доли серого вещества", description="Чем больше, тем слабее доля влияет на сегмент. 0,6 — разброс между девятью животными")
-    measure: Literal["iou_stretch", "iou_shape"] = Field("iou_stretch", title="Как сравнивать форму с атласом", description="iou_stretch — форма атласа подгоняется под пропорции животного; iou_shape — прежний способ, без подгонки")
+    measure: Optional[Literal["iou_stretch", "iou_shape"]] = Field(None, title="Как сравнивать форму с атласом", description="iou_stretch — форма атласа подгоняется под пропорции животного; iou_shape — прежний способ, без подгонки. Пусто — iou_stretch")
     min_mass: float = Field(0.5, ge=0, le=1, title="Порог отказа", description="Отказ, если на лучший сегмент и двух соседей приходится меньше")
     note: str = Field("", title="Примечание в отчёт", max_length=2000)
     level_from: Optional[Segment] = Field(None, title="Сегмент от", description="Если сегмент известен из протокола. Остальные сегменты не рассматриваются")
@@ -46,7 +49,7 @@ class LevelParams(Params):
     def level(self) -> dict:
         ends = [s for s in (self.level_from, self.level_to) if s]
         limit = {"limit": [ends[0], ends[-1]]} if ends else {}
-        return {"fraction_log_sd": self.fraction_log_sd, "min_mass": self.min_mass, "measure": self.measure, "validation": LEVEL_NOTE, **limit}
+        return {"fraction_log_sd": self.fraction_log_sd, "min_mass": self.min_mass, "measure": self.measure or MEASURE, "validation": LEVEL_NOTE, **limit}
 
 
 def _atlas_edits(ws: Path) -> list[str]:

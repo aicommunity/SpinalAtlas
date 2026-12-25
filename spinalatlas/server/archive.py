@@ -90,7 +90,8 @@ def pack(st, out: Path, projects: list[dict], jobs: list[dict], author: str, tab
             at = f"расчёты/{safe(j['title'])} ({j['id']})"
             tree(st.workspace / "runs" / j["id"], at)
             log = st.workspace / "state" / "logs" / f"{j['id']}.{j.get('attempt', 1)}.log"
-            m["jobs"].append({**{k: j.get(k) for k in ROW}, "path": at, "log": put(log, f"журналы/{j['id']}.log") if log.is_file() else None})
+            row = {k: j.get(k) for k in ROW} | {"params": {k: v for k, v in j["params"].items() if v is not None}}  # пустого не пишем: прежняя сборка не знает новых имён
+            m["jobs"].append({**row, "path": at, "log": put(log, f"журналы/{j['id']}.log") if log.is_file() else None})
         for rel in sorted({j["params"].get("atlas") for j in jobs} - {None}):
             if (st.workspace / rel).is_file():
                 m["snapshots"].append(put(st.workspace / rel, f"атлас/для расчётов/{Path(rel).name}"))

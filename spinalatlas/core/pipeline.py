@@ -97,7 +97,7 @@ def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
     best, mass = _best(seg)
     return {"extra": extra, "ids": ids, "p": p, "segments": seg, "best_segment": best, "mass_within_1": mass, "refused": mass < cfg["min_mass"],
             "sides": {k: max((s := level.by_segment(v, ids)), key=s.get) for k, v in by_side.items()},
-            "shape_only": level.by_segment(np.mean(list(shape_only.values()), 0), ids), "calibration": cal | ({"measure": measure} if "measure" in cfg else {})}
+            "shape_only": level.by_segment(np.mean(list(shape_only.values()), 0), ids), "calibration": cal | ({"measure": measure} if measure != "iou_shape" else {})}
 
 
 def consensus(maps: dict, weights: dict, shape, z: float, main: str | None = None) -> tuple[list[str], np.ndarray, np.ndarray]:

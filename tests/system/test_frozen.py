@@ -126,6 +126,7 @@ def test_repeat_is_exact_after_any_edits(live, ws):
     assert p["counts"]["stale"] == 1 and p["sections"][0]["work"]["done"]["id"] == second["id"]
 
     again = [c.post(f"{A}/jobs/{j['id']}/repeat").json() for j in (first, second)]
+    assert again[0]["params"]["measure"] == "iou_stretch"  # какой мерой считали, узнаётся из результата, а не из нынешнего умолчания
     third = go()
     for j, r in zip((first, second), again):
         finished(c, r["id"])
