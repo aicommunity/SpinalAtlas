@@ -440,6 +440,18 @@ def test_scale_from_the_bar_on_the_picture(local, page, tmp_path):
     assert abs(httpx.get(f"{url}/api/v1/sections/{s['id']}").json()["um_per_px"] - 2) < 0.05
 
 
+def test_thoracic_level_comes_with_a_warning(local, page, tmp_path):
+    """В грудном отделе уверенный ответ бывает неверным: об этом сказано рядом с уровнем, а в утолщениях строки нет."""
+    _, url = local
+    for pos, count in (("T6_R", 1), ("L5_M", 0)):
+        io.imwrite(tmp_path / f"{pos}.png", synthetic.section(pos, "myelin", 0)[0])
+        s = httpx.post(f"{url}/api/v1/sections", files={"file": (f"{pos}.png", (tmp_path / f"{pos}.png").read_bytes())}, data={"meta": '{"stain": "myelin"}'}).json()
+        j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
+        page.goto(f"{url}/jobs/{j}")
+        expect(page.get_by_text("вместе с соседними сегментами")).to_be_visible(timeout=60_000)
+        expect(page.get_by_text("Срезы от T3 до T12 почти одинаковы")).to_have_count(count)
+
+
 def test_trash_and_help(local, page, tmp_path):
     """Удалённый срез возвращается из корзины; знак «?» открывает статью о той странице, где он нажат."""
     _, url = local

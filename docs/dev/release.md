@@ -3,7 +3,7 @@
 ## Перед выпуском
 
 1. Все тесты проходят, проверки качества дают прежние числа или изменение описано.
-2. Версия поднята в `spinalatlas/__init__.py` и `CITATION.cff`.
+2. Версия верна в `spinalatlas/__init__.py` и `CITATION.cff`. До первого выпуска в PyPI это 0.0.1; сборки с одним номером различаются датой и коммитом (`spinalatlas --version`).
 3. Интерфейс собран: `npx vite build`.
 4. Документация собирается: `python docs/build.py папка`. Битая ссылка остановит сборку.
 
@@ -39,6 +39,12 @@ powershell -ExecutionPolicy Bypass -File installer\tests\smoke.ps1 -Setup instal
 ```
 
 Она ставит программу в отдельную папку, запускает, ставит поверх, удаляет и проверяет, что данные остались.
+
+Обновление поверх прежней сборки проверяется отдельно: срез и результат должны остаться, пересчёт — дать те же числа.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\tests\upgrade_smoke.ps1 -Old прежний-full.exe -New installer\dist\0.0.1\SpinalAtlasSetup-0.0.1-x64-full.exe -Profile cpu
+```
 
 ### Как устроен установщик
 

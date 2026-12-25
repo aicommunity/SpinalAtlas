@@ -102,6 +102,7 @@ export function Warnings({ map, inputs, onFix }: { map: ResultMap; inputs?: Inpu
   return <>
     {map.turn_hint && <p className="warning">{t('result.turn', { v: t(`turn.${map.turn_hint}` as Key) })}{fix}</p>}
     {inputs?.stale && inputs.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.stale) })}{fix}</p>}
+    {!L.refused && !L.limit && /^T([3-9]|1[0-2])$/.test(L.best_segment) && <p className="note">{t('result.thoracic')}</p>}
     {L.limit && <p className="note">{t('result.limited', { v: L.limit[0] === L.limit[1] ? L.limit[0] : `${L.limit[0]}–${L.limit[1]}`, free: L.unlimited!.best_segment, p: percent(L.unlimited!.mass_within_1) })}</p>}
     {map.manual && <p className="note">{t('result.manual', { who: map.manual.author ?? '', p: percent(map.manual.share) })}{map.manual.note && ` ${t('result.why', { v: map.manual.note })}`} <Link to={`/jobs/${map.manual.base}`}>{t('repeat.first')}</Link></p>}
     {map.position && <p className="note">{t('result.chosen', { v: map.candidates[0].title })}</p>}
