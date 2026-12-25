@@ -1,0 +1,69 @@
+"""Серия и сводка: порядок исправляет одиночную ошибку, животное считается один раз, плотность — по всей площади."""
+import csv
+import io as stdio
+
+import numpy as np
+import pytest
+
+from spinalatlas.core import io, series, summary
+from spinalatlas.core.segments import SEGMENTS
+
+
+def peak(seg, other=None, share=0.0):
+    """Вероятности позиций: пик в сегменте seg и ложный пик в other."""
+    ids = [f"{s}_{p}" for s in SEGMENTS for p in "RMC"]
+    p = {i: 1e-4 for i in ids}
+    p[f"{seg}_M"] = 1 - share
+    if other:
+        p[f"{other}_M"] = share
+    t = sum(p.values())
+    return {k: v / t for k, v in p.items()}
+
+
+def test_order_fixes_a_single_mistake():
+    got = series.together([peak("L3"), peak("C6", "L4", 0.45), peak("L5"), peak("L6")])
+    assert [q["own"] for q in got] == ["L3", "C6", "L5", "L6"] and [q["joint"] for q in got] == ["L3", "L4", "L5", "L6"]
+    assert got[1]["moved"] == SEGMENTS.index("L4") - SEGMENTS.index("C6") and got[0]["moved"] == 0
+    assert got[1]["joint_probability"] == pytest.approx(0.45, abs=0.01) and len(got[0]["segments"]) == len(SEGMENTS)
+    assert series.together([]) == []
+
+
+def section(level, *regions, **kw):
+    rows = [{"region": n, "group": g, "neurons": c, "area_mm2": a, "share": 0.1, "density": c / a if a else None, "manual": False} for n, g, c, a in regions]
+    return {"project": "П", "animal": "1", "animal_group": "контроль", "name": "с", "order": 1, "level": level, "stain": "neun", "job": "j", "build": "b", "regions": rows, **kw}
+
+
+def test_density_of_an_animal_is_all_cells_over_all_area():
+    s = [section("L4", ("VIII", "вентральный рог", 10, 1.0), ("IX", "вентральный рог", 30, 1.0)), section("L6", ("VIII", "вентральный рог", 90, 3.0)), section("C5", ("VIII", "вентральный рог", 999, 1.0))]
+    d = summary.animal(s, "density", "L1", "L7")
+    assert d["VIII"] == {"value": 25.0, "sections": 2}  # (10 + 90) / (1 + 3), а не среднее 10 и 30
+    assert summary.animal(s, "density", "L1", "L7", grouped=True)["вентральный рог"]["value"] == pytest.approx(130 / 5)
+    assert summary.animal(s, "neurons", "L7", "L1")["VIII"] == {"value": 50.0, "sections": 2}  # границы можно назвать в любом порядке
+    assert summary.animal([section("L4", ("VIII", "x", 10, None))], "density") == {}  # без масштаба плотности нет
+
+
+def test_long_table_opens_in_excel():
+    text = summary.table([section("L4", ("VIII", "вентральный рог", 10, 1.23456789), ("X", "центральная область", None, None))])
+    rows = list(csv.DictReader(stdio.StringIO(text.lstrip("\ufeff"))))
+    assert text.startswith("\ufeff") and [r["region"] for r in rows] == ["VIII", "X"]
+    assert rows[0]["area_mm2"] == "1.234568" and rows[1]["neurons"] == "" and rows[0]["animal_group"] == "контроль"
+
+
+def test_results_of_both_stains_become_the_same_rows():
+    a = summary.regions({"regions": [{"name": "VII", "area": 0.2, "area_mm2": 1.0, "sure": 1}]})[0]
+    b = summary.regions({"regions": [{"region": "VII", "neurons": 5, "area_share": 0.2, "area_mm2": 1.0, "density_per_mm2": 5}, {"region": "вне серого вещества", "neurons": 3}]})
+    assert a["share"] == b[0]["share"] == 0.2 and a["neurons"] is None and len(b) == 1
+
+
+def test_scale_is_read_only_from_a_microscope(tmp_path):
+    import tifffile
+    img = np.zeros((20, 30), np.uint8)
+    tifffile.imwrite(tmp_path / "ij.tif", img, imagej=True, resolution=(1 / 0.65, 1 / 0.65), metadata={"unit": "um"})
+    tifffile.imwrite(tmp_path / "ome.ome.tif", img, metadata={"axes": "YX", "PhysicalSizeX": 0.5, "PhysicalSizeXUnit": "µm"})
+    tifffile.imwrite(tmp_path / "cm.tif", img, resolution=(4000, 4000), resolutionunit="CENTIMETER")
+    tifffile.imwrite(tmp_path / "dpi.tif", img, resolution=(300, 300), resolutionunit="INCH")
+    tifffile.imwrite(tmp_path / "none.tif", img)
+    (tmp_path / "bad.tif").write_bytes(b"not a tiff")
+    got = {n: io.tiff_scale(tmp_path / f"{n}.tif") for n in ("ij", "ome.ome", "cm", "dpi", "none", "bad")}
+    assert got["ij"] == pytest.approx(0.65, rel=1e-4) and got["ome.ome"] == pytest.approx(0.5) and got["cm"] == pytest.approx(2.5)
+    assert got["dpi"] is None and got["none"] is None and got["bad"] is None

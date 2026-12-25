@@ -52,7 +52,7 @@ export interface SectionMeta {
 }
 export interface Section extends SectionMeta {
   id: string; image: string; width: number; height: number; original_name: string; created_by: string; created_at: number;
-  has_gray: boolean; has_points: boolean; has_control: boolean; animal: string; project_name?: string;
+  has_gray: boolean; has_points: boolean; has_control: boolean; animal: string; scale_from?: string; project_name?: string;
   conclusion: { job: string; level: string; note: string; author: string; updated_at: number; stale?: Inputs['stale'] } | null; conclusion_revision: number;
 }
 /** Что уже посчитано по срезу. null — очередь расчётов сейчас недоступна. */

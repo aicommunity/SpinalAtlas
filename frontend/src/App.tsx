@@ -4,6 +4,7 @@ import { HereProvider, useHere } from './here';
 import { I18n, useT, type Key } from './i18n';
 import { AccessPage } from './pages/Access';
 import { AccountPage } from './pages/Account';
+import { AnimalsPage } from './pages/Animals';
 import { AtlasEditor } from './pages/AtlasEditor';
 import { BordersPage } from './pages/Borders';
 import { ComparePage } from './pages/Compare';
@@ -19,7 +20,10 @@ import { LogsPage } from './pages/Logs';
 import { PointsPage } from './pages/Points';
 import { ProjectPage, ProjectSectionsPage } from './pages/Project';
 import { ProjectsPage } from './pages/Projects';
+import { ScalePage } from './pages/Scale';
 import { SectionPage } from './pages/Section';
+import { SeriesPage } from './pages/Series';
+import { SummaryPage } from './pages/Summary';
 import { UsersPage } from './pages/Users';
 import { WorkersPage } from './pages/Workers';
 import { SessionProvider, useSession } from './session';
@@ -51,8 +55,8 @@ function Shell() {
         {online && <section>{link('/projects', 'nav.projects', true)}
           {here && <div className="nav-project"><span className="nav-here">{here.name}</span>
             {link(`/projects/${here.id}`, 'nav.overview', true)}<NavLink to={`/projects/${here.id}/sections`} className={({ isActive }) => (isActive || ours || (!!here && at.startsWith('/compare/')) || at.startsWith('/sections/') ? 'nav-link active' : 'nav-link')}>{t('nav.sections')}</NavLink>
-            {soon('nav.series')}{soon('nav.summary')}</div>}
-          {soon('nav.compare')}{link('/atlas', 'nav.atlas')}</section>}
+            {link(`/projects/${here.id}/series`, 'nav.series')}{link(`/projects/${here.id}/summary`, 'nav.summary')}</div>}
+          {link('/animals', 'nav.compare')}{link('/atlas', 'nav.atlas')}</section>}
         <section><h2>{t('nav.learn')}</h2>{link('/learn', 'nav.course')}{soon('nav.help')}</section>
         {client && <section>{link('/connections', 'nav.connections')}</section>}
         {online && <details className="nav-manage" open={open || manage} onToggle={(e) => { const now = e.currentTarget.open; if (now !== (open || manage)) { setOpen(now); localStorage.setItem('spinalatlas.manage', now ? '1' : ''); } }}>
@@ -88,7 +92,7 @@ function Broken() {
 const router = createBrowserRouter([{
   element: <Shell />,
   children: [{ errorElement: <Broken />, children: [
-    { path: '/', element: <Home /> }, { path: '/projects', element: <ProjectsPage /> }, { path: '/projects/:pid', element: <ProjectPage /> }, { path: '/projects/:pid/sections', element: <ProjectSectionsPage /> },
+    { path: '/', element: <Home /> }, { path: '/projects', element: <ProjectsPage /> }, { path: '/projects/:pid', element: <ProjectPage /> }, { path: '/projects/:pid/sections', element: <ProjectSectionsPage /> }, { path: '/projects/:pid/series', element: <SeriesPage /> }, { path: '/projects/:pid/summary', element: <SummaryPage /> }, { path: '/animals', element: <AnimalsPage /> }, { path: '/sections/:id/scale', element: <ScalePage /> },
     { path: '/sections', element: <Navigate to="/projects" replace /> }, { path: '/sections/:id', element: <SectionPage /> },
     { path: '/sections/:id/gray', element: <GrayPage /> }, { path: '/sections/:id/points', element: <PointsPage kind="points" /> }, { path: '/sections/:id/control', element: <PointsPage kind="control" /> }, { path: '/compare/:a/:b', element: <ComparePage /> },
     { path: '/jobs', element: <JobsPage /> }, { path: '/jobs/:id', element: <JobPage /> }, { path: '/jobs/:id/borders', element: <BordersPage /> }, { path: '/atlas', element: <AtlasPage /> }, { path: '/atlas/:id', element: <AtlasEditor /> },

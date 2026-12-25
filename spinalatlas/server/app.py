@@ -25,7 +25,7 @@ from .accounts import AccountError, Accounts, Throttle
 from .atlas_edit import AtlasEdits, EditError
 from .projects import Projects
 from .results import Results
-from .routes import access, atlas, auth, jobs, projects, sections, system
+from .routes import access, atlas, auth, jobs, projects, sections, series, system
 from .sections import SectionError, Sections
 
 log = logging.getLogger("spinalatlas.server")
@@ -91,7 +91,7 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
         app.add_exception_handler(kind, _known)
     app.add_exception_handler(NoBorders, lambda _, e: JSONResponse({"detail": str(e)}, status_code=409))
     app.add_exception_handler(AccountError, lambda _, e: JSONResponse({"detail": str(e)}, status_code=422))
-    for part in (auth, projects, sections, jobs, atlas, access, system):
+    for part in (auth, projects, series, sections, jobs, atlas, access, system):
         app.include_router(part.router, prefix="/api/v1")
     # Программы учеников запускаются, только если сервер открыт на этой же машине и им пользуется её хозяин
     here = settings.local and not settings.auth_required

@@ -89,7 +89,7 @@ export function SectionPage() {
         <dl className="facts">
           <dt>{t('section.stain')}</dt><dd>{t(`stain.${s.stain}` as Key)}</dd>
           <dt>{t('section.segment')}</dt><dd>{s.segment || t('unknown')}</dd>
-          <dt>{t('section.scale')}</dt><dd>{s.um_per_px ? num(s.um_per_px, 3) : t('unknown')}</dd>
+          <dt>{t('section.scale')}</dt><dd>{s.um_per_px ? num(s.um_per_px, 3) : t('unknown')}{s.scale_from && <span className="hint"> {t('scale.fromFile')}</span>}{can('researcher') && <> <Link to={`/sections/${id}/scale`}>{t(s.um_per_px ? 'scale.again' : 'scale.measure')}</Link></>}</dd>
           <dt>{t('section.size')}</dt><dd>{num(s.width)} × {num(s.height)}</dd>
           <dt>{t('section.original')}</dt><dd>{s.original_name}</dd>
           <dt>{t('section.by')}</dt><dd>{s.created_by}</dd>

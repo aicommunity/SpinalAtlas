@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { call, type ProjectMeta, type Section, type SectionMeta, type Stain } from '../api';
 import { useT, type Key } from '../i18n';
@@ -20,6 +20,19 @@ export function MetaFields({ value, onChange, single = true }: { value: SectionM
     </div>
     <Field label={t('section.note')} hint={t('section.unknownHint')}><textarea rows={3} maxLength={4000} value={value.note} onChange={(e) => set('note', e.target.value)} /></Field>
   </>;
+}
+
+/** Снимок с выбранным поворотом ещё до загрузки. TIFF браузер показать не умеет, о нём говорится словами. */
+function Previews({ files, turns }: { files: File[]; turns: number }) {
+  const t = useT();
+  const [links, setLinks] = useState<string[]>([]);
+  useEffect(() => {
+    const made = files.filter((f) => /\.(jpe?g|png|bmp)$/i.test(f.name)).slice(0, 6).map((f) => URL.createObjectURL(f));
+    setLinks(made);
+    return () => made.forEach((l) => URL.revokeObjectURL(l));
+  }, [files.map((f) => `${f.name}${f.size}`).join('|')]); // eslint-disable-line
+  if (!files.length) return null;
+  return links.length ? <div className="previews">{links.map((l) => <span key={l}><img src={l} alt="" style={{ transform: `rotate(${-90 * turns}deg)` }} /></span>)}</div> : <p className="hint">{t('section.noPreview')}</p>;
 }
 
 /** Один или сразу много снимков в проект. Неудавшиеся остаются в списке с причиной, остальные уже загружены. */
@@ -57,6 +70,7 @@ export function Upload({ project, onClose, onDone }: { project: ProjectMeta & { 
         <span className="picker"><Button onClick={() => input.current?.click()}>{t('section.pick')}</Button><span className="hint">{files.length > 1 ? t('section.picked', { n: files.length }) : files[0]?.file.name}</span></span></Field>
       {(files.length > 1 || files.some((f) => f.error)) && <ul className="picked">{files.map((f) => <li key={f.file.name}><span className="grow">{f.file.name}{f.error && <span className="field-error">{f.error}</span>}</span>
         <Button small kind="quiet" aria-label={`${t('section.remove')}: ${f.file.name}`} onClick={() => setFiles(files.filter((q) => q !== f))}>✕</Button></li>)}</ul>}
+      <Previews files={files.map((f) => f.file)} turns={meta.quarter_turns} />
       {files.length > 1 && <p className="hint">{t('section.common')}</p>}
       <MetaFields value={meta} onChange={setMeta} single={files.length < 2} />
     </form></Dialog>;

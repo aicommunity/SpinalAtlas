@@ -7,11 +7,13 @@ import sys
 from pathlib import Path
 
 import httpx
+import numpy as np
 import psutil
 import pytest
 
 from spinalatlas.core import io, synthetic
 from spinalatlas.core.paths import ENV, init_workspace
+from spinalatlas.core.segments import SEGMENTS
 from spinalatlas.server.accounts import Accounts
 from tests.system.test_worker import free_port, wait
 
@@ -356,6 +358,86 @@ def test_areas_and_cells_from_a_table(local, page, tmp_path):
     expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
     p = httpx.get(f"{url}/api/v1/sections/{s['id']}/points").json()["points"]
     assert len(p) == len(truth["neurons"]) and abs(p[0]["x"] - truth["neurons"][0]["x"]) < 0.2
+
+
+def test_series_of_ten_to_the_summary(local, page, tmp_path):
+    """Десять срезов одного мозга: загрузка пачкой, расчёт, порядок, принятие, сводка, сравнение с другим животным."""
+    _, url = local
+    api = httpx.Client(base_url=f"{url}/api/v1", timeout=30)
+    pid = api.post("/projects", json={"name": "Кошка 31", "animal": "31", "group": "контроль", "stain": "myelin", "um_per_px": 4}).json()["id"]
+    levels = ("C5_M", "C6_M", "C8_M", "T3_R", "T8_R", "T12_R", "L2_R", "L4_M", "L5_M", "L6_M")
+    files = []
+    for n, pos in enumerate(levels, 1):
+        files.append(tmp_path / f"срез {n}.png")
+        io.imwrite(files[-1], synthetic.section(pos, "myelin", 60 + n)[0])
+    page.goto(f"{url}/projects/{pid}/sections")
+    page.get_by_role("button", name="Загрузить снимки").click()
+    page.get_by_label("Файлы снимков").set_input_files(files)
+    expect(page.locator(".previews img")).to_have_count(6)  # видно, как лежат срезы, ещё до загрузки
+    page.get_by_role("dialog").get_by_role("button", name="Загрузить снимки").click()
+    expect(page.locator(".tile")).to_have_count(10, timeout=30000)
+    page.get_by_role("link", name="Обзор").click()
+    page.get_by_role("button", name="Рассчитать").click()
+    expect(page.locator(".path li").nth(2)).to_contain_text("10 из 10", timeout=90000)
+    page.get_by_role("link", name="Серия").click()
+    page.get_by_role("button", name="Добавить все, по названиям").click()
+    rows = page.locator("table tbody tr")
+    expect(rows).to_have_count(10)
+    expect(rows.nth(9)).to_contain_text("срез 10")  # «срез 10» после «срез 9», а не после «срез 1»
+    expect(page.locator(".heat").first).to_be_visible()
+    expect(page.get_by_text("В серии меньше")).to_have_count(0)
+    shot(page, "series")
+    page.get_by_role("button", name="Ниже: срез 1", exact=True).click()
+    expect(rows.nth(0)).to_contain_text("срез 2")
+    page.get_by_role("button", name="Выше: срез 1", exact=True).click()
+    expect(rows.nth(0)).to_contain_text("срез 1")
+    r = api.get(f"/projects/{pid}/series").json()["rows"]
+    near = [abs(SEGMENTS.index(q["joint"]) - SEGMENTS.index(p.split("_")[0])) <= 1 for q, p in zip(r, levels)]
+    assert sum(near) >= 9, [(q["own"], q["joint"], p) for q, p in zip(r, levels)]
+    for q in r:
+        api.put(f"/sections/{q['section']}/conclusion", json={"job": q["job"], "level": q["joint"]}).raise_for_status()
+    page.get_by_role("link", name="Итоги").click()
+    expect(page.locator("table.numbers tbody tr")).to_have_count(10)
+    expect(page.locator(".small-plots .chart").first).to_be_visible()
+    shot(page, "summary")
+    with page.expect_download() as f:
+        page.get_by_role("link", name="Скачать таблицу").click()
+    text = Path(f.value.path()).read_text(encoding="utf-8-sig")
+    assert f.value.suggested_filename == "Кошка 31.csv" and text.count("Кошка 31") > 60
+    # второе животное: два среза другой группы
+    other = api.post("/projects", json={"name": "Кошка 32", "animal": "32", "group": "опыт"}).json()["id"]
+    for n, pos in enumerate(("L4_M", "L5_M")):
+        io.imwrite(tmp_path / "o.png", synthetic.section(pos, "myelin", 80 + n)[0])
+        s = api.post("/sections", files={"file": ("o.png", (tmp_path / "o.png").read_bytes())}, data={"meta": json.dumps({"name": f"о{n}", "stain": "myelin", "um_per_px": 4, "project": other})}).json()
+        j = api.post(f"/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
+        wait(lambda j=j: api.get(f"/jobs/{j}").json()["state"] == "done", 60)
+        api.put(f"/sections/{s['id']}/conclusion", json={"job": j, "level": pos[:2]}).raise_for_status()
+    page.get_by_role("link", name="Сравнение животных").click()
+    page.get_by_label("Показатель").select_option("area_mm2")
+    expect(page.locator(".small-plots .chart").first).to_be_visible()
+    page.get_by_label("Уровни от").select_option("L1")
+    expect(page.get_by_role("row", name=re.compile("Кошка 32"))).to_contain_text("опыт")
+    expect(page.get_by_text(re.compile("Меньше трёх срезов: .*Кошка 32"))).to_be_visible()
+    shot(page, "animals")
+
+
+def test_scale_from_the_bar_on_the_picture(local, page, tmp_path):
+    _, url = local
+    img = np.full((400, 900, 3), 230, np.uint8)
+    img[300:310, 100:350] = 0  # линейка 250 пикселей
+    io.imwrite(tmp_path / "bar.png", img)
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("bar.png", (tmp_path / "bar.png").read_bytes())}, data={"meta": '{"name": "С линейкой"}'}).json()
+    page.goto(f"{url}/sections/{s['id']}")
+    page.get_by_role("link", name="Измерить по линейке").click()
+    b = page.locator(".canvas svg image").bounding_box()
+    k = b["width"] / 900
+    page.mouse.click(b["x"] + 100 * k, b["y"] + 305 * k)
+    page.mouse.click(b["x"] + 350 * k, b["y"] + 305 * k)
+    page.get_by_label("Длина линейки").fill("500")
+    expect(page.get_by_text(re.compile("Масштаб: [12][,.]"))).to_be_visible()
+    page.get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_role("heading", name="С линейкой")).to_be_visible()
+    assert abs(httpx.get(f"{url}/api/v1/sections/{s['id']}").json()["um_per_px"] - 2) < 0.05
 
 
 def test_network_page_before_opening(local, page):

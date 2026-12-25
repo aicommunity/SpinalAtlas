@@ -94,6 +94,22 @@ class Projects:
             write_json(self.folder(pid) / "project.json", {**old, **meta.model_dump(), "name": meta.name.strip()})
             return self.get(pid)
 
+    def series(self, pid: str) -> dict:
+        """Порядок срезов вдоль мозга: от ростральных к каудальным."""
+        p = self.folder(pid) / "series.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {"order": [], "revision": 0}
+
+    def save_series(self, pid: str, order: list[str], author: str, base: int | None) -> dict:
+        with self._lock:
+            old = self.series(pid)
+            if old["revision"] != (base or 0):
+                raise SectionError("порядок срезов за это время изменил другой человек: откройте серию заново", 409)
+            new = {"order": order, "author": author, "updated_at": time.time(), "revision": old["revision"] + 1}
+            if old["order"]:  # прежние порядки остаются рядом
+                write_json(self.folder(pid) / "history" / f"series-{old['revision']:04d}.json", old)
+            write_json(self.folder(pid) / "series.json", new)
+            return new
+
     def delete(self, pid: str) -> None:
         with self._lock:
             folder = self.folder(pid)

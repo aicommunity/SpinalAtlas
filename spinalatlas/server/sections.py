@@ -108,6 +108,9 @@ class Sections:
         same = next((s for s in self.all() if s["sha256"] == h.hexdigest()), None)
         if same:
             raise SectionError(f"этот снимок уже загружен: «{same['name']}»", 409)
+        read = io.tiff_scale(upload) if suffix in (".tif", ".tiff") and meta.um_per_px is None else None
+        if read:
+            meta = meta.model_copy(update={"um_per_px": round(read, 6)})
         base = slug(meta.name)
         sid, n = base, 2
         while (self.root / sid).exists():
@@ -117,7 +120,7 @@ class Sections:
         name = "original" + suffix
         (shutil.move if move else shutil.copyfile)(str(upload), str(folder / name))
         write_json(folder / "section.json", {**meta.model_dump(), "file": name, "original_name": Path(filename).name[:200], "width": img.shape[1], "height": img.shape[0],
-                                             "sha256": h.hexdigest(), "created_by": author, "created_at": time.time()})
+                                             "sha256": h.hexdigest(), **({"scale_from": "файл"} if read else {}), "created_by": author, "created_at": time.time()})
         return self.get(sid)
 
     def update(self, sid: str, meta: Meta, author: str = "") -> dict:
@@ -132,6 +135,8 @@ class Sections:
             if g.get("cord"):
                 new["cord"] = rotate(g["cord"], turn, *size)
             self.save_annotation(sid, "gray", new, author or g.get("author", ""), g.get("revision", 0))
+        if meta.um_per_px != old.get("um_per_px"):
+            old.pop("scale_from", None)
         write_json(p, {**old, **meta.model_dump(), "project": meta.project or old.get("project", "")})
         return self.get(sid)
 

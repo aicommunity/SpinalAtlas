@@ -42,6 +42,30 @@ def imwrite(path: str | Path, img: np.ndarray) -> None:
     buf.tofile(p)
 
 
+def tiff_scale(path: str | Path) -> float | None:
+    """Микрометров в пикселе, если их записал микроскоп или ImageJ. Обычные «72 точки на дюйм» масштабом не считаются."""
+    import re
+    try:
+        import tifffile
+        with tifffile.TiffFile(resolve(path)) as f:
+            page, inch = f.pages[0], {2: 25400.0, 3: 10000.0}
+            if f.is_ome and (m := re.search(r'PhysicalSizeX="([\d.eE+-]+)"', f.ome_metadata or "")):
+                unit = re.search(r'PhysicalSizeXUnit="([^"]+)"', f.ome_metadata)
+                k = {"nm": 1e-3, "mm": 1e3, "cm": 1e4}.get(unit.group(1) if unit else "", 1.0)
+                return float(m.group(1)) * k
+            tag, unit = page.tags.get("XResolution"), page.tags.get("ResolutionUnit")
+            if tag is None or not tag.value[0]:
+                return None
+            size = tag.value[1] / tag.value[0]  # единиц на пиксель
+            told = str((f.imagej_metadata or {}).get("unit", "")).lower().replace("\\u00b5", "u").replace("µ", "u").replace("μ", "u")
+            if f.is_imagej and told in ("um", "micron", "microns", "mm", "cm", "nm"):
+                return size * {"mm": 1e3, "cm": 1e4, "nm": 1e-3}.get(told, 1.0)
+            um = size * inch[int(unit.value)] if unit and int(unit.value) in inch else None
+            return um if um and um < 60 else None  # 72–300 точек на дюйм — это 85–350 мкм на пиксель, то есть не микроскоп
+    except (OSError, ValueError, KeyError, IndexError, TypeError, ZeroDivisionError):
+        return None
+
+
 def sha256(path: str | Path) -> str:
     h = hashlib.sha256()
     with open(resolve(path), "rb") as f:

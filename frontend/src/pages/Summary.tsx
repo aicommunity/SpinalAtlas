@@ -1,0 +1,58 @@
+import { useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { get, url, type Project } from '../api';
+import { Plot, tick, ticks } from '../chart';
+import { useProject, useProjectTrail } from '../here';
+import { num, percent, useT, type Key } from '../i18n';
+import { Button, Loaded, Page, useLoad } from '../ui';
+
+export type Metric = 'density' | 'neurons' | 'area_mm2' | 'share';
+interface Cell { region: string; group: string; neurons: number | null; area_mm2: number | null; share: number | null; density: number | null; manual: boolean }
+interface Row { section: string; name: string; order: number | null; level: string; stain: string; job: string; stale: boolean; scaled: boolean; manual_share: number | null; regions: Cell[] }
+interface Data { rows: Row[]; regions: string[]; all: number }
+
+export const showValue = (m: Metric, v: number) => (m === 'share' ? percent(v) : m === 'area_mm2' ? num(v, 3) : num(v, v < 10 && !Number.isInteger(v) ? 1 : 0));
+
+/** Сводка принятых результатов: срез × область, ход показателя вдоль серии, выгрузка. */
+export function SummaryPage() {
+  const { pid = '' } = useParams();
+  const t = useT();
+  const project = useLoad((s) => get<Project>(`/projects/${pid}`, s), [pid]);
+  const state = useLoad((s) => get<Data>(`/projects/${pid}/summary`, s), [pid]);
+  const [metric, setMetric] = useState<Metric>();
+  useProject(project.data?.id, project.data?.name);
+  const trail = useProjectTrail(project.data?.id, project.data?.name);
+  return <Loaded state={state}>{(d) => {
+    const has = (m: Metric) => d.rows.some((r) => r.regions.some((c) => c[m] != null));
+    const all = (['density', 'neurons', 'area_mm2', 'share'] as Metric[]).filter(has), now = metric ?? all[0] ?? 'share';
+    const value = (r: Row, region: string) => r.regions.find((c) => c.region === region);
+    const total = (r: Row) => r.regions.reduce((s, c) => s + (c[now] ?? 0), 0);
+    const rows = d.rows.filter((r) => r.regions.some((c) => c[now] != null));
+    return <Page title={t('nav.summary')} trail={trail} wide actions={d.rows.length > 0 && <><a className="btn btn-plain" href={url(`/projects/${pid}/archive`)}>{t('summary.archive')}</a><a className="btn btn-main" href={url(`/projects/${pid}/summary.csv`)}>{t('summary.csv')}</a></>}>
+      <p className="lead">{t('summary.about', { n: d.rows.length, of: d.all })}</p>
+      {d.rows.some((r) => r.stale) && <p className="warning">{t('summary.stale', { v: d.rows.filter((r) => r.stale).map((r) => r.name).join(', ') })}</p>}
+      {d.rows.some((r) => !r.scaled) && <p className="note">{t('summary.noScale', { v: d.rows.filter((r) => !r.scaled).map((r) => r.name).join(', ') })}</p>}
+      {d.rows.length === 0 ? <p className="empty">{t('summary.empty')} <Link to={`/projects/${pid}/sections`}>{t('nav.sections')}</Link></p> : <>
+        <div className="toolset" role="group" aria-label={t('summary.metric')}>{all.map((m) => <Button key={m} kind={now === m ? 'main' : 'plain'} aria-pressed={now === m} onClick={() => setMetric(m)}>{t(`metric.${m}` as Key)}</Button>)}</div>
+        <div className="scroll"><table className="numbers"><thead><tr><th>{t('summary.section')}</th><th>{t('summary.level')}</th>{d.regions.map((g) => <th key={g}>{g}</th>)}{(now === 'neurons' || now === 'area_mm2') && <th>{t('summary.total')}</th>}</tr></thead>
+          <tbody>{d.rows.map((r) => <tr key={r.section}><td><Link to={`/jobs/${r.job}`}>{r.order ? `${r.order}. ${r.name}` : r.name}</Link></td><td>{r.level}</td>{d.regions.map((g) => { const c = value(r, g); return <td key={g} className={c?.manual ? 'by-hand' : ''} title={c?.manual ? t('result.byHuman') : undefined}>{c?.[now] == null ? '' : showValue(now, c[now]!)}</td>; })}
+            {(now === 'neurons' || now === 'area_mm2') && <td>{showValue(now, total(r))}</td>}</tr>)}</tbody></table></div>
+        <p className="hint">{t('summary.hand')}</p>
+        {rows.length > 1 && <Along rows={rows} regions={d.regions} metric={now} />}</>}
+    </Page>;
+  }}</Loaded>;
+}
+
+/** По маленькому графику на область: общая шкала, чтобы области можно было сравнивать на глаз. */
+function Along({ rows, regions, metric }: { rows: Row[]; regions: string[]; metric: Metric }) {
+  const t = useT();
+  const get = (r: Row, g: string) => r.regions.find((c) => c.region === g)?.[metric] ?? null;
+  const top = ticks(Math.max(...rows.flatMap((r) => regions.map((g) => get(r, g) ?? 0)))), max = top[top.length - 1];
+  const W = 240, H = 132, L = 42, B = 22, x = (i: number) => L + 10 + ((W - L - 20) * i) / Math.max(1, rows.length - 1), y = (v: number) => 10 + (H - B - 10) * (1 - v / max);
+  return <><h2>{t('summary.along', { v: t(`metric.${metric}` as Key).toLowerCase() })}</h2><p className="hint">{t('summary.alongHint')}</p>
+    <div className="small-plots">{regions.filter((g) => rows.some((r) => get(r, g) != null)).map((g) => <figure key={g} className="chart"><figcaption><strong>{g}</strong></figcaption><Plot width={W} height={H} label={g}>{(tip) => <>
+      {top.map((v) => <g key={v}><path d={`M${L},${y(v)}H${W - 4}`} className="grid" /><text x={L - 6} y={y(v)} className="axis" textAnchor="end" dominantBaseline="central">{v === 0 || v === max ? tick(v, metric === 'share') : ''}</text></g>)}
+      <path className="series-line" d={rows.reduce((s, r, i) => { const v = get(r, g); return v == null ? s : `${s}${s && get(rows[i - 1], g) != null ? 'L' : 'M'}${x(i)},${y(v)}`; }, '')} />
+      {rows.map((r, i) => { const v = get(r, g); return v == null ? null : <g key={r.section}><circle cx={x(i)} cy={y(v)} r={4} className="joint" /><circle cx={x(i)} cy={y(v)} r={11} fill="transparent" {...tip(<><strong>{r.name}, {r.level}</strong><br />{showValue(metric, v)}</>, x(i), y(v))} /></g>; })}
+      <text x={x(0)} y={H - 5} className="axis" textAnchor="start">{rows[0].level}</text><text x={x(rows.length - 1)} y={H - 5} className="axis" textAnchor="end">{rows[rows.length - 1].level}</text></>}</Plot></figure>)}</div></>;
+}
