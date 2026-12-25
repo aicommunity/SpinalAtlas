@@ -106,7 +106,7 @@ export function ProjectPage() {
 function Tiles({ rows }: { rows: Row[] }) {
   const t = useT();
   return <div className="tiles">{rows.map((s) => <Link key={s.id} to={`/sections/${s.id}`} className="tile">
-    <img src={url(`/sections/${s.id}/image?width=480&turns=${s.quarter_turns}`)} alt="" loading="lazy" />
+    <img src={url(`/sections/${s.id}/image?width=720&turns=${s.quarter_turns}`)} alt="" loading="lazy" />
     <strong>{s.name}</strong><span className="tile-line">{t(`stain.${s.stain}` as Key)} <WorkMark work={s.work} />{s.conclusion && <span className="mark mark-done">{t('list.accepted', { level: s.conclusion.level })}</span>}</span></Link>)}</div>;
 }
 
@@ -124,7 +124,7 @@ export function ProjectSectionsPage() {
   return <Loaded state={state}>{(p) => {
     const rows = p.sections.filter(FILTERS[filter]).filter((s) => `${s.name} ${s.note} ${s.original_name}`.toLowerCase().includes(text.trim().toLowerCase()));
     const names: [Filter, Key][] = [['all', 'list.all'], ['new', 'list.new'], ['done', 'list.done'], ['refused', 'list.refused'], ['stale', 'list.stale'], ['noStain', 'list.noStain'], ['accept', 'list.accept'], ['spoiled', 'list.spoiled']];
-    return <Page title={t('nav.sections')} trail={trail} actions={can('researcher') && <Button kind="main" onClick={() => setAdding(true)}>{t('section.upload')}</Button>}>
+    return <Page wide title={t('nav.sections')} trail={trail} actions={can('researcher') && <Button kind="main" onClick={() => setAdding(true)}>{t('section.upload')}</Button>}>
       {p.sections.length === 0 ? <p className="empty">{t('section.empty')}</p> : <>
         <div className="filters"><input type="search" value={text} aria-label={t('list.search')} placeholder={t('list.search')} onChange={(e) => setText(e.target.value)} />
           <div className="tabs" role="group">{names.map(([k, name]) => { const n = p.sections.filter(FILTERS[k]).length; return (k === 'all' || n > 0) && <Button key={k} small kind={filter === k ? 'main' : 'plain'} aria-pressed={filter === k} onClick={() => setFilter(k)}>{t(name)} {n}</Button>; })}</div></div>

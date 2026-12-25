@@ -9,6 +9,7 @@ import { useT, type Key } from '../i18n';
 import { useSession } from '../session';
 import { Button, errorText, Loaded, Page, useLoad, useNotice } from '../ui';
 import { Versions } from '../Versions';
+import { Workspace } from '../Workspace';
 import { useLeaveGuard } from './AtlasEditor';
 
 interface Saved { xy: XY[]; cord?: XY[]; canal?: XY; quarter_turns: number; revision: number; author: string; status: string }
@@ -29,7 +30,7 @@ export function GrayPage() {
     try { found = await get<Found>(`/sections/${id}/contour`, s); } catch (e) { why = errorText(e, t('app.offline')); }
     return { section, saved, found, why };
   }, [id]);
-  return <Loaded state={state}>{(d) => <Editor key={id} {...d} />}</Loaded>;
+  return <Loaded state={state}>{(d) => <Editor key={`${id}.${d.saved?.revision ?? 0}`} {...d} />}</Loaded>;
 }
 
 function start(saved: Saved | null, found: Found | null, turns: number): Draft {
@@ -105,20 +106,20 @@ function Editor({ section, saved, found, why }: { section: Section; saved: Saved
     return <g key={k}><path d={path(mine && !r.closed && hover && r.ring.length ? [...r.ring, hover] : r.ring, r.closed)} className={`border border-${k}${r.closed && k === 'gray' ? ' filled' : ''}${h.now.own[k] ? '' : ' border-found'}`} />
       {edit && mine && (r.ring.length < 600 || v.k > 0.6) && r.ring.map((q, i) => <circle key={i} cx={q[0]} cy={q[1]} r={(i === pick ? 5 : 3) / v.k} className={i === pick ? 'vertex picked' : 'vertex'} />)}</g>;
   };
-  return <Page wide title={t('gray.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>
+  return <Page work title={t('gray.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>
     {edit && <Button kind="main" disabled={open || bad || (!h.dirty && revision > 0)} onClick={() => void save()}>{t('save')}</Button>}</>}>
-    <div className="editor">
+    <Workspace canvas={
       <Canvas {...size} image={url(`/sections/${section.id}/image?width=4000&turns=${section.quarter_turns}`)} cursor={(closed && target !== 'canal') || !edit ? 'default' : 'crosshair'} onDown={down} onMove={move} onUp={() => { drag.current = null; }} onClick={click}
         onDouble={() => { if (target !== 'canal' && !closed && line.length > 2) change((s) => ({ ...s, closed: true })); }}>{(v) => <>
           {myelin && draw('cord', v)}{draw('gray', v)}
-          {myelin && h.now.canal && <g className={h.now.own.canal ? 'canal' : 'canal canal-found'} transform={`translate(${h.now.canal[0]},${h.now.canal[1]}) scale(${1 / v.k})`}><circle r={6} /><path d="M-11,0H11M0,-11V11" /></g>}</>}</Canvas>
-      <aside className="tools"><p><strong>{section.name}</strong></p>
+          {myelin && h.now.canal && <g className={h.now.own.canal ? 'canal' : 'canal canal-found'} transform={`translate(${h.now.canal[0]},${h.now.canal[1]}) scale(${1 / v.k})`}><circle r={6} /><path d="M-11,0H11M0,-11V11" /></g>}</>}</Canvas>}>
+      <p><strong>{section.name}</strong></p>
         {myelin && <div className="toolset" role="group" aria-label={t('gray.target')}>{(['gray', 'cord', 'canal'] as const).map((k) => <Button key={k} small kind={target === k ? 'main' : 'plain'} aria-pressed={target === k} onClick={() => choose(k)}>{t(`gray.${k}` as Key)}</Button>)}</div>}
         {why ? <p className="warning">{why}</p> : <p className="hint">{t(h.now.own[target] ? 'gray.mine' : 'gray.found')}</p>}
         {edit && <><p className="hint">{t(target === 'canal' ? 'gray.canalHelp' : 'gray.help')}</p>
         <div className="actions"><Button small disabled={!h.canUndo} onClick={h.undo}>{t('tool.undo')}</Button><Button small disabled={!h.canRedo} onClick={h.redo}>{t('tool.redo')}</Button>
           {target !== 'canal' && <Button small onClick={() => { setPick(null); change(() => ({ ring: [], closed: false })); }}>{t('gray.clear')}</Button>}{found && <Button small onClick={reset}>{t('gray.reset')}</Button>}</div></>}
         {!h.now.gray.closed && h.now.gray.ring.length > 0 && <p className="warning">{t('gray.open')}</p>}{bad && <p className="problem">{t('gray.cross')}</p>}
-        <Versions<Saved> section={section.id} kind="gray" current={revision} onPick={(v) => { setPick(null); if (v.quarter_turns !== section.quarter_turns) fail(new Error(t('gray.otherTurn'))); else h.set(() => start(v, found, section.quarter_turns)); }} /></aside>
-    </div></Page>;
+        <Versions<Saved> section={section.id} kind="gray" current={revision} onPick={(v) => { setPick(null); if (v.quarter_turns !== section.quarter_turns) fail(new Error(t('gray.otherTurn'))); else h.set(() => start(v, found, section.quarter_turns)); }} />
+    </Workspace></Page>;
 }

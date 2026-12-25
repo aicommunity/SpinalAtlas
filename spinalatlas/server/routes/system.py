@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import shutil
+import tempfile
+import time
+import zipfile
+from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from ... import __version__
 from ..._build import build
@@ -14,6 +19,10 @@ from ...core.paths import workspace_id
 from ..access import admin, observer
 
 router = APIRouter()
+
+
+def attached(data: bytes, name: str) -> Response:
+    return Response(data, media_type="text/plain; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/health")
@@ -69,6 +78,28 @@ LOGS = ("supervisor", "server", "orchestrator", "worker")
 def logs(request: Request):
     root = request.app.state.workspace / "state" / "logs"
     return [{"name": n, "size": (root / f"{n}.log").stat().st_size} for n in LOGS if (root / f"{n}.log").exists()]
+
+
+@router.get("/logs/archive", dependencies=[Depends(admin)])
+def all_logs(request: Request):
+    """Все журналы программы одним архивом, вместе с прежними частями: их просят, когда что-то сломалось."""
+    ws = request.app.state.workspace
+    folder = ws / "state" / "uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, suffix=".zip", delete=False) as t:
+        with zipfile.ZipFile(t, "w", zipfile.ZIP_DEFLATED) as z:
+            for n in LOGS:
+                for p in sorted((ws / "state" / "logs").glob(f"{n}.*")):
+                    z.writestr(p.name, p.read_bytes())  # журнал растёт, пока его читают: берётся то, что есть сейчас
+    return FileResponse(t.name, filename=f"spinalatlas-logs-{time.strftime('%Y-%m-%d')}.zip", media_type="application/zip", background=BackgroundTask(Path(t.name).unlink, missing_ok=True))
+
+
+@router.get("/logs/{name}/file", dependencies=[Depends(admin)])
+def log_file(request: Request, name: str):
+    p = request.app.state.workspace / "state" / "logs" / f"{name}.log"
+    if name not in LOGS or not p.exists():
+        raise HTTPException(404, "нет такого журнала")
+    return attached(p.read_bytes(), f"spinalatlas-{name}.log")
 
 
 @router.get("/logs/{name}", dependencies=[Depends(admin)])

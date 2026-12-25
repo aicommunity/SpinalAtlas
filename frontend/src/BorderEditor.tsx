@@ -5,6 +5,7 @@ import { dist, inside, isClosed, moveVertex, nearest, path } from './geometry';
 import type { useHistory } from './history';
 import { useT, type Key } from './i18n';
 import { Button, useNotice } from './ui';
+import { Workspace } from './Workspace';
 
 export interface Drawing { lines: XY[][]; virtual: XY[][]; labels: [string, number, number][] }
 export interface Shown extends RegionName { polygon: XY[]; origin?: string }
@@ -151,7 +152,7 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
   const help: Key = tool === 'select' ? (joined ? 'borders.selectHelp' : 'tool.selectHelp') : tool === 'line' ? (joined ? 'borders.lineHelp' : 'tool.lineHelp') : tool === 'virtual' ? 'tool.virtualHelp' : 'tool.labelHelp';
   const tools: Tool[] = joined ? ['select', 'line', 'label'] : ['select', 'line', 'virtual', 'label'];
 
-  return <div className="editor">
+  return <Workspace canvas={
     <Canvas width={width} height={height} image={image} focus={focus} photo={bright / 100} cursor={tool === 'select' || !edit ? 'default' : 'crosshair'} onDown={down} onMove={move} onUp={() => { drag.current = null; }} onClick={click}
       onDouble={(p) => { if (draft.length > 1) void finish(draft, p.k); }}>{(v) => <>
         {layers.regions && state.regions.map((r, i) => <path key={i} d={path(r.polygon, true)} fill={r.color} fillOpacity={0.42}><title>{r.name}{r.title && ` — ${r.title}`}</title></path>)}
@@ -162,8 +163,8 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
         {layers.labels && d.labels.map((l, i) => <g key={i} transform={`translate(${l[1]},${l[2]}) scale(${1 / v.k})`} className={pick?.kind === 'labels' && pick.i === i ? 'tag picked' : 'tag'}><circle r={4} /><text x={7} y={4}>{l[0]}</text></g>)}
         {!layers.labels && layers.regions && state.regions.map((r, i) => { const q = inside(r.polygon); return <g key={i} transform={`translate(${q[0]},${q[1]}) scale(${1 / v.k})`} className="tag"><text textAnchor="middle" y={4}>{r.name}</text></g>; })}
         {state.spots?.map((q, i) => <circle key={i} cx={q[0]} cy={q[1]} r={13 / v.k} className="trouble" />)}
-      </>}</Canvas>
-    <aside className="tools">{top}
+      </>}</Canvas>}>
+      {top}
       {edit ? <>
         <div className="toolset" role="group">{tools.map((k) => <Button key={k} kind={tool === k ? 'main' : 'plain'} aria-pressed={tool === k} onClick={() => { setTool(k); setDraft([]); setPick(null); }}>{t(`tool.${k}` as Key)}</Button>)}</div>
         {tool === 'label' && <label className="field"><span className="field-label">{t('atlas.label')}</span><select value={name} onChange={(e) => setName(e.target.value)}>{names.map((q) => <option key={q.name} value={q.name}>{q.name}{q.title && ` — ${q.title}`}</option>)}</select></label>}
@@ -177,6 +178,5 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
       {edit && <><h2>{t('atlas.problems')}</h2><div aria-live="polite">{checking ? <p className="hint">{t('atlas.checking')}</p> : state.problems.length ? <ul className="problems">{state.problems.map((p) => <li key={p}>{p}</li>)}</ul> : <p className="hint">{t('atlas.noProblems')}</p>}</div></>}
       {bottom}
       <ul className="legend">{names.filter((q) => state.regions.some((r) => r.name === q.name)).map((q) => <li key={q.name}><i style={{ background: q.color }} />{q.name}<span className="hint"> {q.title}</span></li>)}</ul>
-    </aside>
-  </div>;
+  </Workspace>;
 }

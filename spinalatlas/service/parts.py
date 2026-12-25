@@ -41,6 +41,9 @@ def on_stop(callback) -> None:
 
 def serve(app, host: str, port: int, until_input: bool = False, **kw) -> None:
     import uvicorn
+
+    from .resets import finish_reset_connections
+    finish_reset_connections()
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_config=None, access_log=False, timeout_graceful_shutdown=5, **kw))
     server.install_signal_handlers = lambda: None  # type: ignore[attr-defined]
     server.capture_signals = _no_signals  # type: ignore[method-assign]

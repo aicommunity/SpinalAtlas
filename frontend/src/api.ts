@@ -1,3 +1,5 @@
+import { announce } from './windows';
+
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
@@ -35,6 +37,7 @@ export async function call<T>(method: string, path: string, body?: unknown, sign
     if (res.status === 401 && !path.startsWith('/auth/')) onUnauthorized.forEach((f) => f());
     throw new ApiError(res.status, explain((data as { detail?: unknown }).detail, res.statusText));
   }
+  if (method !== 'GET') announce(path);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }

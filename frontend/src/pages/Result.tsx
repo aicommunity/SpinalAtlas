@@ -5,6 +5,7 @@ import { Canvas, type Pointer } from '../Canvas';
 import { dist, path } from '../geometry';
 import { num, percent, useT, type Key, type T } from '../i18n';
 import { Button, Dialog, useNotice } from '../ui';
+import { Workspace } from '../Workspace';
 import { Limits, type Range } from './Limits';
 
 const within = (rings: XY[][], p: XY) => rings.reduce((odd, r) => {
@@ -16,6 +17,10 @@ export const shapeOf = (rings: XY[][]) => rings.map((r) => path(r, true)).join('
 
 export const staleText = (t: T, stale: NonNullable<Inputs['stale']>) => stale.map((q) => t(`stale.${q.what}` as Key, { v: (q.positions ?? []).map((p) => p.replace('_', ' ')).join(', ') })).join('; ');
 
+const area = (r: XY[]) => Math.abs(r.reduce((s, p, i) => { const q = r[(i + 1) % r.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+/** Подпись области видна, когда сама область на экране не меньше подписи: иначе у мелких ядер буквы ложатся друг на друга. */
+export const sideOf = (rings: XY[][]) => Math.sqrt(Math.max(0, ...rings.map(area)));
+
 /** Уменьшенная карта лучшего варианта: видно без перехода на страницу результата. */
 export function MiniMap({ map, section }: { map: ResultMap; section: Section }) {
   const color = Object.fromEntries(map.names.map((n) => [n.name, n.color]));
@@ -23,7 +28,7 @@ export function MiniMap({ map, section }: { map: ResultMap; section: Section }) 
   return <svg className="photo minimap" viewBox={`0 0 ${map.width} ${map.height}`} role="img" aria-label={section.name}>
     <image href={url(`/sections/${section.id}/image?width=1200&turns=${map.quarter_turns}`)} width={map.width} height={map.height} preserveAspectRatio="none" />
     {regions.map((r, i) => <path key={i} d={shapeOf(r.rings)} style={{ fill: color[r.name] }} fillOpacity={0.45} fillRule="evenodd" className="border" />)}
-    {regions.map((r, i) => { const [x, y] = r.at; return <text key={i} x={x} y={y} fontSize={size} strokeWidth={size / 5} className="region-name">{r.name}</text>; })}</svg>;
+    {regions.map((r, i) => { const [x, y] = r.at; return sideOf(r.rings) > size && <text key={i} x={x} y={y} fontSize={size} strokeWidth={size / 5} className="region-name">{r.name}</text>; })}</svg>;
 }
 
 type Spot = { kind: 'cell'; i: number } | { kind: 'place'; at: XY };
@@ -40,7 +45,7 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
   const name = useMemo(() => Object.fromEntries(map.names.map((n) => [n.name, n])), [map]);
   const regions = map.regions[variant] ?? [];
   const limit = Number(job.params.min_agreement ?? 0.7);
-  const shapes = useMemo(() => regions.map((r) => ({ ...r, d: shapeOf(r.rings), label: r.at })), [regions]);
+  const shapes = useMemo(() => regions.map((r) => ({ ...r, d: shapeOf(r.rings), label: r.at, side: sideOf(r.rings) })), [regions]);
   const click = (p: Pointer) => {
     if (ruler) { setLine((l) => (l.length === 1 ? [...l, p.at] : [p.at])); return; }
     let best = -1, d = 9 / p.k;
@@ -49,7 +54,7 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
   };
   const length = line.length === 2 ? dist(line[0], line[1]) : 0;
   const layer = (k: keyof typeof layers, key: Key, show = true) => show && <label className="check"><input type="checkbox" checked={layers[k]} onChange={(e) => setLayers({ ...layers, [k]: e.target.checked })} /> {t(key)}</label>;
-  return <div className="editor result">
+  return <Workspace kind="result" canvas={
     <Canvas width={map.width} height={map.height} image={url(`/sections/${section.id}/image?width=4000&turns=${map.quarter_turns}`)} photo={photo / 100} cursor={ruler ? 'crosshair' : 'default'} onClick={click}>{(v) => <>
       {layers.fill && shapes.map((r, i) => <path key={i} d={r.d} fill={name[r.name]?.color} fillOpacity={0.45} fillRule="evenodd" />)}
       {layers.doubt && map.doubt && <image href={url(`/jobs/${job.id}/doubt.png?limit=${limit}`)} width={map.width} height={map.height} preserveAspectRatio="none" />}
@@ -58,17 +63,16 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
       {layers.contour && <><path d={shapeOf(map.cord)} className="border border-cord" /><path d={shapeOf(map.gray)} className="border border-gray" />
         {map.canal && <circle cx={map.canal[0]} cy={map.canal[1]} r={5 / v.k} className="canal" />}</>}
       {layers.cells && map.neurons.map((q, i) => <circle key={q.id} cx={q.at[0]} cy={q.at[1]} r={(spot?.kind === 'cell' && spot.i === i ? 7 : 4) / v.k} fill={q.sure ? name[q.region]?.color ?? '#000' : 'none'} stroke={q.sure ? '#222' : name[q.region]?.color ?? '#000'} className="neuron" />)}
-      {layers.names && shapes.map((r, i) => <text key={i} x={r.label[0]} y={r.label[1]} fontSize={13 / v.k} className="region-name">{r.name}</text>)}
+      {layers.names && shapes.map((r, i) => r.side * v.k > 15 && <text key={i} x={r.label[0]} y={r.label[1]} fontSize={13 / v.k} className="region-name">{r.name}</text>)}
       {spot?.kind === 'place' && <circle cx={spot.at[0]} cy={spot.at[1]} r={5 / v.k} className="spot" />}
-      {line.length > 0 && <g className="ruler"><path d={path(line)} />{line.map((q, i) => <circle key={i} cx={q[0]} cy={q[1]} r={4 / v.k} />)}</g>}</>}</Canvas>
-    <aside className="tools">
+      {line.length > 0 && <g className="ruler"><path d={path(line)} />{line.map((q, i) => <circle key={i} cx={q[0]} cy={q[1]} r={4 / v.k} />)}</g>}</>}</Canvas>}>
       <label className="field"><span className="field-label">{t('result.variant')}</span><select value={variant} onChange={(e) => setVariant(e.target.value)}>{map.candidates.map((c, i) => <option key={c.id} value={c.id}>{t(i ? 'result.variantOther' : 'result.variantFirst', { name: c.title, p: percent(c.probability) })}</option>)}</select></label>
       <fieldset className="layers"><legend>{t('result.layers')}</legend>{layer('fill', 'result.fill')}{layer('lines', 'result.lines')}{layer('names', 'result.names')}{layer('contour', 'result.contour')}{layer('doubt', 'result.doubt', map.doubt)}{layer('cells', 'result.cells', map.neurons.length > 0)}</fieldset>
       <label className="field"><span className="field-label">{t('result.photo')}</span><input type="range" min={0} max={100} value={photo} onChange={(e) => setPhoto(Number(e.target.value))} /></label>
       <div className="actions"><Button small kind={ruler ? 'main' : 'plain'} aria-pressed={ruler} onClick={() => { setRuler(!ruler); setLine([]); setSpot(undefined); }}>{t('result.ruler')}</Button></div>
       <div className="about-spot" aria-live="polite">{ruler ? <p>{length ? (map.um_per_px ? t('result.lengthUm', { um: num(Math.round(length * map.um_per_px)), px: num(Math.round(length)) }) : t('result.lengthPx', { px: num(Math.round(length)) })) : t('result.rulerHelp')}</p>
         : spot ? <SpotCard spot={spot} map={map} name={name} /> : <p className="hint">{t('result.help')}</p>}</div>
-    </aside></div>;
+    </Workspace>;
 }
 
 function SpotCard({ spot, map, name }: { spot: Spot; map: ResultMap; name: Record<string, ResultMap['names'][number]> }) {

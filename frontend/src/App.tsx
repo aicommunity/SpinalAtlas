@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider, useLocation, useRouteError } from 'react-router-dom';
 import { TRAINING } from './api';
 import { HereProvider, useHere } from './here';
@@ -32,11 +32,25 @@ import { UsersPage } from './pages/Users';
 import { WorkersPage } from './pages/Workers';
 import { SessionProvider, useSession } from './session';
 import { Button, NoticeProvider, Page } from './ui';
+import { ALONE } from './windows';
 
 function useTheme() {
   const [dark, setDark] = useState(() => (localStorage.getItem('spinalatlas.theme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark');
   useEffect(() => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; }, [dark]);
   return () => { localStorage.setItem('spinalatlas.theme', dark ? 'light' : 'dark'); setDark(!dark); };
+}
+
+/** Меню на страницах со снимком: когда места мало, оно само сворачивается в полоску, чтобы снимок был крупнее. Выбор человека важнее и запоминается. */
+function useMenu(work: boolean, at: string) {
+  const [want, setWant] = useState(() => localStorage.getItem('spinalatlas.menu') ?? '');
+  const [peek, setPeek] = useState(false);
+  const [room, setRoom] = useState(1e4);
+  const shell = useRef<HTMLDivElement>(null);
+  useEffect(() => { const watch = new ResizeObserver(([e]) => setRoom(e.contentRect.width)); watch.observe(shell.current!); return () => watch.disconnect(); }, []);
+  useEffect(() => setPeek(false), [at]);
+  useEffect(() => { if (!peek) return; const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setPeek(false); }; addEventListener('keydown', key); return () => removeEventListener('keydown', key); }, [peek]);
+  const keep = (v: 'open' | 'closed') => { localStorage.setItem('spinalatlas.menu', v); setWant(v); setPeek(false); };
+  return { shell, slim: want === 'closed' || (want !== 'open' && work && room < 1300), peek, setPeek, keep };
 }
 
 function Shell() {
@@ -47,13 +61,16 @@ function Shell() {
   const online = !client || !!health.server;
   const here = useHere();
   const at = useLocation().pathname;
+  const menu = useMenu(/^\/(sections|jobs|atlas)\/./.test(at), at);
   const link = (to: string, key: Key, exact = false) => <NavLink key={to} to={to} end={exact} className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>{t(key)}</NavLink>;
   const ours = !!here && at.startsWith('/jobs/'); // результат среза открыт внутри проекта, а не из очереди
   const manage = !ours && ['/jobs', '/workers', '/access', '/users', '/checks', '/trash', '/logs', '/account'].some((p) => at.startsWith(p));
   const [open, setOpen] = useState(() => localStorage.getItem('spinalatlas.manage') === '1');
-  return <>{TRAINING && <div className="training-bar"><strong>{t('training.title')}</strong><span>{t('training.bar')}</span><a href="/projects">{t('training.leave')}</a></div>}<div className="shell">
-    <aside className="side">
-      <div className="brand"><img src="/icon.svg" alt="" width="34" height="34" /><div><strong>SpinalAtlas</strong><span>{t('app.tagline')}</span></div></div>
+  return <>{TRAINING && <div className="training-bar"><strong>{t('training.title')}</strong><span>{t('training.bar')}</span>{!ALONE && <a href="/projects">{t('training.leave')}</a>}</div>}<div ref={menu.shell} className={ALONE ? 'shell shell-alone' : menu.slim ? 'shell shell-slim' : 'shell'}>
+    {!ALONE && menu.slim && <div className="rail"><button type="button" className="rail-open" aria-expanded={menu.peek} aria-label={t('menu.show')} title={t('menu.show')} onClick={() => menu.setPeek(!menu.peek)}>☰</button></div>}
+    {menu.slim && menu.peek && <div className="menu-back" onClick={() => menu.setPeek(false)} />}
+    {!ALONE && (!menu.slim || menu.peek) && <aside className={menu.slim ? 'side side-peek' : 'side'}>
+      <div className="brand"><img src="/icon.svg" alt="" width="34" height="34" /><div><strong>SpinalAtlas</strong><span>{t('app.tagline')}</span></div><span className="grow" /><Button small kind="quiet" aria-label={t(menu.slim ? 'menu.pin' : 'menu.hide')} title={t(menu.slim ? 'menu.pin' : 'menu.hide')} onClick={() => menu.keep(menu.slim ? 'open' : 'closed')}>{menu.slim ? '⇥' : '⇤'}</Button></div>
       <nav>
         {online && <section>{link('/projects', 'nav.projects', true)}
           {here && <div className="nav-project"><span className="nav-here">{here.name}</span>
@@ -75,9 +92,9 @@ function Shell() {
           <Button small kind="quiet" onClick={toggle} aria-label={t('app.theme')} title={t('app.theme')}>◐</Button><span className="hint" title={health.build && t('app.build', { build: health.build })}>{health.version}{health.build && <><br />{health.build}</>}</span>
         </div>
       </footer>
-    </aside>
+    </aside>}
     <main><Outlet /></main>
-  </div>{TRAINING && <LessonDock />}</>;
+  </div>{TRAINING && !ALONE && <LessonDock />}</>;
 }
 
 function Home() {

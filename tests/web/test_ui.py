@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -439,6 +440,117 @@ def test_scale_from_the_bar_on_the_picture(local, page, tmp_path):
     page.get_by_role("button", name="Сохранить").click()
     expect(page.get_by_role("heading", name="С линейкой")).to_be_visible()
     assert abs(httpx.get(f"{url}/api/v1/sections/{s['id']}").json()["um_per_px"] - 2) < 0.05
+
+
+def drawn(url, tmp_path, pos="L4_M", name="Срез 7"):
+    io.imwrite(tmp_path / "drawn.png", synthetic.section(pos, "myelin", 0)[0])
+    return httpx.post(f"{url}/api/v1/sections", files={"file": ("drawn.png", (tmp_path / "drawn.png").read_bytes())}, data={"meta": json.dumps({"name": name, "stain": "myelin"})}).json()
+
+
+def test_section_in_its_own_window(local, page, tmp_path):
+    """Отдельное окно — та же страница без меню: в нём работают, а первое окно видит сохранённое само."""
+    _, url = local
+    s = drawn(url, tmp_path, name="В двух окнах")
+    page.goto(f"{url}/sections/{s['id']}")
+    expect(page.locator(".path-section")).to_contain_text("найдёт программа")
+    with page.expect_popup() as opened:
+        page.get_by_role("button", name="В отдельном окне").click()
+    own = opened.value
+    expect(own.get_by_role("heading", name="В двух окнах")).to_be_visible()
+    expect(own.locator(".side, .rail")).to_have_count(0)
+    own.get_by_role("link", name="Контур", exact=True).click()  # и после перехода окно остаётся отдельным
+    expect(own.locator(".vertex").first).to_be_visible(timeout=60_000)
+    expect(own.locator(".side, .rail")).to_have_count(0)
+    expect(own.get_by_role("button", name="В отдельном окне")).to_have_count(0)
+    own.locator(".canvas svg").focus()
+    own.keyboard.press(".")
+    own.keyboard.press("ArrowUp")
+    own.get_by_role("button", name="Сохранить").click()
+    expect(own.get_by_text("Сохранено")).to_be_visible()
+    expect(page.locator(".path-section")).not_to_contain_text("найдёт программа")  # первое окно обновилось без перезагрузки
+    own.close()
+    page.get_by_role("link", name="Контур", exact=True).click()
+    expect(page.locator(".vertex").first).to_be_visible()
+    page.locator(".canvas svg").focus()
+    page.keyboard.press(".")
+    page.keyboard.press("ArrowUp")
+    page.get_by_role("button", name="В отдельном окне").click()  # несохранённое в новое окно не попало бы: об этом сказано
+    expect(page.get_by_role("alert")).to_contain_text("Сначала сохраните")
+    page.get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_text("Сохранено")).to_be_visible()
+
+
+def test_picture_takes_most_of_the_page(local, browser, tmp_path):
+    """Небольшой экран: снимку достаётся не меньше 45 % окна, рядом с уроком — не меньше трети. Панель и меню прячутся, выбор запоминается."""
+    _, url = local
+    s = drawn(url, tmp_path, "L6_M")
+    c = browser.new_context(viewport={"width": 1536, "height": 730}, locale="ru-RU", color_scheme="light")
+    p = c.new_page()
+    p.set_default_timeout(15000)
+
+    def share():
+        p.locator(".canvas svg").wait_for(timeout=60_000)
+        b = p.locator(".canvas svg").bounding_box()
+        assert b["y"] + b["height"] <= 731  # помещается без прокрутки
+        return b["width"] * b["height"] / (1536 * 730)
+    p.goto(f"{url}/sections/{s['id']}")
+    before = share()
+    assert before > 0.45
+    seen = "() => document.querySelector('.canvas svg > g').getScreenCTM().a"
+    k = p.evaluate(seen)
+    p.get_by_role("button", name="Скрыть панель").click()
+    p.get_by_role("button", name="Свернуть меню").click()
+    expect(p.locator(".rail")).to_be_visible()
+    assert share() > before + 0.15
+    p.set_viewport_size({"width": 1536, "height": 900})
+    wait(lambda: p.evaluate(seen) > k * 1.1, 10)  # снимок, показанный целиком, вырос вместе с окном
+    p.reload()
+    expect(p.get_by_role("button", name="Показать панель")).to_be_visible()
+    p.get_by_role("button", name="Показать меню").click()
+    expect(p.get_by_role("link", name="Проекты", exact=True).first).to_be_visible()
+    p.keyboard.press("Escape")
+    expect(p.locator(".side")).to_have_count(0)
+    p.get_by_role("button", name="Показать меню").click()
+    p.get_by_role("button", name="Закрепить меню").click()
+    p.get_by_role("button", name="Показать панель").click()
+    p.evaluate("() => localStorage.clear()")
+    p.set_viewport_size({"width": 1536, "height": 730})
+    httpx.post(f"{url}/api/v1/learn/units/m5_map/begin", timeout=60)
+    wait(lambda: httpx.get(f"{url}/api/v1/learn/training").json()["state"] == "ready", 90)
+    q = next(j for j in httpx.get(f"{url}/training/api/v1/jobs?state=done&limit=50").json() if j["type"].startswith("section."))
+    p.goto(f"{url}/training/jobs/{q['id']}")
+    expect(p.locator(".dock")).to_be_visible()
+    assert share() > 0.33
+    c.close()
+
+
+def test_logs_are_selected_and_downloaded(local, page, tmp_path):
+    ws, url = local
+    page.goto(f"{url}/logs")
+    box = page.locator("pre.log")
+    expect(box).to_contain_text("Uvicorn running")
+    page.get_by_role("button", name="Выделить всё").click()
+    assert page.evaluate("() => getSelection().toString()").strip() == box.inner_text().strip()
+    page.evaluate("() => getSelection().removeAllRanges()")
+    box.focus()
+    page.keyboard.press("Control+a")  # только журнал, а не вся страница
+    assert page.evaluate("() => getSelection().toString()").strip() == box.inner_text().strip()
+    with page.expect_download() as one:
+        page.get_by_role("link", name="Скачать журнал").click()
+    assert one.value.suggested_filename == "spinalatlas-server.log"
+    assert Path(one.value.path()).read_bytes() in (ws / "state/logs/server.log").read_bytes()
+    with page.expect_download() as every:
+        page.get_by_role("link", name="Скачать все журналы").click()
+    with zipfile.ZipFile(every.value.path()) as z:
+        assert {"server.log", "supervisor.log", "orchestrator.log", "worker.log"} <= set(z.namelist())
+    j = httpx.post(f"{url}/api/v1/jobs", json={"items": [{"type": "system.selftest", "params": {"seconds": 1}}]}).json()[0]
+    wait(lambda: httpx.get(f"{url}/api/v1/jobs/{j['id']}").json()["state"] == "done", 60)
+    page.goto(f"{url}/jobs/{j['id']}")
+    page.get_by_text("Журнал", exact=True).click()
+    with page.expect_download() as mine:
+        page.get_by_role("link", name="Скачать журнал").click()
+    assert mine.value.suggested_filename == f"spinalatlas-job-{j['seq']}.log"
+    assert Path(mine.value.path()).read_text(encoding="utf-8").split() == page.locator("pre.log").inner_text().split()
 
 
 def test_thoracic_level_comes_with_a_warning(local, page, tmp_path):

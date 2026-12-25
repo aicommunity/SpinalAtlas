@@ -210,6 +210,8 @@ def test_m2_pictures(page, base):
     expect(d).to_have_count(0)
     w.main.locator(".tile", has_text="cat2-1").first.click()
     w.main.get_by_role("link", name="Измерить по линейке").click()
+    page.wait_for_url(lambda u: u.endswith("/scale"))  # на странице среза тоже есть снимок
+    expect(w.main.get_by_label("Длина")).to_be_visible()
     ends = w.truth("cat2-1")["bar"]["ends"]
     w.zoom(ends[1], 1.2)  # правый конец у края снимка остаётся на месте, левый уходит внутрь
     for q in ends:

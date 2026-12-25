@@ -10,6 +10,7 @@ import { num, percent, useT, type Key } from '../i18n';
 import { useSession } from '../session';
 import { Button, Dialog, errorText, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 import { Versions } from '../Versions';
+import { Workspace } from '../Workspace';
 import { useLeaveGuard } from './AtlasEditor';
 
 interface Point { x: number; y: number; sure: boolean }
@@ -38,7 +39,7 @@ export function PointsPage({ kind }: { kind: Kind }) {
     const found = kind === 'points' && (!raw || other) ? await foundCells(id, s).catch(() => []) : [];
     return { section, saved: other ? null : raw, revision: raw?.revision ?? 0, found };
   }, [id, kind]);
-  return <Loaded state={state}>{(d) => <Editor key={`${id}${kind}`} kind={kind} {...d} />}</Loaded>;
+  return <Loaded state={state}>{(d) => <Editor key={`${id}${kind}${d.revision}`} kind={kind} {...d} />}</Loaded>;
 }
 
 const Dots = memo(({ points, k }: { points: Point[]; k: number }) => <>{points.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={5 / k} className={p.sure ? 'dot' : 'dot dot-doubt'} />)}</>);
@@ -97,12 +98,12 @@ function Editor({ kind, section, saved, revision: first, found }: { kind: Kind; 
   const n = points.filter((p) => p.sure).length;
   useProject(section.project, section.project_name);
   const trail = [...useProjectTrail(section.project, section.project_name), [section.name, `/sections/${section.id}`] as [string, string]];
-  return <Page wide title={t(control ? 'control.title' : 'points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>{edit && <Button kind="main" disabled={!h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
-    <div className="editor">
+  return <Page work title={t(control ? 'control.title' : 'points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>{edit && <Button kind="main" disabled={!h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
+    <Workspace canvas={
       <Canvas width={section.width} height={section.height} image={url(`/sections/${section.id}/image?width=6000`)} cursor={edit ? 'crosshair' : 'default'} onDown={down} onMove={move} onUp={up} onClick={click} focus={near && { x: near.x, y: near.y, w: near.width, h: near.height }}>
         {(v) => <>{[...areas, ...(box ? [box] : [])].map((a) => <g key={a.name} className="area"><rect x={a.x} y={a.y} width={a.width} height={a.height} /><text x={a.x} y={a.y - 6 / v.k} fontSize={14 / v.k}>{a.name}</text></g>)}<Dots points={points} k={v.k} />
-          {!h.dirty && got && <>{got.missed.map((q, i) => <circle key={`m${i}`} cx={q[0]} cy={q[1]} r={11 / v.k} className="missed" />)}{got.extra.map((q, i) => <path key={`e${i}`} d={`M${q[0] - 8 / v.k},${q[1] - 8 / v.k}l${16 / v.k},${16 / v.k}m0,${-16 / v.k}l${-16 / v.k},${16 / v.k}`} className="extra" />)}</>}</>}</Canvas>
-      <aside className="tools"><p><strong>{section.name}</strong></p><p>{t('points.count', { sure: n, doubt: points.length - n })}</p>
+          {!h.dirty && got && <>{got.missed.map((q, i) => <circle key={`m${i}`} cx={q[0]} cy={q[1]} r={11 / v.k} className="missed" />)}{got.extra.map((q, i) => <path key={`e${i}`} d={`M${q[0] - 8 / v.k},${q[1] - 8 / v.k}l${16 / v.k},${16 / v.k}m0,${-16 / v.k}l${-16 / v.k},${16 / v.k}`} className="extra" />)}</>}</>}</Canvas>}>
+      <p><strong>{section.name}</strong></p><p>{t('points.count', { sure: n, doubt: points.length - n })}</p>
         {control ? <p className="hint">{t('control.about')}</p> : !saved && found.length > 0 && <p className="note">{t('points.found')}</p>}
         {areas.length > 0 && <label className="field"><span className="field-label">{t('points.area')}</span><select value={area} onChange={(e) => setArea(e.target.value)}><option value="">{t('points.whole')}</option>{areas.map((a) => <option key={a.name}>{a.name}</option>)}</select></label>}
         {edit && <><div className="toolset" role="group">{([...(control ? ['area'] : []), 'sure', 'doubt'] as Tool[]).map((k) => <Button key={k} kind={tool === k ? 'main' : 'plain'} aria-pressed={tool === k} onClick={() => setTool(k)}>{t(`points.${k === 'area' ? 'newArea' : k}` as Key)}</Button>)}</div>
@@ -111,8 +112,8 @@ function Editor({ kind, section, saved, revision: first, found }: { kind: Kind; 
             {near && <Button small kind="danger" onClick={() => { h.set((s) => ({ points: s.points.filter((p) => !(p.x >= near.x && p.x < near.x + near.width && p.y >= near.y && p.y < near.y + near.height)), areas: s.areas.filter((a) => a !== near) })); setArea(''); }}>{t('control.deleteArea')}</Button>}</div>
           <div className="actions">{!control && <Button small onClick={() => void take()}>{t('points.fromJob')}</Button>}<label className="btn btn-plain btn-small file-button">{t('points.fromFile')}<input className="visually-hidden" type="file" accept=".csv,.tsv,.txt" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void f.text().then((x) => setTable(readTable(x))); }} /></label></div></>}
         {control && !h.dirty && score.data && (got ? <ScoreCard score={got} /> : <p className="hint">{score.data as string}</p>)}
-        <Versions<Saved> section={section.id} kind={kind} current={revision} onPick={(v) => h.set(() => ({ points: v.points, areas: control ? v.areas ?? [] : [] }))} /></aside>
-    </div>
+        <Versions<Saved> section={section.id} kind={kind} current={revision} onPick={(v) => h.set(() => ({ points: v.points, areas: control ? v.areas ?? [] : [] }))} />
+    </Workspace>
     {table && <Import table={table} section={section} onClose={() => setTable(undefined)} onTake={(p) => { h.set((s) => ({ ...s, points: p })); setTable(undefined); }} />}
   </Page>;
 }

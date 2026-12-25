@@ -23,6 +23,7 @@ from ...orchestrator.store import QueueError, inside
 from .. import view
 from ..access import RANK, observer, researcher
 from ..sections import rotate
+from .system import attached
 
 router = APIRouter()
 # Отчёт — готовая страница. Показывается без скриптов и без доступа к сеансу пользователя
@@ -278,6 +279,14 @@ async def delete(request: Request, job_id: str, user: dict = Depends(researcher)
 @router.get("/jobs/{job_id}/log", dependencies=[Depends(observer)])
 async def log(request: Request, job_id: str, attempt: Optional[int] = None, offset: int = 0):
     return await request.app.state.queue.call("GET", f"/jobs/{_id(job_id)}/log", params={"offset": offset, **({"attempt": attempt} if attempt else {})})
+
+
+@router.get("/jobs/{job_id}/log/file", dependencies=[Depends(observer)])
+async def log_file(request: Request, job_id: str, attempt: Optional[int] = None):
+    """Журнал расчёта целиком, файлом."""
+    j = await request.app.state.queue.call("GET", f"/jobs/{_id(job_id)}")
+    p = request.app.state.workspace / "state" / "logs" / f"{job_id}.{attempt or j['attempt']}.log"
+    return attached(p.read_bytes() if p.exists() else b"", f"spinalatlas-job-{j['seq']}.log")
 
 
 def _folder(request: Request, job_id: str) -> Path:

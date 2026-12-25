@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { del, get, post, url, type CheckRow, type FileEntry, type Inputs, type Job, type ResultMap, type Section } from '../api';
 import { useProject, useProjectTrail } from '../here';
 import { bytes, day, percent, useT, type Key } from '../i18n';
 import { useSession } from '../session';
+import { LogBox } from '../LogBox';
 import { Button, Loaded, Page, StateMark, useLoad, useNotice } from '../ui';
 import { CheckTable } from './Checks';
 import { ConclusionCard } from './Conclusion';
@@ -12,9 +13,7 @@ import { isOpen, workTime } from './Jobs';
 import { Fix, InputsList, RegionTable, ResultMapView, Warnings } from './Result';
 
 function Log({ job }: { job: Job }) {
-  const t = useT();
   const [text, setText] = useState('');
-  const box = useRef<HTMLPreElement>(null);
   useEffect(() => {
     let offset = 0, live = true, timer = 0;
     setText('');
@@ -31,8 +30,7 @@ function Log({ job }: { job: Job }) {
     void next();
     return () => { live = false; clearTimeout(timer); };
   }, [job.id, job.attempt]);
-  useEffect(() => { const b = box.current; if (b && b.scrollHeight - b.scrollTop - b.clientHeight < 80) b.scrollTop = b.scrollHeight; }, [text]);
-  return <pre className="log" ref={box} tabIndex={0}>{text || t('job.logEmpty')}</pre>;
+  return <LogBox text={text} href={url(`/jobs/${job.id}/log/file`)} />;
 }
 
 /** Страница отчёта вставляется содержимым, а не адресом: скрипты в ней не выполняются, сеанс ей недоступен. */
@@ -107,17 +105,19 @@ export function JobPage() {
     const act = (p: Promise<unknown>) => p.then(() => state.reload(), fail);
     const map = j.state === 'done' && j.type.startsWith('section.') && section;
     const again = () => post<Job>(`/jobs/${id}/repeat`).then((r) => { ok(t('repeat.started')); go(`/jobs/${r.id}`); }, fail);
-    return <Page title={j.title} wide trail={trail} actions={<>
+    const line = <span className="hint">{[j.created_by, day(j.created_at), workTime(j), j.worker_name, j.attempt > 1 && t('job.attempt', { n: j.attempt })].filter(Boolean).join(' · ')}</span>;
+    return <Page title={j.title} mark={map ? <StateMark state={j.state} /> : undefined} wide={!map} work={!!map} trail={trail} actions={<>
       {map && can('researcher') && <><Button kind="main" onClick={() => openFix(true)}>{t('fix.open')}</Button><Button title={t('repeat.hint')} onClick={() => void again()}>{t('repeat.go')}</Button></>}
       {mine && <>
       {isOpen(j) && <Button kind="danger" disabled={j.cancel} onClick={() => void act(post(`/jobs/${id}/cancel`))}>{j.cancel ? t('job.cancelling') : t('job.cancel')}</Button>}
       {(j.state === 'failed' || j.state === 'cancelled') && <Button kind="main" onClick={() => void act(post(`/jobs/${id}/retry`))}>{t('job.retry')}</Button>}
       {!isOpen(j) && <Button onClick={() => { if (confirm(t('job.deleteAsk'))) del(`/jobs/${id}`).then(() => go(section ? `/sections/${section.id}` : '/jobs'), fail); }}>{t('delete')}</Button>}</>}</>}>
-      <p className="job-line"><StateMark state={j.state} /> <span className="hint">{[j.created_by, day(j.created_at), workTime(j), j.worker_name, j.attempt > 1 && t('job.attempt', { n: j.attempt })].filter(Boolean).join(' · ')}</span></p>
+      {!map && <p className="job-line"><StateMark state={j.state} /> {line}</p>}
       {j.state === 'running' && <div className="progress"><progress value={j.progress} max={1} /><span>{percent(j.progress)} {j.stage}</span></div>}
       {j.state === 'waiting' && <p className="hint">{t('job.waits')}</p>}
       {j.error && j.state !== 'cancelled' && <p className="problem">{j.error}</p>}
       {j.state === 'done' && (section && j.type.startsWith('section.') ? <SectionResult job={j} section={section} fix={fix} setFix={openFix} reload={sectionState.reload} /> : <Outcome job={j} />)}
+      {map && <p>{line}</p>}
       <details open={j.state !== 'done'}><summary>{t('job.log')}</summary><Log job={j} /></details>
       <details><summary>{t('job.params')}</summary><pre className="summary">{JSON.stringify(j.params, null, 2)}</pre></details>
     </Page>;

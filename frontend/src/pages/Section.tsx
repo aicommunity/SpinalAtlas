@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { del, get, post, put, url, type Inputs, type Job, type Pipeline, type Project, type ResultMap, type Section, type SectionMeta, type Status } from '../api';
+import { Canvas } from '../Canvas';
 import { useProject, useProjectTrail } from '../here';
 import { num, useT, type Key } from '../i18n';
 import { SchemaForm, valid, type Values } from '../SchemaForm';
@@ -8,7 +9,9 @@ import { useSession } from '../session';
 import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 import { JobTable } from './Jobs';
 import { Limits, type Range } from './Limits';
-import { MiniMap, staleText } from './Result';
+import { Workspace } from '../Workspace';
+import { turned } from './Gray';
+import { shapeOf, sideOf, staleText } from './Result';
 import { MetaFields } from './Upload';
 
 const meta = ({ name, project, stain, um_per_px, segment, quarter_turns, note }: Section): SectionMeta => ({ name, project, stain, um_per_px, segment, quarter_turns, note });
@@ -55,6 +58,16 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
   </Dialog>;
 }
 
+/** Снимок среза во всё доступное место; если карта уже есть, пластины видны поверх. Приближать и двигать — как на странице карты. */
+function Picture({ section, map }: { section: Section; map?: ResultMap | null }) {
+  const color = useMemo(() => Object.fromEntries((map?.names ?? []).map((n) => [n.name, n.color])), [map]);
+  const shapes = useMemo(() => (map?.regions[map.candidates[0].id] ?? []).map((r) => ({ ...r, d: shapeOf(r.rings), side: sideOf(r.rings) })), [map]);
+  const turns = map?.quarter_turns ?? section.quarter_turns, size = map ? { width: map.width, height: map.height } : turned(section);
+  return <Canvas {...size} image={url(`/sections/${section.id}/image?width=4000&turns=${turns}`)}>{(v) => <>
+    {shapes.map((r, i) => <path key={i} d={r.d} style={{ fill: color[r.name] }} fillOpacity={0.45} fillRule="evenodd" className="border" />)}
+    {shapes.map((r, i) => r.side * v.k > 15 && <text key={i} x={r.at[0]} y={r.at[1]} fontSize={13 / v.k} className="region-name">{r.name}</text>)}</>}</Canvas>;
+}
+
 export function SectionPage() {
   const { id = '' } = useParams();
   const t = useT();
@@ -71,21 +84,17 @@ export function SectionPage() {
   const last = jobs.data?.find((j) => j.state === 'done' && j.type.startsWith('section.') && !j.extra.repeat_of);
   const map = useLoad((s) => (last ? get<ResultMap>(`/jobs/${last.id}/map`, s) : Promise.resolve(null)), [last?.id]);
   const inputs = useLoad((s) => (last ? get<Inputs>(`/jobs/${last.id}/inputs`, s) : Promise.resolve(null)), [last?.id, section.data?.quarter_turns, section.data?.um_per_px]);
-  return <Loaded state={section}>{(s) => <Page title={s.name} trail={trail} actions={can('researcher') && <>
+  return <Loaded state={section}>{(s) => <Page work title={s.name} trail={trail} actions={<>{last && <Link className="btn btn-main" to={`/jobs/${last.id}`}>{t('section.openMap')}</Link>}{can('researcher') && <>
       <Button onClick={() => { setDraft(meta(s)); setOpen('edit'); }}>{t('section.edit')}</Button>
-      <Button kind="main" onClick={() => setOpen('process')}>{t('section.process')}</Button></>}>
+      <Button kind={last ? 'plain' : 'main'} onClick={() => setOpen('process')}>{t('section.process')}</Button></>}</>}>
     <ol className="path path-section" aria-label={t('section.steps')}>
       <li className="path-done"><strong>{t('step.image')}</strong><span>{t(`stain.${s.stain}` as Key)}</span></li>
       <li className={s.has_gray ? 'path-done' : 'path-part'}><strong><Link to={`/sections/${id}/gray`}>{t('step.contour')}</Link></strong><span>{t(s.has_gray ? 'step.contourOwn' : 'step.contourAuto')}</span></li>
       <li className={last ? 'path-done' : ''}><strong>{last ? <Link to={`/jobs/${last.id}`}>{t('step.compute')}</Link> : t('step.compute')}</strong><span>{last ? (last.result?.refused ? t('work.refused') : t('work.level', { level: String(last.result?.level ?? '?') })) : t('work.none')}</span></li>
       <li className={s.conclusion ? 'path-done' : ''}><strong>{s.conclusion ? <Link to={`/jobs/${s.conclusion.job}`}>{t('step.accept')}</Link> : t('step.accept')}</strong><span>{s.conclusion ? t('conclusion.level', { level: s.conclusion.level }) : t('step.acceptNone')}</span></li>
     </ol>
-    <div className="split">
-      <div>{last && map.data ? <Link to={`/jobs/${last.id}`} title={t('section.openMap')}><MiniMap map={map.data} section={s} /></Link>
-        : <a href={url(`/sections/${id}/image?turns=${s.quarter_turns}`)} target="_blank" rel="noreferrer"><img className="photo" src={url(`/sections/${id}/image?width=1200&turns=${s.quarter_turns}`)} alt={s.name} /></a>}
-        {inputs.data?.stale && inputs.data.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.data.stale) })}</p>}
-        {last && <p><Link className="btn btn-main" to={`/jobs/${last.id}`}>{t('section.openMap')}</Link></p>}</div>
-      <div>
+    {inputs.data?.stale && inputs.data.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.data.stale) })}</p>}
+    <Workspace kind="whole" canvas={<Picture section={s} map={last ? map.data : null} />}>
         <dl className="facts">
           <dt>{t('section.stain')}</dt><dd>{t(`stain.${s.stain}` as Key)}</dd>
           <dt>{t('section.segment')}</dt><dd>{s.segment || t('unknown')}</dd>
@@ -101,8 +110,7 @@ export function SectionPage() {
           {s.stain !== 'myelin' && <li><Link to={`/sections/${id}/points`}>{t('section.points')}</Link> <span className="hint">{s.has_points ? t('section.has') : t('section.hasNot')}</span></li>}
           {s.stain === 'neun' && <li><Link to={`/sections/${id}/control`}>{t('control.title')}</Link> <span className="hint">{s.has_control ? t('section.has') : t('section.hasNot')}</span></li>}
         </ul>
-      </div>
-    </div>
+    </Workspace>
     <h2>{t('section.jobs')}</h2><p className="hint">{t('section.jobsHint')}</p>
     <Loaded state={jobs}>{(all) => all.length ? <JobTable jobs={all} bare /> : <p className="empty">{t('section.noJobs')}</p>}</Loaded>
     {open === 'process' && <Process section={s} jobs={jobs.data ?? []} onClose={() => setOpen('')} onDone={() => { setOpen(''); jobs.reload(); }} />}

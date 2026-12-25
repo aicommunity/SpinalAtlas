@@ -1,20 +1,22 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ApiError, type JobState } from './api';
+import { copyText } from './copy';
 import type { Trail } from './here';
 import { topicOf } from './topics';
 import { useT, type Key } from './i18n';
+import { onElsewhere } from './windows';
 
 export function Button({ kind = 'plain', small, className = '', type = 'button', ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: 'main' | 'plain' | 'danger' | 'quiet'; small?: boolean }) {
   return <button type={type} className={`btn btn-${kind}${small ? ' btn-small' : ''} ${className}`} {...rest} />;
 }
 
-/** trail — путь до страницы: проекты, проект, срез. Название страницы попадает и во вкладку браузера. */
-export function Page({ title, mark, actions, children, wide, trail }: { title: string; mark?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean; trail?: Trail }) {
+/** trail — путь до страницы: проекты, проект, срез. Название страницы попадает и во вкладку браузера. work — страница со снимком: заголовок меньше, места снимку больше. */
+export function Page({ title, mark, actions, children, wide, work, trail }: { title: string; mark?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean; work?: boolean; trail?: Trail }) {
   const t = useT();
   const topic = topicOf(useLocation().pathname);
   useEffect(() => { document.title = `${title} — SpinalAtlas`; return () => { document.title = 'SpinalAtlas'; }; }, [title]);
-  return <div className={wide ? 'page page-wide' : 'page'}>
+  return <div className={work ? 'page page-work' : wide ? 'page page-wide' : 'page'}>
     {trail && trail.length > 0 && <nav className="trail" aria-label={t('nav.trail')}>{trail.map(([text, to]) => <span key={to}><Link to={to}>{text}</Link> / </span>)}</nav>}
     <header className="page-head"><h1>{title}{mark && <> {mark}</>}</h1><div className="actions">{actions}{topic && <Link className="btn btn-quiet help-link" to={`/help/${topic}`} title={t('nav.help')} aria-label={t('help.page')}>?</Link>}</div></header>
     {children}
@@ -95,6 +97,7 @@ export function useLoad<R>(load: (signal: AbortSignal) => Promise<R>, deps: unkn
     void run();
     return () => { stop.abort(); clearTimeout(timer); };
   }, [...deps, turn]); // eslint-disable-line
+  useEffect(() => onElsewhere(() => setTurn((n) => n + 1)), []); // то же могли изменить в соседнем окне
   return { data, error, reload: useCallback(() => setTurn((n) => n + 1), []) };
 }
 
@@ -107,6 +110,7 @@ export function Loaded<R>({ state, children }: { state: { data?: R; error?: unkn
 
 export function CopyBox({ text }: { text: string }) {
   const t = useT();
+  const { fail } = useNotice();
   const [done, setDone] = useState(false);
-  return <div className="copybox"><code>{text}</code><Button small onClick={() => { void navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); }); }}>{done ? t('copied') : t('copy')}</Button></div>;
+  return <div className="copybox"><code>{text}</code><Button small onClick={() => void copyText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); }, () => fail(new Error(t('copyFailed'))))}>{done ? t('copied') : t('copy')}</Button></div>;
 }
