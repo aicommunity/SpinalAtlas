@@ -137,7 +137,7 @@ def test_project_from_empty_to_report(local, page, tmp_path):
     expect(page.get_by_text("сегмент L4").first).to_be_visible()
     shot(page, "section")
     page.get_by_role("link", name="Обзор").click()
-    expect(page.get_by_text("Осталось проверить карты и принять их: 1")).to_be_visible()
+    expect(page.get_by_text("Осталось проверить их и принять: 1")).to_be_visible()
     shot(page, "project")
     assert httpx.get(f"{url}/api/v1/projects").json()[0]["counts"]["computed"] == 1
 
@@ -165,7 +165,7 @@ def test_many_pictures_at_once(local, page, tmp_path):
     page.get_by_role("link", name="Обзор").click()
     page.get_by_role("button", name="Рассчитать").click()
     expect(page.get_by_text("Идут расчёты")).to_be_visible()
-    expect(page.locator(".path li").nth(2)).to_contain_text("3 из 3", timeout=90000)
+    expect(page.locator(".path li").nth(1)).to_contain_text("3 из 3", timeout=90000)
     page.get_by_role("complementary").get_by_role("link", name="Срезы", exact=True).click()
     page.get_by_label("Найти срез").fill("срез 2")
     expect(page.locator(".tile")).to_have_count(1)
@@ -205,10 +205,10 @@ def test_mode_a_fixes_a_wrong_map(local, page, tmp_path):
     shot(page, "contour")
     page.get_by_role("button", name="Сохранить").click()
     expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
-    page.get_by_role("link", name="Назад к результату").click()
+    page.get_by_role("link", name="Назад к карте").click()
     expect(page.get_by_text("Есть ваша правка, расчёт возьмёт её.")).to_be_visible()
     page.get_by_role("dialog").get_by_role("button", name="Отмена").click()
-    expect(page.locator(".warning", has_text="Результат устарел")).to_contain_text("контуры среза")
+    expect(page.locator(".warning", has_text="Карта устарела")).to_contain_text("контуры среза")
     before = page.url
     page.get_by_role("button", name="Повторить").click()  # точный повтор берёт прежние входы
     expect(page.get_by_text("Результат совпал с исходным полностью")).to_be_visible(timeout=60000)
@@ -279,7 +279,7 @@ def test_mode_b_moves_a_border(local, page, tmp_path):
 
 
 def test_accept_compare_and_draw(local, page, tmp_path):
-    """Принять результат, сравнить с другим расчётом, сохранить рисунок для статьи."""
+    """Принять карту, сравнить с другим расчётом, сохранить рисунок для статьи."""
     _, url = local
     io.imwrite(tmp_path / "c.png", synthetic.section("L4_M", "myelin", 51)[0])
     pid = httpx.post(f"{url}/api/v1/projects", json={"name": "Кошка 21", "stain": "myelin"}).json()["id"]
@@ -287,11 +287,11 @@ def test_accept_compare_and_draw(local, page, tmp_path):
     go = lambda **p: httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1, **p}}).json()[0]["id"]
     a, b = go(), go(level_from="L6", level_to="L7")
     page.goto(f"{url}/jobs/{a}")
-    page.get_by_role("button", name="Принять результат").click(timeout=60000)
+    page.get_by_role("button", name="Принять карту").click(timeout=60000)
     expect(page.get_by_label("Окончательный сегмент")).to_have_value("L4")
     page.get_by_label("Окончательный сегмент").select_option("L5")
     page.get_by_label("Замечание").fill("виден столб Кларка")
-    page.get_by_role("button", name="Принять результат").click()
+    page.get_by_role("button", name="Принять карту").click()
     expect(page.locator(".conclusion")).to_contain_text("сегмент L5 — виден столб Кларка")
     shot(page, "accepted")
     # рисунок: предпросмотр и оба файла
@@ -324,8 +324,8 @@ def test_accept_compare_and_draw(local, page, tmp_path):
     expect(page.locator("tr.changed").first).to_be_visible()
     shot(page, "compare")
     page.goto(f"{url}/projects/{pid}")
-    expect(page.locator(".path li").nth(3)).to_contain_text("1 из 1")
-    expect(page.get_by_text("Все срезы рассчитаны и приняты")).to_be_visible()
+    expect(page.locator(".path li").nth(2)).to_contain_text("1 из 1")
+    expect(page.get_by_text("Все карты построены и приняты")).to_be_visible()
 
 
 def test_areas_and_cells_from_a_table(local, page, tmp_path):
@@ -350,12 +350,12 @@ def test_areas_and_cells_from_a_table(local, page, tmp_path):
     d = httpx.get(f"{url}/api/v1/sections/{s['id']}/control").json()
     assert len(d["areas"]) == 1 and d["areas"][0]["width"] > 20 and len(d["points"]) == 1
     page.get_by_role("link", name="Назад", exact=True).click()
-    page.get_by_role("link", name="Разметка нейронов").click()
+    page.get_by_role("link", name="Нейроны", exact=True).click()
     rows = [f"срез\tНейрон\t{q['x'] * 2:.1f}\t{q['y'] * 2:.1f}" for q in truth["neurons"]] + ["срез\tНейрон\t99999\t5"]
     page.locator("input[type=file]").set_input_files({"name": "cells.txt", "mimeType": "text/plain", "buffer": ("Image\tClass\tCentroid X µm\tCentroid Y µm\n" + "\n".join(rows)).encode()})
     expect(page.get_by_text(f"Строк в таблице: {len(rows)}, на снимок попало точек: {len(rows) - 1}")).to_be_visible()
     shot(page, "import")
-    page.get_by_role("button", name="Взять эти клетки").click()
+    page.get_by_role("button", name="Взять эти точки").click()
     page.get_by_role("button", name="Сохранить").click()
     expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
     p = httpx.get(f"{url}/api/v1/sections/{s['id']}/points").json()["points"]
@@ -380,7 +380,7 @@ def test_series_of_ten_to_the_summary(local, page, tmp_path):
     expect(page.locator(".tile")).to_have_count(10, timeout=30000)
     page.get_by_role("link", name="Обзор").click()
     page.get_by_role("button", name="Рассчитать").click()
-    expect(page.locator(".path li").nth(2)).to_contain_text("10 из 10", timeout=90000)
+    expect(page.locator(".path li").nth(1)).to_contain_text("10 из 10", timeout=90000)
     page.get_by_role("link", name="Серия").click()
     page.get_by_role("button", name="Добавить все, по названиям").click()
     rows = page.locator("table tbody tr")
@@ -452,13 +452,13 @@ def test_section_in_its_own_window(local, page, tmp_path):
     _, url = local
     s = drawn(url, tmp_path, name="В двух окнах")
     page.goto(f"{url}/sections/{s['id']}")
-    expect(page.locator(".path-section")).to_contain_text("найдёт программа")
+    expect(page.locator(".path-section")).to_contain_text("ещё не найдены")
     with page.expect_popup() as opened:
         page.get_by_role("button", name="В отдельном окне").click()
     own = opened.value
     expect(own.get_by_role("heading", name="В двух окнах")).to_be_visible()
     expect(own.locator(".side, .rail")).to_have_count(0)
-    own.get_by_role("link", name="Контур", exact=True).click()  # и после перехода окно остаётся отдельным
+    own.get_by_role("link", name="Контуры", exact=True).click()  # и после перехода окно остаётся отдельным
     expect(own.locator(".vertex").first).to_be_visible(timeout=60_000)
     expect(own.locator(".side, .rail")).to_have_count(0)
     expect(own.get_by_role("button", name="В отдельном окне")).to_have_count(0)
@@ -467,9 +467,9 @@ def test_section_in_its_own_window(local, page, tmp_path):
     own.keyboard.press("ArrowUp")
     own.get_by_role("button", name="Сохранить").click()
     expect(own.get_by_text("Сохранено")).to_be_visible()
-    expect(page.locator(".path-section")).not_to_contain_text("найдёт программа")  # первое окно обновилось без перезагрузки
+    expect(page.locator(".path-section")).not_to_contain_text("ещё не найдены")  # первое окно обновилось без перезагрузки
     own.close()
-    page.get_by_role("link", name="Контур", exact=True).click()
+    page.get_by_role("link", name="Контуры", exact=True).click()
     expect(page.locator(".vertex").first).to_be_visible()
     page.locator(".canvas svg").focus()
     page.keyboard.press(".")
@@ -553,6 +553,29 @@ def test_logs_are_selected_and_downloaded(local, page, tmp_path):
     assert Path(mine.value.path()).read_text(encoding="utf-8").split() == page.locator("pre.log").inner_text().split()
 
 
+def test_steps_tell_what_is_done_and_by_whom(local, page, tmp_path):
+    """Полоса над снимком: на миелине нейронов нет и сказано почему; после расчёта контуры «нашла программа»; последний шаг открывает заключение."""
+    _, url = local
+    s = drawn(url, tmp_path, "L7_M", "Шаги")
+    page.goto(f"{url}/sections/{s['id']}")
+    steps = page.locator(".path-section")
+    expect(steps.locator("li strong")).to_have_text(["1. Снимок", "2. Контуры", "3. Карта", "4. Заключение", "Нейроны"])
+    expect(steps).to_contain_text("нужен срез NeuN")
+    expect(steps.locator("[aria-current=step]")).to_contain_text("Контуры")
+    httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}})
+    expect(steps.locator("li").nth(1)).to_contain_text("нашла программа", timeout=60_000)
+    expect(steps.locator("[aria-current=step]")).to_contain_text("карта ещё не принята")
+    assert len({round(h) for h in steps.locator("li").evaluate_all("(a) => a.map((q) => q.getBoundingClientRect().height)")}) == 1
+    page.get_by_role("link", name="Заключение", exact=True).click()
+    expect(page.get_by_role("button", name="Принять карту")).to_be_in_viewport()
+    io.imwrite(tmp_path / "n.png", synthetic.section("L5_M", "neun", 4)[0])
+    n = httpx.post(f"{url}/api/v1/sections", files={"file": ("n.png", (tmp_path / "n.png").read_bytes())}, data={"meta": '{"name": "Шаги NeuN", "stain": "neun"}'}).json()
+    page.goto(f"{url}/sections/{n['id']}")
+    expect(steps.locator("li strong")).to_have_text(["1. Снимок", "2. Нейроны", "3. Контуры", "4. Карта", "5. Заключение"])
+    page.get_by_role("link", name="Нейроны", exact=True).click()
+    expect(page.get_by_role("heading", name="Нейроны", level=1)).to_be_visible()
+
+
 def test_thoracic_level_comes_with_a_warning(local, page, tmp_path):
     """В грудном отделе уверенный ответ бывает неверным: об этом сказано рядом с сегментом, а в утолщениях строки нет."""
     _, url = local
@@ -609,7 +632,7 @@ def test_job_can_be_stopped_and_repeated(local, page):
     expect(page.locator(".log")).to_contain_text("шаг 1", timeout=20000)
     page.get_by_role("button", name="Остановить").click()
     expect(page.get_by_text("отменено", exact=True)).to_be_visible(timeout=20000)
-    page.get_by_role("button", name="Повторить").click()
+    page.get_by_role("button", name="Запустить снова").click()
     expect(page.get_by_text("идёт", exact=True)).to_be_visible(timeout=20000)
     httpx.post(f"{url}/api/v1/jobs/{j['id']}/cancel")
 
@@ -692,7 +715,7 @@ def test_contour_and_points_on_section(local, page, tmp_path):
     ring = httpx.get(f"{url}/api/v1/sections/{s['id']}/gray").json()["xy"]
     assert len(ring) == 4
     page.get_by_role("link", name="Назад", exact=True).click()
-    page.get_by_role("link", name="Разметка нейронов").click()
+    page.get_by_role("link", name="Нейроны", exact=True).click()
     expect(page.locator(".canvas svg")).to_be_visible()
     page.mouse.click(c[0], c[1])
     page.get_by_role("button", name="Спорная").click()

@@ -32,7 +32,7 @@ export function WorkMark({ work }: { work: Work | null }) {
 /** Путь от снимков до выводов: сколько срезов прошло каждый шаг. */
 function Path({ c }: { c: Counts }) {
   const t = useT();
-  const steps: [Key, number][] = [['path.sections', c.sections], ['path.contours', c.contours], ['path.computed', c.computed], ['path.accepted', c.accepted]];
+  const steps: [Key, number][] = [['path.sections', c.sections], ['path.computed', c.computed], ['path.accepted', c.accepted]];
   return <ol className="path" aria-label={t('path.title')}>{steps.map(([k, n], i) => <li key={k} className={c.sections > 0 && n >= c.sections ? 'path-done' : n ? 'path-part' : ''}>
     <strong>{i ? t('path.of', { n, of: c.sections }) : n}</strong><span>{t(k)}</span></li>)}</ol>;
 }

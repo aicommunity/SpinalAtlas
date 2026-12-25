@@ -104,10 +104,10 @@ class Learner:
         expect(self.p.locator(".verdict")).to_be_visible(timeout=SLOW)
 
     def accept(self, level=None):
-        self.button("Принять результат").click()
+        self.button("Принять карту").click()
         if level:
             self.main.get_by_label("Окончательный сегмент").select_option(level)
-        self.button("Принять результат").click()
+        self.button("Принять карту").click()
         expect(self.p.locator(".conclusion")).to_contain_text("Отозвать")
 
     # --- холст ---
@@ -240,7 +240,7 @@ def test_m3_contour(page, base):
     w.draw(ring_of(w.truth("cat3-1")))
     w.save()
     w.fails("Контур сохранён, но карта ещё прежняя")
-    w.main.get_by_role("link", name="Назад к результату").click()
+    w.main.get_by_role("link", name="Назад к карте").click()
     w.recount()
     w.verdict("сегмент C6")
     w.passes()
@@ -351,8 +351,8 @@ def test_m7_neurons(page, base):
         w.button("Показать целиком").click()
     expect(w.main.get_by_text(f"уверенных {count + 5 - 4}, спорных 0")).to_be_visible()
     w.save()
-    w.main.get_by_role("link", name="Назад к результату").click()
-    w.dialog().get_by_role("radio", name="взять мою разметку").check()
+    w.main.get_by_role("link", name="Назад к карте").click()
+    w.dialog().get_by_role("radio", name="взять отмеченные мной").check()
     w.recount()
     w.passes()
 
@@ -459,7 +459,7 @@ def test_m12_atlas(page, base):
     w.button("Сохранить черновик").click()
     expect(page.get_by_role("status").filter(has_text="Сохранено").first).to_be_visible()
     w.go("карте")
-    w.main.locator(".warning", has_text="Результат устарел").get_by_role("button", name="Исправить").click()
+    w.main.locator(".warning", has_text="Карта устарела").get_by_role("button", name="Исправить").click()
     w.recount()
     w.fails("Верните встроенную обводку")
     assert w.dock.locator(".line-ok").count() == 2, w.dock.locator(".check-lines").inner_text()
@@ -515,7 +515,7 @@ def test_m14_final(page, base):
             w.dialog().get_by_role("button", name="Сохранить").click()
             expect(w.dialog()).to_have_count(0)
         if n == 3:
-            w.main.get_by_role("link", name="Контур серого вещества").click()
+            w.main.get_by_role("link", name="Контуры", exact=True).click()
             expect(page.locator(".canvas svg image")).to_be_visible()
             w.draw(ring_of(w.truth("final-3")))
             w.save()

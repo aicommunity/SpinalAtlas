@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { put, type Job, type ResultMap, type Section } from '../api';
 import { day, useT } from '../i18n';
 import { useSession } from '../session';
@@ -12,11 +13,13 @@ export function ConclusionCard({ job, map, section, onDone }: { job: Job; map: R
   const { ok, fail } = useNotice();
   const now = section.conclusion, mine = now?.job === job.id;
   const [open, setOpen] = useState(false);
+  const card = useRef<HTMLElement>(null), called = useLocation().hash === '#conclusion';
+  useEffect(() => { if (called) card.current?.scrollIntoView({ block: 'center' }); }, [called]); // шаг «Заключение» на странице среза ведёт прямо сюда
   const [level, setLevel] = useState(mine ? now!.level : map.level.refused ? '' : map.level.best_segment);
   const [note, setNote] = useState(mine ? now!.note : '');
   const send = (body: object, text: string) => put(`/sections/${section.id}/conclusion`, { ...body, base: section.conclusion_revision ?? 0 }).then(() => { ok(text); setOpen(false); onDone(); }, fail);
   if (job.extra.repeat_of) return null;
-  return <section className={mine ? 'card card-on conclusion' : 'card conclusion'}><div className="conclusion-head"><h2>{t('conclusion.title')}</h2>
+  return <section ref={card} className={mine ? 'card card-on conclusion' : 'card conclusion'}><div className="conclusion-head"><h2>{t('conclusion.title')}</h2>
     {can('researcher') && !open && <div className="actions"><Button kind={mine ? 'plain' : 'main'} onClick={() => setOpen(true)}>{t(mine ? 'conclusion.change' : 'conclusion.accept')}</Button>{mine && <Button kind="quiet" onClick={() => void send({}, t('conclusion.taken'))}>{t('conclusion.take')}</Button>}</div>}</div>
     {!open && (mine ? <p><strong>{t('conclusion.level', { level: now!.level })}</strong>{now!.note && <> — {now!.note}</>}<br /><span className="hint">{[now!.author, day(now!.updated_at)].join(', ')}</span></p>
       : <p className="hint">{t(now ? 'conclusion.other' : 'conclusion.none')}</p>)}

@@ -273,7 +273,7 @@ async def delete(request: Request, job_id: str, user: dict = Depends(researcher)
     j = await st.queue.call("GET", f"/jobs/{job_id}")
     s = next((q for q in st.sections.all() if q["id"] == j["section"]), None)
     if s and s["conclusion"] and s["conclusion"]["job"] == job_id:
-        raise HTTPException(409, "этот результат принят: сначала отзовите заключение по срезу")
+        raise HTTPException(409, "эта карта принята: сначала отзовите заключение по срезу")
     await st.queue.call("DELETE", f"/jobs/{job_id}")
 
 

@@ -68,6 +68,24 @@ function Picture({ section, map }: { section: Section; map?: ResultMap | null })
     {shapes.map((r, i) => r.side * v.k > 15 && <text key={i} x={r.at[0]} y={r.at[1]} fontSize={13 / v.k} className="region-name">{r.name}</text>)}</>}</Canvas>;
 }
 
+/** Ход работы со срезом: что уже есть, кто это сделал и на каком шаге остановились. На NeuN сначала ищут нейроны: по ним находят контуры. */
+function Steps({ s, jobs, last }: { s: Section; jobs?: Job[]; last?: Job }) {
+  const t = useT();
+  const open = (kind: string) => !!jobs?.some((j) => j.type.startsWith(kind) && ['waiting', 'queued', 'running'].includes(j.state));
+  const cells = jobs?.find((j) => j.type === 'cells.segment' && j.state === 'done'), stain = t(`stain.${s.stain}` as Key), neun = s.stain === 'neun';
+  type Step = { key: Key; to?: string; text: string; done: boolean };
+  const neurons: Step = { key: 'step.cells', to: `/sections/${s.id}/points`, done: s.has_points || !!cells, text: s.has_points ? t('step.cellsOwn') : open('cells.') ? t('step.cellsOpen') : cells ? t('step.cellsFound', { n: num(Number(cells.result?.cells ?? 0)) }) : t('step.cellsNone') };
+  const steps: Step[] = [
+    { key: 'step.image', done: !!s.stain, text: !s.stain ? t('step.noStain') : s.um_per_px ? t('step.scale', { stain, v: num(s.um_per_px, 3) }) : t('step.noScale', { stain }) },
+    ...(neun ? [neurons] : []),
+    { key: 'step.contour', to: `/sections/${s.id}/gray`, done: s.has_gray || !!last, text: t(s.has_gray ? 'step.contourOwn' : last ? 'step.contourFound' : 'step.contourAuto') },
+    { key: 'step.compute', to: last && `/jobs/${last.id}`, done: !!last, text: open('section.') ? t('step.mapOpen') : last ? (last.result?.refused ? t('work.refused') : t('work.level', { level: String(last.result?.level ?? '?') })) : t('step.mapNone') },
+    { key: 'step.accept', to: s.conclusion ? `/jobs/${s.conclusion.job}#conclusion` : last && `/jobs/${last.id}#conclusion`, done: !!s.conclusion, text: s.conclusion ? t('step.accepted', { level: s.conclusion.level }) : t('step.acceptNone') }];
+  const now = steps.findIndex((q) => !q.done);
+  return <ol className="path path-section" aria-label={t('section.steps')}>{steps.map((q, i) => <li key={q.key} className={q.done ? 'path-done' : i === now ? 'path-now' : ''} aria-current={i === now ? 'step' : undefined}><strong>{i + 1}. {q.to ? <Link to={q.to}>{t(q.key)}</Link> : t(q.key)}</strong><span>{q.text}</span></li>)}
+    {s.stain === 'myelin' && <li className="path-off" title={t('step.cellsMyelinWhy')}><strong>{t('step.cells')}</strong><span>{t('step.cellsMyelin')}</span></li>}</ol>;
+}
+
 export function SectionPage() {
   const { id = '' } = useParams();
   const t = useT();
@@ -87,12 +105,7 @@ export function SectionPage() {
   return <Loaded state={section}>{(s) => <Page work title={s.name} trail={trail} actions={<>{last && <Link className="btn btn-main" to={`/jobs/${last.id}`}>{t('section.openMap')}</Link>}{can('researcher') && <>
       <Button onClick={() => { setDraft(meta(s)); setOpen('edit'); }}>{t('section.edit')}</Button>
       <Button kind={last ? 'plain' : 'main'} onClick={() => setOpen('process')}>{t('section.process')}</Button></>}</>}>
-    <ol className="path path-section" aria-label={t('section.steps')}>
-      <li className={s.stain ? 'path-done' : 'path-part'}><strong>{t('step.image')}</strong><span>{s.stain ? t(`stain.${s.stain}` as Key) : t('step.noStain')}</span></li>
-      <li className={s.has_gray ? 'path-done' : 'path-part'}><strong><Link to={`/sections/${id}/gray`}>{t('step.contour')}</Link></strong><span>{t(s.has_gray ? 'step.contourOwn' : 'step.contourAuto')}</span></li>
-      <li className={last ? 'path-done' : ''}><strong>{last ? <Link to={`/jobs/${last.id}`}>{t('step.compute')}</Link> : t('step.compute')}</strong><span>{last ? (last.result?.refused ? t('work.refused') : t('work.level', { level: String(last.result?.level ?? '?') })) : t('work.none')}</span></li>
-      <li className={s.conclusion ? 'path-done' : ''}><strong>{s.conclusion ? <Link to={`/jobs/${s.conclusion.job}`}>{t('step.accept')}</Link> : t('step.accept')}</strong><span>{s.conclusion ? t('conclusion.level', { level: s.conclusion.level }) : t('step.acceptNone')}</span></li>
-    </ol>
+    <Steps s={s} jobs={jobs.data} last={last} />
     {inputs.data?.stale && inputs.data.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.data.stale) })}</p>}
     <Workspace kind="whole" canvas={<Picture section={s} map={last ? map.data : null} />}>
         <dl className="facts">
@@ -104,12 +117,10 @@ export function SectionPage() {
           <dt>{t('section.by')}</dt><dd>{s.created_by}</dd>
         </dl>
         {s.note && <p className="note">{s.note}</p>}
-        <h2>{t('section.markup')}</h2>
+        {s.stain === 'neun' && <><h2>{t('section.markup')}</h2>
         <ul className="plain">
-          <li><Link to={`/sections/${id}/gray`}>{t('section.gray')}</Link> <span className="hint">{s.has_gray ? t('section.has') : t('section.hasNot')}</span></li>
-          {s.stain !== 'myelin' && <li><Link to={`/sections/${id}/points`}>{t('section.points')}</Link> <span className="hint">{s.has_points ? t('section.has') : t('section.hasNot')}</span></li>}
-          {s.stain === 'neun' && <li><Link to={`/sections/${id}/control`}>{t('control.title')}</Link> <span className="hint">{s.has_control ? t('section.has') : t('section.hasNot')}</span></li>}
-        </ul>
+          <li><Link to={`/sections/${id}/control`}>{t('control.title')}</Link> <span className="hint">{s.has_control ? t('section.has') : t('section.hasNot')}</span></li>
+        </ul></>}
     </Workspace>
     <h2>{t('section.jobs')}</h2><p className="hint">{t('section.jobsHint')}</p>
     <Loaded state={jobs}>{(all) => all.length ? <JobTable jobs={all} bare /> : <p className="empty">{t('section.noJobs')}</p>}</Loaded>
