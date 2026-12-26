@@ -109,6 +109,8 @@ def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True) -> dic
     p = np.mean(list(by_side.values()), 0)
     seg = level.by_segment(p, ids)
     best, mass = _best(seg)
+    if trust and mass < cfg["min_mass"] and not cfg.get("limit") and measure == "iou_stretch" and (z := level.zone(seg)):
+        extra["zone"] = z
     return {"extra": extra, "ids": ids, "p": p, "segments": seg, "best_segment": best, "mass_within_1": mass, "refused": mass < cfg["min_mass"] or not trust,
             "sides": {k: max((s := level.by_segment(v, ids)), key=s.get) for k, v in by_side.items()},
             "shape_only": level.by_segment(np.mean(list(shape_only.values()), 0), ids), "calibration": cal | ({"measure": measure} if measure != "iou_shape" else {})}
@@ -143,6 +145,10 @@ def turned(img: np.ndarray, quarter: int) -> np.ndarray:
 
 def feat(g, **p) -> dict:
     return {"type": "Feature", "geometry": mapping(g), "properties": p}
+
+
+def zoned(level_result: dict) -> str:
+    return f", отдел {level_result['zone']['name']}" if level_result.get("zone") else ""
 
 
 def told(cfg: dict, hint: int, doubts: list[str] | None = None) -> dict:
@@ -254,7 +260,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         res["auto_contour_dice"] = float(2 * (a & s["gm"]).sum() / (a.sum() + s["gm"].sum())) if a is not None else None
     io.write_json(out / "result.json", res)
     page = report.build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, {i: at[i] for i in traced})
-    text = (f"сегмент: {'отказ' if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
+    text = (f"сегмент: {'отказ' + zoned(lev['extra']) if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
             + ", ".join(f"{i} {prob[i]:.0%}" for i in traced) + f"\nуверенная часть карты: {res['sure_share']:.0%}")
     say(1.0, "Готово")
     return {"report": str(page), "text": text, "out": str(out), "result": res}

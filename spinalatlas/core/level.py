@@ -160,6 +160,18 @@ def by_segment(p: np.ndarray, ids: list[str]) -> dict[str, float]:
     return out
 
 
+def zone(prob: dict[str, float], least: float = 0.7) -> dict | None:
+    """Отдел, на который приходится почти вся вероятность: сегменты внутри него бывают неразличимы, а сам он узнаётся. У другого атласа отделы не заданы."""
+    names, found = list(prob), []
+    for a, b in load_calibration("zones"):
+        if a in prob and b in prob:
+            found.append((sum(prob[s] for s in names[names.index(a):names.index(b) + 1]), a, b))
+    if not found or max(found)[0] < least:
+        return None
+    mass, a, b = max(found)
+    return {"name": f"{a}–{b}", "mass": float(mass)}
+
+
 def fraction_likelihood(query: np.ndarray, ref: np.ndarray, log_sd: float) -> np.ndarray:
     """Мягкое ограничение по доле серого вещества: строки — срезы, столбцы — позиции атласа."""
     return np.exp(-0.5 * (np.log(np.asarray(query, float)[:, None] / ref[None]) / log_sd) ** 2)

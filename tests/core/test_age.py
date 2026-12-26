@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from shapely.affinity import scale
 
-from spinalatlas.core import atlas, compare, io, level, pipeline, report, synthetic
+from spinalatlas.core import atlas, compare, io, level, pipeline, report, segments, synthetic
 from spinalatlas.core.paths import init_workspace, use_workspace
 from spinalatlas.tasks.builtin import AGE_NOTES, MyelinParams, NeuronParams
 
@@ -76,7 +76,17 @@ def test_age_goes_from_the_task_to_the_report(tmp_path):
     assert "Возраст учтён: взрослое животное" in page("adult") and "Возраст животного не указан" in page("none")
 
 
+def test_zone_is_named_when_the_segment_is_not():
+    """В грудном отделе сегменты неразличимы, но сам отдел виден."""
+    refused = [q for i in REF if i.split("_")[0] in ("T5", "T6", "T7", "T8", "T9", "T10") and (q := estimate(cat(i), age="adult"))["refused"]]
+    assert refused and all(q["extra"]["zone"]["name"] == "T2–L3" and q["extra"]["zone"]["mass"] >= 0.7 for q in refused)
+    assert "zone" not in estimate(cat("L4_M"), age="adult")["extra"]
+    p = dict.fromkeys(segments.SEGMENTS, 0.0)
+    assert level.zone({**p, "L3": 0.5, "L4": 0.5}) is None and level.zone({**p, "C8": 0.4, "T1": 0.35, "T2": 0.25}) == {"name": "C5–T1", "mass": pytest.approx(0.75)}
+    assert level.zone({"Ш1": 0.9, "Г1": 0.1}) is None  # у другого атласа отделы не заданы
+
+
 def test_new_fields_do_not_spoil_the_repeat_of_an_old_result():
     old = {"level": {"best_segment": "L4"}, "sure_share": 0.5}
-    assert compare._numbers(old) == compare._numbers({**old, "atlas": {"id": "x"}, "level": {"best_segment": "L4", "age": {"seems": "young"}}})
+    assert compare._numbers(old) == compare._numbers({**old, "atlas": {"id": "x"}, "level": {"best_segment": "L4", "age": {"seems": "young"}, "zone": {"name": "T2–L3"}}})
     assert compare._numbers(old) != compare._numbers({**old, "level": {"best_segment": "L5"}})

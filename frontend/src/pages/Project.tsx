@@ -27,7 +27,7 @@ export function WorkMark({ work }: { work: Work | null }) {
   if (work.failed) return <span className="mark mark-failed" title={work.failed.error}>{t('work.failed')}</span>;
   if (!work.done) return <span className="mark mark-waiting">{t('work.none')}</span>;
   const old = work.done.stale && work.done.stale.length > 0 && <span className="mark mark-waiting" title={staleText(t, work.done.stale)}>{t('stale.mark')}</span>;
-  return <>{work.done.result?.refused ? <span className="mark mark-queued">{t('work.refused')}</span> : <span className="mark mark-done">{t('work.level', { level: String(work.done.result?.level ?? '?') })}</span>} {old}</>;
+  return <>{work.done.result?.refused ? <span className="mark mark-queued">{work.done.result.zone ? t('work.zone', { v: String(work.done.result.zone) }) : t('work.refused')}</span> : <span className="mark mark-done">{t('work.level', { level: String(work.done.result?.level ?? '?') })}</span>} {old}</>;
 }
 
 /** Путь от снимков до выводов: сколько срезов прошло каждый шаг. */

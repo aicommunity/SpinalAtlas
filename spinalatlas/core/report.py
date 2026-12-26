@@ -133,7 +133,9 @@ def build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, at) -> st
     pct = lambda v: f"{100 * v:.0f} %"
     L = res["level"]
     if L["refused"]:
-        verdict = f"Сегмент уверенно не определён. Вероятнее других {L['best_segment']}, но на него и соседние сегменты приходится только {pct(L['mass_within_1'])}."
+        z = L.get("zone")
+        seen = f", но отдел виден: {z['name']} ({pct(z['mass'])})" if z else ""
+        verdict = f"Сегмент уверенно не определён{seen}. Вероятнее других {L['best_segment']}, но на него и соседние сегменты приходится только {pct(L['mass_within_1'])}."
     else:
         verdict = (f"Предварительный сегмент — {L['best_segment']} плюс-минус один. Модель даёт этому {pct(L['mass_within_1'])}, "
                    + ("на другой кошке такие проценты в среднем сбывались, см. ограничения." if "promised_within_1" in L["calibration"] else "но на проверочных срезах такие оценки оправдывались слабее, см. ограничения."))

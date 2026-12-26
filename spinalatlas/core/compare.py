@@ -22,8 +22,8 @@ def _files(run: Path) -> dict[str, str]:
 
 
 def _numbers(r: dict) -> dict:
-    """Результат без сведений, которых прежние сборки не записывали: по какому атласу он сделан и на какой возраст похож срез."""
-    return {**{k: v for k, v in r.items() if k != "atlas"}, "level": {k: v for k, v in (r.get("level") or {}).items() if k != "age"}}
+    """Результат без сведений, которых прежние сборки не записывали: по какому атласу он сделан на какой возраст похож срез и какой это отдел."""
+    return {**{k: v for k, v in r.items() if k != "atlas"}, "level": {k: v for k, v in (r.get("level") or {}).items() if k not in ("age", "zone")}}
 
 
 def _level(r: dict) -> dict:

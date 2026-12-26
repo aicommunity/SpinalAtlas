@@ -11,7 +11,7 @@ import numpy as np
 from shapely.geometry import Polygon, mapping
 
 from . import assign, atlas, harnie, io, level, measure, neurons, orient, regions, register, report, segment, segments
-from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, silent, told
+from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, silent, told, zoned
 
 OUT = "вне серого вещества"
 
@@ -161,7 +161,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
            "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, "regions": table, **size, **told(cfg, hint)}
     io.write_json(out / "result.json", res)
     page = _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm)
-    text = (f"сегмент: {'отказ' if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
+    text = (f"сегмент: {'отказ' + zoned(lev['extra']) if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
             + ", ".join(f"{i} {w:.0%}" for i, w in zip(traced, weights))
             + f"\nнейронов: {len(rows)}, в сером веществе {len(inside)}, метка уверенная у {res['sure_share']:.0%}")
     if auto_dice is not None:
@@ -203,7 +203,7 @@ def _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm) -> str:
                     f"изгиб сверх аффинного: медиана {100 * max(k['bend_median'] for k in q):.1f} %, наибольший {100 * max(k['bend_max'] for k in q):.0f} % ширины половины.</figcaption></figure>")
     notes = "".join(f"<li>{escape(n)}" for n in cfg["notes"])
     said = report.told(res)
-    head = (f"Предварительный сегмент — {L['best_segment']} плюс-минус один." if not L["refused"] else f"Сегмент уверенно не определён, ближе всего {L['best_segment']}.")
+    head = (f"Предварительный сегмент — {L['best_segment']} плюс-минус один." if not L["refused"] else f"Сегмент уверенно не определён{zoned(L)}, ближе всего {L['best_segment']}.")
     html = f"""<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(cfg['id'])}: нейроны по пластинам</title>
 <style>body{{font:16px/1.5 "Segoe UI",sans-serif;color:#222;background:#fff;max-width:1160px;margin:0 auto;padding:24px 16px}}h1{{font-size:26px;margin:0 0 4px}}h2{{font-size:19px;margin:34px 0 8px}}.lead{{font-size:18px}}
 img{{width:100%;height:auto;display:block;border:1px solid #ddd}}figure{{margin:0 0 14px}}figcaption{{font-size:14px;color:#444;margin-top:6px}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:5px 18px 5px 0;border-bottom:1px solid #e3e3e3}}

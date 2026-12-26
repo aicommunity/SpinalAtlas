@@ -85,7 +85,7 @@ function Steps({ s, jobs, last }: { s: Section; jobs?: Job[]; last?: Job }) {
     { key: 'step.image', done: !!s.stain, text: !s.stain ? t('step.noStain') : s.um_per_px ? t('step.scale', { stain, v: num(s.um_per_px, 3) }) : t('step.noScale', { stain }) },
     ...(neun ? [neurons] : []),
     { key: 'step.contour', to: `/sections/${s.id}/gray`, done: s.has_gray || !!last, text: t(s.has_gray ? 'step.contourOwn' : last ? 'step.contourFound' : 'step.contourAuto') },
-    { key: 'step.compute', to: last && `/jobs/${last.id}`, done: !!last, text: open('section.') ? t('step.mapOpen') : last ? (last.result?.refused ? t('work.refused') : t('work.level', { level: String(last.result?.level ?? '?') })) : t('step.mapNone') },
+    { key: 'step.compute', to: last && `/jobs/${last.id}`, done: !!last, text: open('section.') ? t('step.mapOpen') : last ? (last.result?.refused ? (last.result.zone ? t('work.zone', { v: String(last.result.zone) }) : t('work.refused')) : t('work.level', { level: String(last.result?.level ?? '?') })) : t('step.mapNone') },
     { key: 'step.accept', to: s.conclusion ? `/jobs/${s.conclusion.job}#conclusion` : last && `/jobs/${last.id}#conclusion`, done: !!s.conclusion, text: s.conclusion ? t('step.accepted', { level: s.conclusion.level }) : t('step.acceptNone') }];
   const now = steps.findIndex((q) => !q.done);
   return <ol className="path path-section" aria-label={t('section.steps')}>{steps.map((q, i) => <li key={q.key} className={q.done ? 'path-done' : i === now ? 'path-now' : ''} aria-current={i === now ? 'step' : undefined}><strong>{i + 1}. {q.to ? <Link to={q.to}>{t(q.key)}</Link> : t(q.key)}</strong><span>{q.text}</span></li>)}

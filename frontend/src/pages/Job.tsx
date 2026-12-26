@@ -54,7 +54,7 @@ function SectionResult({ job, section, fix, setFix, reload }: { job: Job; sectio
   const go = useNavigate();
   const rest = others.data?.filter((j) => j.id !== job.id && j.type.startsWith('section.')) ?? [];
   return <Loaded state={map}>{(m) => { const L = m.level; return <>
-    <p className="verdict"><strong>{L.refused ? t('work.refused') : t('work.level', { level: L.best_segment })}</strong> <span className="hint">{t(L.refused ? 'result.refused' : 'result.mass', { level: L.best_segment, p: percent(L.mass_within_1), sure: percent(m.sure_share) })}{m.count != null && `, ${t('result.neurons', { n: m.count })}`}</span></p>
+    <p className="verdict"><strong>{L.refused ? (L.zone ? t('result.zone', { v: L.zone.name, p: percent(L.zone.mass) }) : t('work.refused')) : t('work.level', { level: L.best_segment })}</strong> <span className="hint">{t(L.refused ? 'result.refused' : 'result.mass', { level: L.best_segment, p: percent(L.mass_within_1), sure: percent(m.sure_share) })}{m.count != null && `, ${t('result.neurons', { n: m.count })}`}</span></p>
     <Warnings map={m} species={section.species} inputs={inputs.data} onFix={can('researcher') ? () => setFix(true) : undefined} />
     <div className="tabs" role="tablist">{(['map', 'report', 'files'] as const).map((k) => <button type="button" key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'tab tab-on' : 'tab'} onClick={() => setTab(k)}>{t(`result.tab.${k}` as Key)}</button>)}
       <span className="grow" /><Button small onClick={() => setFigure(true)}>{t('figure.open')}</Button>
