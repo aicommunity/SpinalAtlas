@@ -20,6 +20,15 @@ def made(position="L6_M", **more):
             "positions": {position: {"pools": [{"muscle": "m. ficta", "group": "I", "cells": 7, "at": at, "rings": [ring]}], "groups": [{"group": "I", "cells": 7, "rings": [ring]}], "regions": [{"name": "IX", "ring": ring}]}}, **more}
 
 
+def spread(position="L6_M"):
+    """Тот же источник, но с разбросом между животными: ядро меньше, вокруг него полная область, и доля животных."""
+    d = made(position, id="made-spread", title="Пулы с разбросом")
+    p = d["positions"][position]["pools"][0]
+    ring = Polygon(p["rings"][0])
+    p |= {"wide": p["rings"], "rings": [np.round(np.array(ring.buffer(-0.06).exterior.coords), 3).tolist()], "chance": 0.68}
+    return d
+
+
 def send(c, data, name="источник.json"):  # noqa: F811
     return c.post(f"{A}/sources", files={"file": (name, data if isinstance(data, bytes) else json.dumps(data).encode(), "application/json")})
 
@@ -52,6 +61,14 @@ def test_pools_lie_on_a_finished_map(live, ws):  # noqa: F811
     for p in here["pools"]:
         q = Polygon(p["rings"][0]).buffer(0)
         assert max(q.intersection(n).area / q.union(n).area for n in nine) > 0.9  # пул лёг туда же, куда та же пластина атласа
+    assert here["pools"][0]["chance"] is None and here["pools"][0]["wide"] == []  # файл без разброса читается как прежде
+    assert send(c, spread()).status_code == 201
+    for p in c.get(f"{A}/jobs/{j['id']}/sources").json()["levels"]["L6_M"]["made-spread"]["pools"]:
+        core, wide = (Polygon(p[k][0]).buffer(0) for k in ("rings", "wide"))
+        assert p["chance"] == 0.68 and core.area < 0.9 * wide.area and core.difference(wide.buffer(2)).is_empty
+    bad = spread()
+    bad["positions"]["L6_M"]["pools"][0]["chance"] = 68
+    assert send(c, bad).status_code == 422  # доля, а не проценты
     other = next(k for k in got["levels"] if k != "L6_M")
     assert got["levels"][other] == {}  # про другой уровень источник молчит
 

@@ -33,8 +33,10 @@ class Pool(_Strict):
     muscle: str = Field(..., max_length=120)
     group: str = Field("", max_length=20)
     cells: int = Field(0, ge=0)  # сколько мотонейронов снято с рисунков
+    chance: Optional[float] = Field(None, ge=0, le=1)  # у какой доли животных пул есть на этом уровне
     at: tuple[float, float]
-    rings: list[Ring] = Field(..., min_length=1, max_length=20)
+    rings: list[Ring] = Field(..., min_length=1, max_length=20)  # ядро: где лежит основная часть клеток
+    wide: list[Ring] = Field(default_factory=list, max_length=20)  # с учётом различий между животными
     points: Ring = Field(default_factory=list, max_length=5000)
 
 
@@ -156,27 +158,28 @@ class Sources:
                 q = d["positions"][c]
                 for kind, items in (("pools", q["pools"]), ("groups", q["groups"]), ("regions", q["regions"])):
                     for n, v in enumerate(items):
-                        for ring in v.get("rings") or [v["ring"]]:
-                            slots.append((d["id"], kind, n, len(flat), len(ring)))
-                            flat += ring
+                        for part in ("rings", "wide"):
+                            for ring in v.get(part) or ([v["ring"]] if "ring" in v and part == "rings" else []):
+                                slots.append((d["id"], kind, n, part, len(flat), len(ring)))
+                                flat += ring
             if not flat:
                 continue
             xy = np.array(flat, float)
             for side, (a, b) in sides.items():
                 a, keep = np.unique(a.round(4), axis=0, return_index=True)
                 px = np.round(RBFInterpolator(a, b[keep], kernel="thin_plate_spline", neighbors=min(60, len(a)))(xy), 1).tolist()
-                rings: dict[tuple, list] = {}
-                for sid, kind, n, start, size in slots:
-                    rings.setdefault((sid, kind, n), []).append(px[start:start + size])
+                rings: dict[tuple, dict[str, list]] = {}
+                for sid, kind, n, part, start, size in slots:
+                    rings.setdefault((sid, kind, n), {}).setdefault(part, []).append(px[start:start + size])
                 for (sid, kind, n), r in rings.items():
                     d = next(q for q in found if q["id"] == sid)
                     v = d["positions"][c][kind][n]
-                    row = {"side": side, "rings": r}
+                    row = {"side": side, "rings": r["rings"]}
                     if kind == "regions":
                         row |= {"name": v["name"], "color": COLORS.get(v["name"], "#888888")}
                     else:
                         row |= {"group": v["group"], "cells": v["cells"], "color": (d["groups"].get(v["group"]) or {}).get("color", "#c0392b")}
                         if kind == "pools":
-                            row |= {"muscle": v["muscle"], "title": d["muscles"].get(v["muscle"], v["muscle"])}
+                            row |= {"muscle": v["muscle"], "title": d["muscles"].get(v["muscle"], v["muscle"]), "wide": r.get("wide", []), "chance": v.get("chance")}
                     out["levels"][c].setdefault(sid, {}).setdefault(kind, []).append(row)
         return out

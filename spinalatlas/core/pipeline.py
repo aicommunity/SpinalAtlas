@@ -101,7 +101,7 @@ def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True) -> dic
         by_side = {k: np.where(allowed, v, 0) / v[allowed].sum() for k, v in by_side.items()}
     whole = float(np.mean([q["fraction"] for q in sides.values()]))
     if age is not None and trust and measure == "iou_stretch" and np.isfinite(whole):
-        looks = level.seems(np.mean(list(shape_only.values()), 0) * allowed, whole, frac)
+        looks = level.seems(np.mean(list(shape_only.values()), 0) * allowed, whole, frac, age)
         if looks != (age or "adult"):
             extra["age"] = {"seems": looks}
     if age:

@@ -47,6 +47,15 @@ def test_known_age_helps_and_a_wrong_one_is_noticed(position):
     assert estimate(cat(position), age="young")["extra"]["age"]["seems"] == "adult"
 
 
+def test_kitten_is_not_doubted_without_a_margin():
+    """Поясничный срез котёнка похож на крестцовый взрослой кошки: небольшого перевеса мало, чтобы спорить с человеком."""
+    ages, ref = level.load_ages(), np.array([0.5])
+    middle = lambda more: 1 / (1 + np.exp(-(ages["young"]["log_shift"] / 2 - np.log(more) * ages["adult"]["log_sd"] ** 2 / ages["young"]["log_shift"])))  # здесь взрослое правдоподобнее в more раз
+    seems = lambda more, given: level.seems(np.ones(1), middle(more), ref, given)
+    assert seems(2, "young") == "young" and seems(2, "") == seems(2, "adult") == "adult"  # перевес есть, но мал
+    assert seems(level.GROWN * 1.1, "young") == "adult" and seems(0.9, "") == seems(0.9, "adult") == "young"
+
+
 def test_unknown_age_changes_nothing():
     old, new = estimate(REF["L5_M"]), estimate(REF["L5_M"], age="")
     assert np.array_equal(old["p"], new["p"]) and old["extra"] == new["extra"] == {}

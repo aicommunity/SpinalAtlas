@@ -94,7 +94,7 @@ export interface ResultMap {
 }
 /** Источник знаний: работа о пулах мотонейронов или второй атлас. */
 export interface Source { id: string; title: string; source: string; rights: string; about: string; check: string; species: string; age: KnownAge | null; groups: Record<string, { title: string; color: string }>; muscles: Record<string, string>; positions: string[]; pools: boolean; regions: boolean }
-export interface OnMapRow { side: string; rings: XY[][]; color: string; group?: string; muscle?: string; title?: string; cells?: number; name?: string }
+export interface OnMapRow { side: string; rings: XY[][]; color: string; group?: string; muscle?: string; title?: string; cells?: number; chance?: number | null; wide?: XY[][]; name?: string }
 export interface OnMap { sources: Source[]; moved: boolean; levels: Record<string, Record<string, { pools?: OnMapRow[]; groups?: OnMapRow[]; regions?: OnMapRow[] }>> }
 interface Two<V> { a: V; b: V }
 interface AreaRow { area: number | null; area_mm2: number | null; neurons: number | null; density_per_mm2: number | null }

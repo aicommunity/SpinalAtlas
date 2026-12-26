@@ -196,10 +196,19 @@ def load_ages() -> dict[str, dict]:
     return load_calibration("age")
 
 
-def seems(shape: np.ndarray, fraction: float, ref: np.ndarray) -> str:
-    """Какому возрасту больше подходит срез: при каком из них форма и доля серого вещества согласуются лучше."""
+GROWN = 3.0  # во столько раз «взрослое» должно быть правдоподобнее, чтобы спорить с указанным «котёнком»
+
+
+def seems(shape: np.ndarray, fraction: float, ref: np.ndarray, given: str = "") -> str:
+    """Какому возрасту больше подходит срез: при каком из них форма и доля серого вещества согласуются лучше.
+
+    Поясничный срез котёнка похож на крестцовый взрослой кошки, поэтому с указанным «котёнком» программа спорит только с запасом.
+    """
     ages = load_ages()
-    return max(ages, key=lambda a: float(shape @ age_likelihood([fraction], ref, **ages[a])[0]))
+    fits = {a: float(shape @ age_likelihood([fraction], ref, **ages[a])[0]) for a in ages}
+    if given == "young" and fits["adult"] < GROWN * fits["young"]:
+        return given
+    return max(fits, key=fits.get)
 
 
 def monotone_path(p: np.ndarray) -> np.ndarray:

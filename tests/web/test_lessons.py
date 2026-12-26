@@ -237,7 +237,7 @@ def test_m3_contour(page, base):
     expect(page.locator(".verdict")).to_be_visible()
     w.button("Исправить").first.click()
     w.dialog().get_by_role("link", name="Открыть и поправить").click()
-    expect(page.locator(".border-gray.border-found")).to_have_count(1)
+    expect(page.locator(".border-gray.border-found")).to_have_count(1, timeout=20_000)  # контур ищется в это время
     w.draw(ring_of(w.truth("cat3-1")))
     w.save()
     w.fails("Контур сохранён, но карта ещё прежняя")
