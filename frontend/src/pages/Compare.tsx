@@ -25,7 +25,7 @@ export function ComparePage() {
     const moved = (r: Comparison['regions'][number]) => Math.abs((r.a?.area ?? 0) - (r.b?.area ?? 0)) > 0.002 || (r.a?.neurons ?? 0) !== (r.b?.neurons ?? 0);
     const level = (k: 'a' | 'b') => { const q = diff.level[k]; return q.refused ? t('work.refused') : `${q.segment}, ${percent(q.mass_within_1 ?? 0)}`; };
     const same = diff.numbers;
-    const shown = (what: string, v: unknown) => (what === 'age_group' ? t(`age.${v === 'adult' || v === 'young' ? v : 'unknown'}`) : String(v ?? '—'));
+    const shown = (what: string, v: unknown) => (what === 'age_group' ? t(`age.${v === 'adult' || v === 'young' ? v : 'unknown'}`) : what === 'contour' ? t(v === 'net' || v === 'checked' ? `contour.${v}` : 'contour.rules') : String(v ?? '—'));
     return <Page title={t('compare.title')} trail={trail} wide>
       <div className="pair">{[0, 1].map((i) => <section key={i} className="card"><h2>{t(i ? 'compare.second' : 'compare.first')}: <Link to={`/jobs/${jobs[i].id}`}>{jobs[i].title}</Link></h2><p className="hint">{[day(jobs[i].created_at), jobs[i].created_by].join(', ')}</p><MiniMap map={maps[i]} section={sections[i]} /></section>)}</div>
       <h2>{t('compare.why')}</h2>

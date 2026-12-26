@@ -15,6 +15,7 @@ SpinalAtlas распространяется по лицензии MIT (файл
 
 | Что | Источник | Лицензия | Как поставляется |
 |---|---|---|---|
+| Сеть, проверяющая контур, `outline-1…3.onnx` | обучена авторами SpinalAtlas на рисунках по формам из трёх работ: Veshchitskii et al., 2022; Harnie et al., doi:10.5281/zenodo.15333383; Liang et al., SPARC 482, doi:10.26275/mwdy-ycay | CC BY 4.0, как у этих данных | входит в пакет; формы — `tools/outline_shapes.npz`, обучение — `spinalatlas/build/outline_train.py` |
 | StarDist `2D_versatile_he` | Schmidt U. et al., MICCAI 2018; Weigert M., Schmidt U., 2022 | BSD-3-Clause | входит в пакет, веса переведены в формат ONNX |
 | Cellpose-SAM `cpsam_v2` | Pachitariu M., Rariden M., Stringer C., 2025, doi:10.1101/2025.04.28.651001 | код и веса BSD-3-Clause; обучающие данные CC BY-NC | в пакет pip не входит и скачивается при первом расчёте; входит в установщик Full |
 

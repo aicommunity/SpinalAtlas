@@ -4,7 +4,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from . import outline
+from . import outline, outline_net
 
 
 def _disk(r: int) -> np.ndarray:
@@ -51,6 +51,8 @@ def _simple(small: np.ndarray, cord: np.ndarray | None = None) -> dict:
 
 
 NOT_BUTTERFLY = "Найденный контур мало похож на бабочку, поэтому сегмент не назван. Поправьте контур серого вещества"
+TWO_WAYS = "Два способа нашли серое вещество по-разному. Проверьте его контур"
+SAME, SURE = 0.90, 0.50  # ниже такого совпадения двух способов контур нужно проверить; какая доля карты канала должна лежать в одном месте
 CANAL_GUESSED = "Центральный канал на снимке не виден, его место рассчитано по серой спайке. Проверьте его"
 
 
@@ -87,18 +89,45 @@ def _automatic(small: np.ndarray, edge: np.ndarray | None = None) -> dict:
                                      "Проверьте окраску и поворот. Если снимок верный, обведите серое вещество вручную")
 
 
-def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None) -> dict:
+def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str) -> dict:
+    """Два способа рядом: порогами яркости и сетью. first — чей ответ берётся, пока он похож на бабочку; второй его заменяет, если не похож, и показывает места, где ответу верить нельзя."""
+    try:
+        old, error = _automatic(small, edge), None
+    except NotFound as e:
+        old, error = None, e
+    n = outline_net.find(small)
+    if n is not None and edge is not None:
+        n |= {"cord": edge, "gm": n["gm"] & edge}
+    j = outline.judge(n["gm"], n["cord"]) if n is not None else None
+    if not outline.good(j):
+        if old is None:
+            raise error
+        return old
+    whole = old is not None and NOT_BUTTERFLY not in old.get("doubts", [])
+    doubts = [TWO_WAYS] if whole and 2 * float((old["gm"] & n["gm"]).sum()) < SAME * float(old["gm"].sum() + n["gm"].sum()) else []
+    if whole and first == "rules":
+        return old | {"doubts": old.get("doubts", []) + doubts}
+    wide = outline.width(n["cord"])
+    at, seen = n["canal"], n["sure"] >= SURE and outline.in_place(n["canal"], j, wide)
+    if not seen:
+        found = outline.canal(small, n["gm"], j, wide)
+        at, seen = found or j["canal"], found is not None
+    return {"threshold": old["threshold"] if old else 0.0, "cord": n["cord"], "gm": n["gm"], "canal": at, "seen": seen, "doubts": doubts + ([] if seen else [CANAL_GUESSED])}
+
+
+def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None, how: str = "rules") -> dict:
     """Контуры на уменьшенном снимке. Радиусы заданы для ширины 1047 px.
 
     gray — край серого вещества, обведённый человеком, center — указанный им канал,
     edge — обведённый им край среза; всё в пикселях снимка. doubts — в чём программа не уверена.
+    how — чем искать: rules — порогами яркости, как в прежних сборках; checked — ими же, а сеть проверяет и заменяет, если бабочки не вышло; net — сетью, а пороги проверяют её.
     """
     f = width / img.shape[1]
     small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
     shape = small.shape[:2]
     cord = _filled(edge, f, shape) if edge is not None else None
     try:
-        own = _automatic(small, cord)
+        own = _automatic(small, cord) if how == "rules" else _by_both(small, cord, "net" if how == "net" else "rules")
     except NotFound:
         if gray is None:
             raise

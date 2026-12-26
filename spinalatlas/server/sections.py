@@ -16,6 +16,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..core import contour, io, neurons, pipeline
+from ..tasks.builtin import CONTOUR
 
 SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -174,7 +175,7 @@ class Sections:
         d = self.get(sid)
         img = pipeline.turned(io.imread(self.ws / d["image"]), d["quarter_turns"])
         if d["stain"] != "neun":
-            return {**contour.myelin(img), "quarter_turns": d["quarter_turns"]}
+            return {**contour.myelin(img, CONTOUR), "quarter_turns": d["quarter_turns"]}
         p = self.annotation(sid, "points")
         if p and not p.get("areas") and sum(q["sure"] for q in p["points"]) >= 20:
             xy = [[q["x"], q["y"]] for q in p["points"] if q["sure"]]

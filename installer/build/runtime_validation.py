@@ -71,6 +71,9 @@ def section() -> str:
     got = predict("L4_M", 3, workspace())["best_segment"]
     if got != "L4":
         raise RuntimeError(f"уровень {got} вместо L4")
+    from spinalatlas.core import outline_net, synthetic
+    if outline_net.find(synthetic.section("L4_M", "myelin", 3)[0]) is None:
+        raise RuntimeError("сеть, проверяющая контур, не нашла нарисованный срез")
     return "расчёт среза верен"
 
 

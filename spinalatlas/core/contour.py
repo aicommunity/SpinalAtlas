@@ -15,8 +15,8 @@ def _ring(mask: np.ndarray, k: float) -> list[list[float]]:
     return np.round(np.array(p.exterior.coords)[:-1], 1).tolist()
 
 
-def myelin(img: np.ndarray) -> dict:
-    s = segment.myelin(img)
+def myelin(img: np.ndarray, how: str = "rules") -> dict:
+    s = segment.myelin(img, how=how)
     k = s["scale"]
     return {"xy": _ring(s["gm"], k), "cord": _ring(s["cord"], k), "canal": None if s["canal"] is None else [round(v / k, 1) for v in s["canal"]]}
 

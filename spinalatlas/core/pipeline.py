@@ -176,7 +176,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     img = turned(io.imread(cfg["image"]), cfg.get("quarter_turns", 0))
     say(0.05, "Контуры среза и серого вещества")
     trace = json.loads(io.resolve(cfg["gray"]).read_text(encoding="utf-8")) if cfg.get("gray") else None
-    s = segment.myelin(img, gray=trace and trace["xy"], center=trace and trace.get("canal"), edge=trace and trace.get("cord"))
+    s = segment.myelin(img, gray=trace and trace["xy"], center=trace and trace.get("canal"), edge=trace and trace.get("cord"), how=cfg.get("contour", "rules"))
     k = s["scale"]
     ring = np.array(mask_polygon(s["gm"], k).exterior.coords)
     if s["canal"] is None:
@@ -254,7 +254,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
                      "by_side": lev["sides"], "segments": lev["segments"], "shape_only": lev["shape_only"], "positions": prob, "calibration": lev["calibration"], **lev["extra"]},
            "candidates": traced, "weights": weights, "probability_covered": total, "higher_but_not_traced": skipped,
            "label_codes": {n: i + 1 for i, n in enumerate(names)}, "sure_share": float(sure.sum() / inside.sum()), "regions": stats, **size}
-    res |= told(cfg, hint, s["doubts"])
+    res |= told(cfg, hint, s["doubts"]) | ({"contour": cfg["contour"]} if cfg.get("contour", "rules") != "rules" else {})
     if trace:
         a = s["auto"]
         res["auto_contour_dice"] = float(2 * (a & s["gm"]).sum() / (a.sum() + s["gm"].sum())) if a is not None else None

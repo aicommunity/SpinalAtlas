@@ -25,9 +25,10 @@ LEVEL_NOTE = ("Проверка на другой кошке (3D-модель Ha
 AGE_NOTES = {  # возраст меняет расчёт, поэтому и проверка у него своя
     "adult": ("Проверка с указанным возрастом, по одиночному срезу, ответ в пределах одного сегмента. Утолщения: на двух взрослых кошках набора SPARC верно 66 сечений из 70 (94 %), "
               "на третьей (3D-модель Harnie) 75 %. По всей длине мозга, вместе с грудным отделом, 57 %: там сегменты по форме неразличимы."),
-    "young": ("Для котят сегмент проверен мало, и возраст проверочных животных предположен. По одному срезу верный или соседний сегмент: на 71 срезе одного животного 79 % (без возраста 35 %), "
-              "на семи срезах другого 3 из 7, на семи кадрах разных животных 7 из 7. Хуже всего L5–L7. Если срезов несколько, рассчитайте их серией: на том же 71 срезе верных стало 93 %."),
+    "young": ("Для котят сегмент проверен на четырёх животных, по одному срезу. Верный или соседний сегмент: 14 дней — 92 % (без возраста 45 %), 21 день — 79 % (35 %), 35 дней — 68 % (69 %), "
+              "1 день — 3 из 7. L5 и L6 часто определяются на сегмент ниже. Если срезов несколько, рассчитайте их серией: верных станет 89–100 %, кроме однодневных."),
 }
+CONTOUR = "checked"  # чем искать контуры, если в задании это не сказано
 MEASURE = "iou_stretch"  # как сравнивается форма, если в задании это не сказано
 
 
@@ -81,6 +82,8 @@ class MyelinParams(LevelParams):
     quarter_turns: int = Field(0, **TURNS)
     age_group: Optional[Literal["adult", "young"]] = Field(None, title="Возраст животного", description="adult — взрослое, young — детёныш, у кошки примерно до полугода: "
                                                            "белого вещества у него меньше, чем в атласе взрослой кошки. Пусто — неизвестен, тогда доля серого вещества учитывается слабее")
+    contour: Optional[Literal["checked", "net", "rules"]] = Field(None, title="Чем искать контуры", description="rules — порогами яркости; checked — ими же, а нейросеть проверяет ответ и заменяет его, если бабочки не вышло; "
+                                                                 "net — нейросетью, а пороги проверяют её. Пусто — checked")
 
     def level(self) -> dict:
         return {**super().level(), "age": self.age_group or "", "validation": AGE_NOTES.get(self.age_group, LEVEL_NOTE)}
@@ -96,7 +99,7 @@ def run_myelin(p: MyelinParams, ctx: Context) -> dict:
     from ..core import pipeline
     r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "myelin", "um_per_px": p.um_per_px,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
-                             "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "note": p.note, "name_atlas": True}, ctx.out, ctx.say)
+                             "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "note": p.note, "name_atlas": True, "contour": p.contour or CONTOUR}, ctx.out, ctx.say)
     print(r["text"])
     lev = r["result"]["level"]
     return {"report": "report.html", "text": r["text"], "level": lev["best_segment"], "refused": lev["refused"], "sure_share": r["result"]["sure_share"], **_said(r["result"])}

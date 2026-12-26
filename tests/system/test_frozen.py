@@ -15,6 +15,7 @@ from spinalatlas.orchestrator import secrets as tok
 from spinalatlas.orchestrator.store import Queue
 from spinalatlas.server.app import create_app
 from spinalatlas.service.settings import Settings
+from spinalatlas.tasks.builtin import CONTOUR
 from spinalatlas.worker.agent import Agent
 from tests.system.test_server import png, upload
 from tests.system.test_worker import Server, wait
@@ -127,12 +128,16 @@ def test_repeat_is_exact_after_any_edits(live, ws):
 
     again = [c.post(f"{A}/jobs/{j['id']}/repeat").json() for j in (first, second)]
     assert again[0]["params"]["measure"] == "iou_stretch"  # какой мерой считали, узнаётся из результата, а не из нынешнего умолчания
+    assert again[0]["params"]["contour"] == CONTOUR
     third = go()
     for j, r in zip((first, second), again):
         finished(c, r["id"])
         q = c.get(f"{A}/jobs/{r['id']}/inputs").json()
         assert q["repeat_of"] == j["id"] and q["repeat"]["same"] and q["repeat"]["numbers"], q["repeat"]["files"]
     finished(c, third)
+    made = ws / "runs" / first["id"] / "result.json"  # расчёт прежней сборки: про контуры в нём ничего не сказано
+    made.write_text(json.dumps({k: v for k, v in json.loads(made.read_text(encoding="utf-8")).items() if k != "contour"}), encoding="utf-8")
+    assert c.post(f"{A}/jobs/{first['id']}/repeat").json()["params"]["contour"] == "rules"
     d = c.get(f"{A}/compare/{second['id']}/{third}").json()
     assert not d["numbers"] and d["inputs"] == ["atlas", "gray"] and d["params"] == []
     assert next(q for q in d["regions"] if q["name"] == "II")["b"] is None
