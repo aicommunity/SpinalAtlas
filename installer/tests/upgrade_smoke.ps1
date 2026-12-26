@@ -68,10 +68,18 @@ try {
         Check ((Get-FileHash (Join-Path $ws "runs\$($first.id)\result.json")).Hash -eq $before.Hash) 'прежний результат не изменён'
         $m = Get-Json "$($a.url)/jobs/$($first.id)/map"
         Check ($m.level.best_segment -eq $first.result.level) "прежняя карта открывается, уровень $($m.level.best_segment)"
+        # Способ расчёта между сборками может меняться, поэтому числа сверяются на точном повторе, а новый расчёт должен назвать тот же сегмент
+        $r = Done $a.url (Post "$($a.url)/jobs/$($first.id)/repeat" @{}).id
+        Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.numbers) 'точный повтор прежнего расчёта дал те же числа'
         $again = Done $a.url (Post "$($a.url)/jobs/$($first.id)/again" @{}).id
-        Check ($again.result.level -eq $first.result.level -and $again.result.sure_share -eq $first.result.sure_share) 'пересчёт в новой сборке дал те же числа'
+        Check ($again.result.level -eq $first.result.level) "новый расчёт назвал тот же сегмент: $($again.result.level)"
         $r = Done $a.url (Post "$($a.url)/jobs/$($again.id)/repeat" @{}).id
         Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.same) 'повтор совпал до байта'
+        $body = [Text.Encoding]::UTF8.GetBytes((@{ name = 'К12'; animal = 'К12'; age_group = 'adult' } | ConvertTo-Json))
+        Invoke-WebRequest "$($a.url)/projects/$($q.project)" -UseBasicParsing -Method Put -ContentType 'application/json; charset=utf-8' -Body $body | Out-Null
+        Check (@((Get-Json "$($a.url)/jobs/$($again.id)/inputs").stale)[0].what -eq 'age_group') 'после выбора возраста карта помечена устаревшей'
+        $aged = Done $a.url (Post "$($a.url)/jobs/$($again.id)/again" @{}).id
+        Check ($aged.params.age_group -eq 'adult' -and $aged.result.level -eq $first.result.level) 'возраст вошёл в новый расчёт'
         Post "$($a.url)/learn/units/m1_first/begin" @{} | Out-Null
         $end = (Get-Date).AddSeconds(120); do { Start-Sleep 1; $t = Get-Json "$($a.url)/learn/training" } while ($t.state -in 'starting', 'preparing' -and (Get-Date) -lt $end)
         Check ($t.state -eq 'ready') 'учебная копия запускается'

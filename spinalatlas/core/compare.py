@@ -21,6 +21,11 @@ def _files(run: Path) -> dict[str, str]:
             if p.is_file() and p.name not in ABOUT and "inputs" not in p.relative_to(run).parts[:-1]}
 
 
+def _numbers(r: dict) -> dict:
+    """Результат без сведений, которых прежние сборки не записывали: по какому атласу он сделан и на какой возраст похож срез."""
+    return {**{k: v for k, v in r.items() if k != "atlas"}, "level": {k: v for k, v in (r.get("level") or {}).items() if k != "age"}}
+
+
 def _level(r: dict) -> dict:
     q = r.get("level") or {}
     return {"segment": q.get("best_segment"), "refused": q.get("refused"), "mass_within_1": q.get("mass_within_1"), "candidates": list(r.get("candidates") or [])}
@@ -48,7 +53,7 @@ def compare(a: Path, b: Path) -> dict:
     ra, rb = _json(a / "result.json"), _json(b / "result.json")
     ia, ib = _json(a / "inputs.json"), _json(b / "inputs.json")
     x, y = _areas(ra), _areas(rb)
-    return {"same": fa == fb, "numbers": ra == rb, "files": [k for k in sorted(set(fa) | set(fb)) if fa.get(k) != fb.get(k)],
+    return {"same": fa == fb, "numbers": _numbers(ra) == _numbers(rb), "files": [k for k in sorted(set(fa) | set(fb)) if fa.get(k) != fb.get(k)],
             "level": {"a": _level(ra), "b": _level(rb)}, "sure_share": {"a": ra.get("sure_share"), "b": rb.get("sure_share")},
             "neurons": {"a": ra.get("neurons"), "b": rb.get("neurons")}, "gray_mm2": {"a": ra.get("gray_mm2"), "b": rb.get("gray_mm2")},
             "regions": [{"name": n, "a": x.get(n), "b": y.get(n)} for n in [*x, *(k for k in y if k not in x)]],

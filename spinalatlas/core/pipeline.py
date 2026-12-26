@@ -76,15 +76,20 @@ def pick(order: list[str], prob: dict[str, float], cfg: dict, edits: dict | None
     return traced, skipped, {i: prob[i] / total if total > 0 else 1 / len(traced) for i in traced}, total
 
 
-def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
-    ids, measure = list(ref), cfg.get("measure", "iou_shape")
-    cal = level.load_calibration(measure)
+def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True) -> dict:
+    """trust — контур похож на бабочку. По негодному контуру не судят ни о сегменте, ни о возрасте.
+
+    cfg["age"]: adult или young — возраст животного известен, "" — неизвестен. Без этого ключа о возрасте ничего не говорится.
+    """
+    ids, measure, age = list(ref), cfg.get("measure", "iou_shape"), cfg.get("age")
+    cal, usual = level.load_calibration(measure), level.load_ages()[age] if age else None
     frac = np.array([r["fraction"] for r in ref.values()])
-    by_side, shape_only = {}, {}
+    by_side, shape_only, allowed = {}, {}, np.ones(len(ids), bool)
     for k, q in sides.items():
         p = level.probabilities(level.scores(q, list(ref.values()), (measure,)), cal["temperature"])
         shape_only[k] = p
-        f = p if np.isnan(q["fraction"]) else p * level.fraction_likelihood([q["fraction"]], frac, cfg["fraction_log_sd"])[0]
+        share = [q["fraction"]]
+        f = p if np.isnan(q["fraction"]) else p * (level.age_likelihood(share, frac, **usual) if usual else level.fraction_likelihood(share, frac, cfg["fraction_log_sd"]))[0]
         by_side[k] = f / f.sum()
     free, extra = np.mean(list(by_side.values()), 0), {}
     if cfg.get("limit"):  # сегмент известен человеку: остальные позиции не рассматриваются
@@ -94,10 +99,17 @@ def estimate_level(sides: dict, ref: dict, cfg: dict) -> dict:
         best, mass = _best(level.by_segment(free, ids))
         extra = {"limit": [order[lo], order[hi]], "unlimited": {"best_segment": best, "mass_within_1": mass}}
         by_side = {k: np.where(allowed, v, 0) / v[allowed].sum() for k, v in by_side.items()}
+    whole = float(np.mean([q["fraction"] for q in sides.values()]))
+    if age is not None and trust and measure == "iou_stretch" and np.isfinite(whole):
+        looks = level.seems(np.mean(list(shape_only.values()), 0) * allowed, whole, frac)
+        if looks != (age or "adult"):
+            extra["age"] = {"seems": looks}
+    if age:
+        extra["age"] = {"group": age, **usual, **extra.get("age", {})}
     p = np.mean(list(by_side.values()), 0)
     seg = level.by_segment(p, ids)
     best, mass = _best(seg)
-    return {"extra": extra, "ids": ids, "p": p, "segments": seg, "best_segment": best, "mass_within_1": mass, "refused": mass < cfg["min_mass"],
+    return {"extra": extra, "ids": ids, "p": p, "segments": seg, "best_segment": best, "mass_within_1": mass, "refused": mass < cfg["min_mass"] or not trust,
             "sides": {k: max((s := level.by_segment(v, ids)), key=s.get) for k, v in by_side.items()},
             "shape_only": level.by_segment(np.mean(list(shape_only.values()), 0), ids), "calibration": cal | ({"measure": measure} if measure != "iou_shape" else {})}
 
@@ -173,8 +185,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     at = atlas.load(cfg.get("atlas_dir", segments.BUILTIN))
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     sides = {n: level.from_masks(upright["gm"], upright["cord"], s["canal"], n) for n in ("left", "right")}
-    lev = estimate_level(sides, ref, cfg["level"])
-    lev["refused"] = lev["refused"] or segment.NOT_BUTTERFLY in s["doubts"]
+    lev = estimate_level(sides, ref, cfg["level"], trust=segment.NOT_BUTTERFLY not in s["doubts"])
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     hint = orient.from_ring(ring, list(ref.values()))

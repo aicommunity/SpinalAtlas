@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { del, get, post, put, url, type Inputs, type Job, type Pipeline, type Project, type ResultMap, type Section, type SectionMeta, type Status } from '../api';
+import { del, get, post, put, url, type Inputs, type Job, type KnownAge, type Pipeline, type Project, type ResultMap, type Section, type SectionMeta, type Status } from '../api';
 import { Canvas } from '../Canvas';
 import { useProject, useProjectTrail } from '../here';
 import { num, useT, type Key } from '../i18n';
@@ -9,6 +9,7 @@ import { useSession } from '../session';
 import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 import { JobTable } from './Jobs';
 import { atlas, otherSpecies } from '../atlas';
+import { AgeChoice, known } from './Age';
 import { Limits, type Range } from './Limits';
 import { Workspace } from '../Workspace';
 import { turned } from './Gray';
@@ -28,6 +29,7 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
   const [cellParams, setCellParams] = useState<Values>({});
   const [cellsJob, setCellsJob] = useState(cells[0]?.id ?? '');
   const [range, setRange] = useState<Range>(null);
+  const [age, setAge] = useState<KnownAge | ''>('');
   const [busy, setBusy] = useState(false);
   const first = useMemo(() => list.data?.find((p) => p.stain === section.stain && (p.name !== 'neurons' || !cells.length))?.name ?? list.data?.[0]?.name ?? '', [list.data]); // eslint-disable-line
   const p = list.data?.find((q) => q.name === (chosen || first));
@@ -36,7 +38,7 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
   const start = async () => {
     setBusy(true);
     try {
-      await post(`/sections/${section.id}/process`, { pipeline: p!.name, params: { ...params, ...(range && { level_from: range.from, level_to: range.to }) }, cells: cellParams, cells_job: cellsJob || null });
+      await post(`/sections/${section.id}/process`, { pipeline: p!.name, params: { ...params, ...(range && { level_from: range.from, level_to: range.to }), ...(p!.stain === 'myelin' && age && { age_group: age }) }, cells: cellParams, cells_job: cellsJob || null });
       ok(t('process.queued')); onDone();
     } catch (e) { fail(e); setBusy(false); }
   };
@@ -51,6 +53,8 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
       {p?.name === 'neurons' && status.data && !nets && <p className="warning">{t('process.noNets')}</p>}
       {p?.name === 'neurons-from-cells' && (cells.length ? <Field label={t('process.fromJob')}><select value={cellsJob} onChange={(e) => setCellsJob(e.target.value)}>
         {cells.map((j) => <option key={j.id} value={j.id}>{`№ ${j.seq}: ${j.result?.cells ?? '?'}`}</option>)}</select></Field> : <p className="problem">{t('process.noCells')}</p>)}
+      {p?.stain === 'myelin' && <AgeChoice section={section} value={age} onChange={setAge} />}
+      {p?.stain === 'neun' && known(section.age_group) && <p className="hint">{t('age.neun')}</p>}
       {p && <Limits value={range} onChange={setRange} />}
       {p && <details key={p.name}><summary>{t('process.more')}</summary>
         {p.cells && <><h3>{t('process.cells')}</h3><SchemaForm schema={p.cells} values={cellParams} onChange={setCellParams} /><h3>{t('process.main')}</h3></>}

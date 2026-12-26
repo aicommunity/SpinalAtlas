@@ -94,8 +94,12 @@ def test_project_from_empty_to_report(local, page, tmp_path):
     page.get_by_role("button", name="Новый проект").click()
     page.get_by_label("Название").fill("Кошка 12")
     page.get_by_label("Группа").fill("контроль")
+    expect(page.get_by_label("Вид животного")).to_have_value("кошка")
     page.get_by_role("group", name="Для новых срезов").get_by_label("Окраска").select_option("myelin")
     page.get_by_role("group", name="Для новых срезов").get_by_label("Масштаб").fill("4,0")
+    page.get_by_role("button", name="Создать проект").click()  # возраст не выбран: проект не создаётся
+    expect(page.get_by_role("dialog")).to_be_visible()
+    page.get_by_label("Возраст животного").select_option("adult")
     shot(page, "project_new")
     page.get_by_role("button", name="Создать проект").click()
     expect(page.get_by_role("heading", name="Кошка 12")).to_be_visible()
@@ -597,6 +601,7 @@ def test_other_species_comes_with_a_warning(local, page, tmp_path):
     d = page.get_by_role("dialog")
     d.get_by_label("Название").fill("Крыса 7")
     d.get_by_label("Вид животного").fill("крыса")
+    d.get_by_label("Возраст животного").select_option("adult")
     d.get_by_role("button", name="Создать проект").click()
     page.wait_for_url(lambda u: "/projects/" in u)
     pid = page.url.split("/projects/")[1].split("/")[0]
@@ -608,6 +613,45 @@ def test_other_species_comes_with_a_warning(local, page, tmp_path):
     j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]
     page.goto(f"{url}/jobs/{j['id']}")
     expect(page.locator(".warning", has_text="Животное — крыса")).to_be_visible(timeout=60000)
+
+
+def test_age_or_species_changes_the_map(local, page, tmp_path):
+    """Возраст выбирают для одного расчёта или в проекте. Неверный возраст карта замечает, смена возраста в проекте делает её устаревшей."""
+    _, url = local
+    io.imwrite(tmp_path / "k.png", synthetic.section("L4_M", "myelin", 43)[0])
+    pid = httpx.post(f"{url}/api/v1/projects", json={"name": "Возраст 1", "species": "кошка"}).json()["id"]
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("k.png", (tmp_path / "k.png").read_bytes())}, data={"meta": json.dumps({"name": "Срез с возрастом", "stain": "myelin", "project": pid})}).json()
+    page.goto(f"{url}/projects/{pid}")
+    expect(page.get_by_text("Укажите возраст животного: от него зависит сегмент.")).to_be_visible()
+    page.goto(f"{url}/sections/{s['id']}")
+    page.get_by_role("button", name="Рассчитать", exact=True).click()
+    page.get_by_role("dialog").get_by_label("Возраст животного").select_option("young")
+    shot(page, "process_age")
+    page.get_by_role("dialog").get_by_role("button", name="Рассчитать").click()
+    page.get_by_role("link", name="Открыть карту", exact=True).last.click(timeout=60_000)
+    expect(page.locator(".note", has_text="Учтён возраст: котёнок")).to_be_visible(timeout=60_000)
+    warning = page.locator(".warning", has_text="больше подходит взрослому животному")
+    expect(warning).to_be_visible()
+    shot(page, "result_age")
+    warning.get_by_role("button", name="Исправить").click()
+    expect(page.get_by_role("dialog").get_by_label("Возраст животного")).to_have_value("young")
+    page.get_by_role("dialog").get_by_role("button", name="Отмена").click()
+
+    page.goto(f"{url}/projects/{pid}")
+    page.get_by_text("Укажите возраст животного").locator("..").get_by_role("button", name="Изменить сведения").click()
+    page.get_by_role("dialog").get_by_label("Возраст животного").select_option("adult")
+    page.get_by_role("dialog").get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_text("Укажите возраст животного: от него зависит сегмент.")).to_have_count(0)
+    page.get_by_role("link", name=re.compile("Срез с возрастом")).click()
+    expect(page.locator(".warning", has_text="изменилось: возраст животного")).to_be_visible()
+    page.get_by_role("link", name="Открыть карту", exact=True).first.click()
+    page.get_by_role("button", name="Исправить", exact=True).first.click()
+    expect(page.get_by_role("dialog").get_by_text("Возраст животного: взрослое. Так указано в проекте.")).to_be_visible()
+    old = page.url.split("?")[0]
+    page.get_by_role("dialog").get_by_role("button", name="Пересчитать").click()
+    page.wait_for_url(lambda u: u.split("?")[0] != old)
+    expect(page.locator(".note", has_text="Учтён возраст: взрослое животное")).to_be_visible(timeout=60_000)
+    expect(page.locator(".warning")).to_have_count(0)
 
 
 def test_trash_and_help(local, page, tmp_path):

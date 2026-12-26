@@ -134,3 +134,22 @@ def test_only_needed_runs_are_packed():
     all_ = [j(6, repeat_of=f"{5:016x}"), j(5, cells=2), j(4, cells=3), j(3, "cells.segment"), j(2, "cells.segment"), j(1, cells=2)]
     assert [int(q["id"], 16) for q in needed(all_, {f"{1:016x}"})] == [5, 2, 1]
 
+
+
+def test_age_needs_a_newer_build(live, ws, other, tmp_path):  # noqa: F811
+    """Прежние сборки не знают возраста. Чтобы они сказали «обновите программу», а не показали ошибку, у такого архива другой номер формата."""
+    c = live
+    io.imwrite(tmp_path / "m.png", synthetic.section("L4_M", "myelin", 3)[0])
+    made = {}
+    for name, age in (("Без возраста", ""), ("Взрослая", "adult")):
+        p = c.post(f"{A}/projects", json={"name": name, "age_group": age}).json()["id"]
+        if made:
+            c.put(f"{A}/sections/{made['id']}", json={"name": "Срез", "project": p, "stain": "myelin"})
+        else:
+            made = upload(c, tmp_path / "m.png", name="Срез", project=p, stain="myelin").json()
+        finished(c, c.post(f"{A}/sections/{made['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"])
+        data = c.get(f"{A}/archive", params={"project": p}).content
+        assert json.loads(zipfile.ZipFile(stdio.BytesIO(data)).read("manifest.json"))["schema"] == (2 if age else 1)
+    r = load(other, data)
+    assert r.status_code == 201 and other.rows[0]["params"]["age_group"] == "adult"
+    assert other.get(f"{A}/projects/{r.json()['projects'][0]['id']}").json()["age_group"] == "adult"

@@ -119,7 +119,7 @@ class Again(BaseModel):
 
 @router.post("/jobs/{job_id}/again", status_code=201)
 async def again(request: Request, job_id: str, body: Again, user: dict = Depends(researcher)):
-    """Режим А: тот же расчёт на нынешних контуре, повороте, масштабе и правках атласа."""
+    """Режим А: тот же расчёт на нынешних контуре, повороте, масштабе, возрасте животного и правках атласа."""
     st = request.app.state
     j = await st.queue.call("GET", f"/jobs/{_id(job_id)}")
     if j["state"] != "done" or j["type"] not in ("section.myelin", "section.neurons", "section.borders"):
@@ -135,6 +135,8 @@ async def again(request: Request, job_id: str, body: Again, user: dict = Depends
         j = first  # изменилось то, на чём стоит правка: сначала новая карта, затем правку можно перенести на неё
     p = {k: v for k, v in {**j["params"], **body.params}.items() if v is not None}
     p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot()}
+    if j["type"] == "section.myelin" and (age := st.results.age(s)):
+        p["age_group"] = age
     item = {"type": j["type"], "title": st.sections.title(s, j["type"]), "section": s["id"]}
     if j["type"] == "section.neurons":
         if (body.source or ("points" if j["params"].get("points") else "cells")) == "points":

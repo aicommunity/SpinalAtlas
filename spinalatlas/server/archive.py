@@ -26,7 +26,7 @@ from .routes.sections import Conclusion, Gray, Points
 from .sections import Meta as SectionMeta
 from .sections import SectionError, content, write_json
 
-FORMAT, SCHEMA = "spinalatlas-archive", 1
+FORMAT, SCHEMA = "spinalatlas-archive", 2  # 2 — в расчётах есть возраст животного: прежние сборки такого параметра не знают
 MANIFEST = "manifest.json"
 KINDS = {"gray": Gray, "points": Points, "control": Points, "borders": Borders, "conclusion": Conclusion}
 TYPES = ("section.", "cells.segment")
@@ -62,7 +62,7 @@ def needed(jobs: list[dict], accepted: set[str]) -> list[dict]:
 
 def pack(st, out: Path, projects: list[dict], jobs: list[dict], author: str, tables: dict[str, str], atlas: bool = False, about: str = "") -> dict:
     """Пишет архив. jobs — готовые расчёты, которые в него войдут; tables — таблицы для людей по id проекта."""
-    m: dict = {"format": FORMAT, "schema": SCHEMA, "about": about, "created_at": time.time(), "created_by": author, "program": {"version": __version__, "build": build()},
+    m: dict = {"format": FORMAT, "schema": 2 if any(j["params"].get("age_group") for j in jobs) else 1, "about": about, "created_at": time.time(), "created_by": author, "program": {"version": __version__, "build": build()},
                "projects": [], "sections": [], "jobs": [], "snapshots": [], "atlas": [], "files": {}}
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
         def put(p: Path, at: str) -> str:

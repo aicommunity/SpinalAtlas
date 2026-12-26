@@ -75,7 +75,7 @@ def sections(request: Request):
 
 def _view(st, s: dict) -> dict:
     p = st.projects.get(s["project"])
-    return {**s, "animal": p["animal"], "species": p.get("species", ""), "project_name": p["name"]}
+    return {**s, "animal": p["animal"], "species": p.get("species", ""), "age_group": p.get("age_group", ""), "project_name": p["name"]}
 
 
 def _place(st, meta: Meta, user: dict) -> Meta:
@@ -232,7 +232,7 @@ def pipelines():
         return {**s, "properties": {k: v for k, v in s["properties"].items() if k not in hidden}, "required": [k for k in s.get("required", []) if k not in hidden]}
     base = ("name", "image", "um_per_px", "level_from", "level_to", "position")
     n = form("section.neurons", (*base, "cells", "points", "gray", "atlas", "quarter_turns"))
-    return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns")), "cells": None},
+    return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns", "age_group")), "cells": None},
             {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем сегмент, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
              "params": n, "cells": form("cells.segment", ("image",))},
             {"name": "neurons-from-cells", "title": "Нейроны по пластинам, клетки уже найдены", "stain": "neun", "about": "Повторяет расчёт на готовом результате поиска нейронов", "params": n, "cells": None},
@@ -246,8 +246,8 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
     base = {**body.params, **st.sections.inputs(s), "atlas": st.atlas.snapshot()}
     common = {"section": sid, "priority": body.priority}
     title = lambda kind: {"type": kind, "title": st.sections.title(s, kind), **common}
-    if body.pipeline == "myelin":
-        items = [{**title("section.myelin"), "params": base}]
+    if body.pipeline == "myelin":  # возраст из проекта главнее: выбрать его для одного расчёта можно, только если в проекте он не назван
+        items = [{**title("section.myelin"), "params": base | ({"age_group": age} if (age := st.results.age(s)) else {})}]
     elif body.pipeline == "neurons":
         items = [{**title("cells.segment"), "params": {**body.cells, "image": s["image"]}},
                  {**title("section.neurons"), "params": {**base, "cells": "@0/cells.npz"}, "after": [0]}]

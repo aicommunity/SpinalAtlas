@@ -6,6 +6,7 @@ import { useProject, useProjectTrail } from '../here';
 import { num, useT, type Key } from '../i18n';
 import { useSession } from '../session';
 import { Button, Dialog, Loaded, Page, useLoad, useNotice } from '../ui';
+import { otherSpecies } from '../atlas';
 import { ProjectFields } from './Projects';
 import { staleText } from './Result';
 import { Upload } from './Upload';
@@ -37,7 +38,7 @@ function Path({ c }: { c: Counts }) {
     <strong>{i ? t('path.of', { n, of: c.sections }) : n}</strong><span>{t(k)}</span></li>)}</ol>;
 }
 
-function Next({ p, reload }: { p: FullProject; reload: () => void }) {
+function Next({ p, reload, onEdit }: { p: FullProject; reload: () => void; onEdit: () => void }) {
   const t = useT();
   const { can } = useSession();
   const { ok, fail } = useNotice();
@@ -67,6 +68,7 @@ function Next({ p, reload }: { p: FullProject; reload: () => void }) {
     {p.sections.some((s) => s.work === null) && line(t('next.queueDown'))}
     {c.open > 0 && line(t('next.open', { n: c.open }))}
     {ready.length > 0 && line(t('next.compute', { n: ready.length }), can('researcher') && <Button kind="main" disabled={busy} onClick={() => void run()}>{t('next.run')}</Button>)}
+    {!p.age_group && !otherSpecies(p.species) && p.sections.some((s) => s.stain === 'myelin') && line(t('next.age'), can('researcher') && <Button onClick={onEdit}>{t('project.edit')}</Button>)}
     {c.no_stain > 0 && line(t('next.stain', { n: c.no_stain }), list('noStain', 'next.showStain'))}
     {old.length > 0 && line(t('next.stale', { n: old.length }), can('researcher') && <Button disabled={busy} onClick={() => void renew()}>{t('fix.start')}</Button>)}
     {c.refused > 0 && line(t('next.refused', { n: c.refused }), list('refused', 'next.showStain'))}
@@ -88,13 +90,13 @@ export function ProjectPage() {
   useProject(state.data?.id, state.data?.name);
   const trail = useProjectTrail();
   return <Loaded state={state}>{(p) => {
-    const facts = ([['project.animal', p.animal], ['project.species', p.species], ['project.group', p.group], ['project.sex', p.sex && t(`project.sex.${p.sex}` as Key)], ['project.age', p.age], ['project.protocol', p.protocol],
+    const facts = ([['project.animal', p.animal], ['project.species', p.species], ['project.group', p.group], ['project.sex', p.sex && t(`project.sex.${p.sex}` as Key)], ['project.age_group', [p.age_group && t(`age.${p.age_group}` as Key), p.age].filter(Boolean).join(', ')], ['project.protocol', p.protocol],
       ['section.stain', p.stain && t(`stain.${p.stain}` as Key)], ['section.scale', p.um_per_px ? num(p.um_per_px, 3) : '']] as [Key, string][]).filter(([, v]) => v);
-    const meta = ({ name, animal, species, group, sex, age, protocol, note, stain, um_per_px, quarter_turns }: FullProject): ProjectMeta => ({ name, animal, species, group, sex, age, protocol, note, stain, um_per_px, quarter_turns });
+    const meta = ({ name, animal, species, group, sex, age_group, age, protocol, note, stain, um_per_px, quarter_turns }: FullProject): ProjectMeta => ({ name, animal, species, group, sex, age_group, age, protocol, note, stain, um_per_px, quarter_turns });
     return <Page title={p.name} trail={trail} actions={<><Button onClick={() => setSaving(true)}>{t('archive.exportShort')}</Button>{can('researcher') && <Button onClick={() => setDraft(meta(p))}>{t('project.edit')}</Button>}</>}>
       {saving && <ExportDialog project={p.id} name={p.name} onClose={() => setSaving(false)} />}
       <Path c={p.counts} />
-      <Next p={p} reload={state.reload} />
+      <Next p={p} reload={state.reload} onEdit={() => setDraft(meta(p))} />
       {p.sections.length > 0 && <><h2>{t('nav.sections')} <Link className="aside-link" to={`/projects/${p.id}/sections`}>{t('list.all')}</Link></h2><Tiles rows={p.sections.slice(0, 4)} /></>}
       <h2>{t('project.about')}</h2>{facts.length ? <dl className="facts">{facts.map(([k, v]) => <Fragment key={k}><dt>{t(k)}</dt><dd>{v}</dd></Fragment>)}</dl> : <p className="hint">{t('project.noFacts')}</p>}{p.note && <p className="note">{p.note}</p>}
       {draft && <Dialog title={t('project.edit')} onClose={() => setDraft(undefined)} actions={<>

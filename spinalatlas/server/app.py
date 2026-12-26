@@ -82,8 +82,8 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     st.workspace, st.settings, st.internal = Path(workspace), settings, token
     st.accounts, st.throttle, st.pairing = Accounts(workspace / "state"), Throttle(), pairing.Pairing()
     st.sections, st.atlas, st.queue = Sections(workspace), AtlasEdits(workspace), QueueClient(settings.orchestrator_port, token)
-    st.results = Results(Path(workspace), st.sections)
     st.projects, st.seen = Projects(Path(workspace), st.sections), None  # seen — последнее обращение с другого компьютера
+    st.results = Results(Path(workspace), st.sections, st.projects)
     if settings.auth_required and (note := st.accounts.bootstrap()):
         log.warning("создан администратор, пароль для первого входа — в файле %s", note)
 

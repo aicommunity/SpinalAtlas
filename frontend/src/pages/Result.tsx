@@ -1,12 +1,13 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { post, put, url, type Inputs, type Job, type ResultMap, type Section, type SectionMeta, type XY } from '../api';
+import { post, put, url, type Inputs, type Job, type KnownAge, type ResultMap, type Section, type SectionMeta, type XY } from '../api';
 import { Canvas, type Pointer } from '../Canvas';
 import { dist, path } from '../geometry';
 import { num, percent, useT, type Key, type T } from '../i18n';
 import { Button, Dialog, useNotice } from '../ui';
 import { Workspace } from '../Workspace';
 import { atlas, otherSpecies } from '../atlas';
+import { AgeChoice } from './Age';
 import { Limits, type Range } from './Limits';
 
 const within = (rings: XY[][], p: XY) => rings.reduce((odd, r) => {
@@ -107,9 +108,11 @@ export function Warnings({ map, species, inputs, onFix }: { map: ResultMap; spec
   return <>
     {otherSpecies(species, map.atlas?.species) && <p className="warning">{t('species.other', { v: species!, atlas: map.atlas?.species ?? atlas.species })}</p>}
     {map.doubts?.map((v) => <p key={v} className="warning">{v}.{fix}</p>)}
+    {L.age?.seems && <p className="warning">{t(`age.seems.${L.age.group ?? 'unknown'}` as Key)}{fix}</p>}
     {map.turn_hint && <p className="warning">{t('result.turn', { v: t(`turn.${map.turn_hint}` as Key) })}{fix}</p>}
     {inputs?.stale && inputs.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.stale) })}{fix}</p>}
     {!L.refused && !L.limit && /^T([3-9]|1[0-2])$/.test(L.best_segment) && <p className="note">{t('result.thoracic')}</p>}
+    {L.age?.group && <p className="note">{t(`age.used.${L.age.group}`)}</p>}
     {L.limit && <p className="note">{t('result.limited', { v: L.limit[0] === L.limit[1] ? L.limit[0] : `${L.limit[0]}–${L.limit[1]}`, free: L.unlimited!.best_segment, p: percent(L.unlimited!.mass_within_1) })}</p>}
     {map.manual && <p className="note">{t('result.manual', { who: map.manual.author ?? '', p: percent(map.manual.share) })}{map.manual.note && ` ${t('result.why', { v: map.manual.note })}`} <Link to={`/jobs/${map.manual.base}`}>{t('repeat.first')}</Link></p>}
     {map.position && <p className="note">{t('result.chosen', { v: map.candidates[0].title })}</p>}
@@ -125,6 +128,7 @@ export function Fix({ job, map, section, onClose }: { job: Job; map: ResultMap; 
   const [turns, setTurns] = useState(section.quarter_turns);
   const [range, setRange] = useState<Range>(() => (map.level.limit ? { from: map.level.limit[0], to: map.level.limit[1] } : null));
   const [position, setPosition] = useState(map.position ?? '');
+  const [age, setAge] = useState<KnownAge | ''>(map.level.age?.group ?? '');
   const [source, setSource] = useState<'cells' | 'points'>(job.params.points || !job.params.cells ? 'points' : 'cells');
   const [mode, setMode] = useState<'a' | 'b'>(map.manual ? 'b' : 'a');
   const [busy, setBusy] = useState(false);
@@ -136,7 +140,7 @@ export function Fix({ job, map, section, onClose }: { job: Job; map: ResultMap; 
         const { name, project, stain, um_per_px, segment, note } = section;
         await put<Section>(`/sections/${section.id}`, { name, project, stain, um_per_px, segment, note, quarter_turns: turns } satisfies SectionMeta);
       }
-      const j = await post<Job>(`/jobs/${job.id}/again`, { params: { level_from: range?.from ?? null, level_to: range?.to ?? null, position: position || null }, source: neun ? source : '' });
+      const j = await post<Job>(`/jobs/${job.id}/again`, { params: { level_from: range?.from ?? null, level_to: range?.to ?? null, position: position || null, ...(!neun && { age_group: age || null }) }, source: neun ? source : '' });
       onClose(); go(`/jobs/${j.id}`);
     } catch (e) { fail(e); setBusy(false); }
   };
@@ -150,6 +154,7 @@ export function Fix({ job, map, section, onClose }: { job: Job; map: ResultMap; 
     {neun && step(t('fix.cells'), <><p><Link to={`/sections/${section.id}/points?result=${job.id}`}>{t('fix.cellsEdit')}</Link></p>
       <label className="check"><input type="radio" name="source" checked={source === 'cells'} disabled={!job.params.cells} onChange={() => setSource('cells')} /> {t('fix.cellsFound')}</label>
       <label className="check"><input type="radio" name="source" checked={source === 'points'} disabled={!section.has_points} onChange={() => setSource('points')} /> {t('fix.cellsMine')}</label></>)}
+    {!neun && !otherSpecies(section.species) && step(t('project.age_group'), <AgeChoice section={section} value={age} onChange={setAge} />)}
     {step(t('fix.level'), <Limits value={range} onChange={setRange} />)}
     {step(t('fix.variant'), <><label className="check"><input type="radio" name="position" checked={!position} onChange={() => setPosition('')} /> {t('fix.variantAuto')}</label>
       {map.candidates.map((c) => <label className="check" key={c.id}><input type="radio" name="position" checked={position === c.id} onChange={() => setPosition(c.id)} /> {c.title}, {percent(c.probability)}</label>)}</>)}</>}

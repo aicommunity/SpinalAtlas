@@ -165,6 +165,31 @@ def fraction_likelihood(query: np.ndarray, ref: np.ndarray, log_sd: float) -> np
     return np.exp(-0.5 * (np.log(np.asarray(query, float)[:, None] / ref[None]) / log_sd) ** 2)
 
 
+def _gray_to_white(fraction) -> np.ndarray:
+    """Логарифм отношения серого вещества к белому. Доля приходит из масок, поэтому крайности отсекаются."""
+    f = np.clip(np.asarray(fraction, float), 0.01, 0.99)
+    return np.log(f / (1 - f))
+
+
+def age_likelihood(query, ref: np.ndarray, log_shift: float, log_sd: float) -> np.ndarray:
+    """То же для животного, возраст которого известен: сравнивается отношение серого вещества к белому, у детёныша белого меньше.
+
+    Поправлять саму долю нельзя: «вдвое больше, чем в атласе» на крестцовых сегментах дало бы больше, чем бывает.
+    """
+    return np.exp(-0.5 * ((_gray_to_white(query)[:, None] - _gray_to_white(ref)[None] - log_shift) / log_sd) ** 2)
+
+
+def load_ages() -> dict[str, dict]:
+    """Для каждого возраста: насколько логарифм отношения серого к белому больше, чем в атласе взрослой кошки, и каков разброс у животных."""
+    return load_calibration("age")
+
+
+def seems(shape: np.ndarray, fraction: float, ref: np.ndarray) -> str:
+    """Какому возрасту больше подходит срез: при каком из них форма и доля серого вещества согласуются лучше."""
+    ages = load_ages()
+    return max(ages, key=lambda a: float(shape @ age_likelihood([fraction], ref, **ages[a])[0]))
+
+
 def monotone_path(p: np.ndarray) -> np.ndarray:
     """Самая вероятная последовательность позиций для срезов, идущих от ростральных к каудальным.
 

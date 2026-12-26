@@ -16,16 +16,21 @@ from pydantic import BaseModel, ConfigDict, Field
 from .sections import ID, SectionError, Sections, slug, write_json
 
 NO_ANIMAL = "Без животного"
+AGES = ("adult", "young")  # возраст, который меняет расчёт
 
 
 class ProjectMeta(BaseModel):
-    """Неизвестное остаётся пустым. stain, um_per_px и quarter_turns подставляются в новые срезы."""
+    """Неизвестное остаётся пустым. stain, um_per_px и quarter_turns подставляются в новые срезы.
+
+    age_group: adult — взрослое, young — детёныш, unknown — спросили, но не знают, пусто — не спрашивали. age — точный возраст словами, для людей.
+    """
     model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=1, max_length=120)
     animal: str = Field("", max_length=80)
     species: str = Field("", max_length=80)
     group: str = Field("", max_length=80)
     sex: Literal["", "female", "male"] = ""
+    age_group: Literal["", "unknown", "adult", "young"] = ""
     age: str = Field("", max_length=80)
     protocol: str = Field("", max_length=4000)
     note: str = Field("", max_length=4000)
@@ -84,7 +89,8 @@ class Projects:
             for p in self.all():
                 if p["animal"].casefold() == animal.casefold() and (animal or p["name"] == NO_ANIMAL):
                     return p
-            return self.add(ProjectMeta(name=animal or NO_ANIMAL, animal=animal), author, created_at)
+            # в «Без животного» лежат срезы разных животных: одного возраста у них нет, и спрашивать о нём незачем
+            return self.add(ProjectMeta(name=animal or NO_ANIMAL, animal=animal, age_group="" if animal else "unknown"), author, created_at)
 
     def update(self, pid: str, meta: ProjectMeta) -> dict:
         with self._lock:

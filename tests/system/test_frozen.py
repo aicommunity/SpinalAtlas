@@ -317,3 +317,41 @@ def test_own_areas_show_how_good_the_search_is(c, ws, tmp_path, monkeypatch):
     other = upload(c, png(tmp_path, "b.png", 5), stain="neun").json()["id"]
     c.put(f"{A}/sections/{other}/points", json={"points": [{"x": 1, "y": 1}], "areas": [whole]})
     assert c.get(f"{A}/sections/{other}/control").json()["revision"] == 0 and c.get(f"{A}/sections/{other}").json()["has_control"]
+
+
+def test_age_of_the_animal_reaches_the_computation(live, ws):
+    """Возраст из проекта идёт в расчёт сам, его смена делает карту устаревшей. В проекте без возраста его выбирают для одного расчёта."""
+    c = live
+    io.imwrite(ws / "a.png", synthetic.section("L4_M", "myelin", 3)[0])
+    p = c.post(f"{A}/projects", json={"name": "Кошка 7", "species": "Кошка", "age_group": "young"}).json()
+    sid = upload(c, ws / "a.png", stain="myelin", project=p["id"]).json()["id"]
+    assert c.get(f"{A}/sections/{sid}").json()["age_group"] == "young"
+    go = lambda **params: finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin", "params": {"candidates": 1, **params}}).json()[0]["id"])
+    stale = lambda j: c.get(f"{A}/jobs/{j['id']}/inputs").json()["stale"]
+    first = go(age_group="adult")  # возраст из проекта главнее
+    assert first["params"]["age_group"] == "young" and stale(first) == []
+    assert c.get(f"{A}/jobs/{first['id']}/map").json()["level"]["age"]["seems"] == "adult"  # срез нарисован по атласу взрослой кошки
+
+    c.put(f"{A}/projects/{p['id']}", json={"name": "Кошка 7", "age_group": "adult"})
+    assert stale(first) == [{"what": "age_group", "was": "young", "now": "adult"}] and c.get(f"{A}/projects/{p['id']}").json()["counts"]["stale"] == 1
+    second = finished(c, c.post(f"{A}/jobs/{first['id']}/again", json={}).json()["id"])
+    age = c.get(f"{A}/jobs/{second['id']}/map").json()["level"]["age"]
+    assert second["params"]["age_group"] == "adult" and stale(second) == [] and age["group"] == "adult" and "seems" not in age
+
+    c.put(f"{A}/projects/{p['id']}", json={"name": "Кошка 7", "age_group": "unknown"})
+    third = finished(c, c.post(f"{A}/jobs/{second['id']}/again", json={"params": {"age_group": "young"}}).json()["id"])
+    assert third["params"]["age_group"] == "young" and stale(third) == [] and stale(second) == []
+    assert finished(c, c.post(f"{A}/jobs/{third['id']}/again", json={"params": {"age_group": None}}).json()["id"])["params"]["age_group"] is None
+
+    c.put(f"{A}/projects/{p['id']}", json={"name": "Кошка 7", "species": "крыса", "age_group": "young"})  # поправка измерена только на кошках
+    assert go()["params"]["age_group"] is None
+    forms = {q["name"]: q["params"]["properties"] for q in c.get(f"{A}/pipelines").json()}
+    assert all("age_group" not in q for q in forms.values())
+
+
+def test_age_is_asked_only_about_one_animal(c, tmp_path):
+    s = upload(c, png(tmp_path, "a.png", 1)).json()
+    assert c.get(f"{A}/projects/{s['project']}").json()["age_group"] == "unknown"  # «Без животного»: там могут лежать срезы разных
+    s = upload(c, png(tmp_path, "b.png", 2), animal="12").json()
+    assert c.get(f"{A}/projects/{s['project']}").json()["age_group"] == ""
+    assert c.post(f"{A}/projects", json={"name": "Х", "age_group": "старая"}).status_code == 422

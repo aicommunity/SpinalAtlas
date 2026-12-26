@@ -10,9 +10,11 @@ import numpy as np
 from ..core import compare, io, neurons, section_edit
 from ..core.paths import use_workspace
 from ..core.regions import current_edits
+from ..core.segments import about
 from ..orchestrator.store import QueueError
 from ..tasks.inputs import ATLAS, FILE, IMAGE
-from .sections import Sections, content
+from .projects import AGES, Projects
+from .sections import SectionError, Sections, content
 
 
 @lru_cache(256)
@@ -34,8 +36,8 @@ def _base(run: Path, stamp: float) -> section_edit.Base:
 
 
 class Results:
-    def __init__(self, workspace: Path, sections: Sections):
-        self.ws, self.sections = Path(workspace), sections
+    def __init__(self, workspace: Path, sections: Sections, projects: Projects):
+        self.ws, self.sections, self.projects = Path(workspace), sections, projects
 
     def folder(self, job_id: str) -> Path:
         return self.ws / "runs" / job_id
@@ -48,6 +50,15 @@ class Results:
     def edits(self) -> dict:
         with use_workspace(self.ws):
             return current_edits()
+
+    def age(self, section: dict) -> str | None:
+        """Возраст животного из проекта, если он меняет расчёт. Поправка измерена на кошках, поэтому для другого вида её нет."""
+        try:
+            p = self.projects.get(section["project"])
+        except SectionError:
+            return None
+        cat = (p.get("species") or "").strip().casefold() in ("", about()["species"].casefold())
+        return p["age_group"] if cat and p.get("age_group") in AGES else None
 
     def stale(self, job_id: str, section: dict, edits: dict | None = None) -> list[dict] | None:
         """Что изменилось после расчёта. Пустой список — результат свежий, None — входы не записаны."""
@@ -65,6 +76,8 @@ class Results:
         for k in ("quarter_turns", "um_per_px"):
             if k in p and p[k] != section[k]:
                 out.append({"what": k, "was": p[k], "now": section[k]})
+        if d["type"] == "section.myelin" and (age := self.age(section)) and p.get("age_group") != age:  # в проекте возраст не назван — его могли выбрать для одного расчёта
+            out.append({"what": "age_group", "was": p.get("age_group"), "now": age})
         for kind in ("gray", "points"):
             if kind not in p or (kind == "points" and not p[kind]):
                 continue

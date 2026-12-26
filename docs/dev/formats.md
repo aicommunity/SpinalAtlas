@@ -8,7 +8,7 @@
 |---|---|
 | `spinalatlas.json` | метка и номер рабочего пространства |
 | `server.yaml` | настройки сервера |
-| `projects/<проект>/project.json` | сведения о животном; `series.json` рядом — порядок срезов |
+| `projects/<проект>/project.json` | сведения о животном; `age_group` — `adult`, `young`, `unknown` или пусто, `age` — точный возраст словами; `series.json` рядом — порядок срезов |
 | `images/<срез>/section.json` | сведения о срезе, его проект, контрольная сумма снимка |
 | `annotations/<срез>/gray.json` | контуры, которые правил человек: `xy` — серое вещество, `cord` — край среза, `canal` — канал |
 | `annotations/<срез>/points.json` | нейроны всего снимка: `x`, `y`, `sure` |
@@ -27,7 +27,7 @@
 | Файл | Содержание |
 |---|---|
 | `report.html` | отчёт целиком, вместе с картинками |
-| `result.json` | уровень, вероятности, доли, варианты; `doubts` — сомнения в контуре, `atlas` — по какому атласу сделано |
+| `result.json` | уровень, вероятности, доли, варианты; `doubts` — сомнения в контуре, `atlas` — по какому атласу сделано, `level.age` — какой возраст учтён (`group`) и какому возрасту срез подходит больше, если это не он (`seems`) |
 | `contours.geojson` | контуры и пластины; у пластин есть `candidate` и `weight` |
 | `labels.tif` | номер области в каждом пикселе; имена — в `result.json` |
 | `agreement.tif` | согласие вариантов: 0–255 вместо 0–1 |
@@ -83,7 +83,7 @@ id: opyt-12
 image: images/opyt-12/image.png
 stain: myelin          # или neun; тогда нужен cells
 um_per_px: 0.65
-level: {fraction_log_sd: 0.6, min_mass: 0.5, measure: iou_stretch}
+level: {fraction_log_sd: 0.6, min_mass: 0.5, measure: iou_stretch, age: adult}   # age: adult, young или "" — неизвестен
 candidates: 3
 min_agreement: 0.7
 ```
@@ -96,7 +96,7 @@ min_agreement: 0.7
 
 | Поле манифеста | Содержание |
 |---|---|
-| `format`, `schema` | `spinalatlas-archive`, 1 |
+| `format`, `schema` | `spinalatlas-archive`; 1, а если в расчётах учтён возраст животного — 2: прежние сборки такого архива не откроют и попросят обновить программу |
 | `about`, `created_at`, `created_by`, `program` | пояснение, когда, кем и какой сборкой создан |
 | `projects`, `sections` | номер, название и папка; у среза ещё сумма снимка `sha256` |
 | `jobs` | строка очереди готового расчёта, его папка и журнал |

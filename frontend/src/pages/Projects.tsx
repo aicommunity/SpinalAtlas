@@ -2,12 +2,13 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { get, post, url, type Project, type ProjectMeta, type Stain } from '../api';
 import { ImportDialog } from '../Archive';
+import { atlas } from '../atlas';
 import { useT, type Key } from '../i18n';
 import { NumberInput } from '../SchemaForm';
 import { useSession } from '../session';
 import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 
-export const BLANK: ProjectMeta = { name: '', animal: '', species: '', group: '', sex: '', age: '', protocol: '', note: '', stain: '', um_per_px: null, quarter_turns: 0 };
+export const BLANK: ProjectMeta = { name: '', animal: '', species: '', group: '', sex: '', age_group: '', age: '', protocol: '', note: '', stain: '', um_per_px: null, quarter_turns: 0 };
 
 export function ProjectFields({ value, onChange }: { value: ProjectMeta; onChange: (m: ProjectMeta) => void }) {
   const t = useT();
@@ -17,9 +18,11 @@ export function ProjectFields({ value, onChange }: { value: ProjectMeta; onChang
     <div className="form-grid">
       <Field label={t('project.animal')} hint={t('project.animalHint')}><input value={value.animal} maxLength={80} onChange={(e) => set('animal', e.target.value)} /></Field>
       <Field label={t('project.species')} hint={t('project.speciesHint')}><input value={value.species ?? ''} maxLength={80} list="species" onChange={(e) => set('species', e.target.value)} /></Field>
+      <Field label={t('project.age_group')} hint={t('project.ageHint')}><select required value={value.age_group ?? ''} onChange={(e) => set('age_group', e.target.value as ProjectMeta['age_group'])}>
+        <option value="" disabled>{t('age.choose')}</option>{(['adult', 'young', 'unknown'] as const).map((v) => <option key={v} value={v}>{t(`age.${v}`)}</option>)}</select></Field>
+      <Field label={t('project.age')} hint={t('project.ageExact')}><input value={value.age} maxLength={80} onChange={(e) => set('age', e.target.value)} /></Field>
       <Field label={t('project.group')} hint={t('project.groupHint')}><input value={value.group} maxLength={80} onChange={(e) => set('group', e.target.value)} /></Field>
       <Field label={t('project.sex')}><select value={value.sex} onChange={(e) => set('sex', e.target.value as ProjectMeta['sex'])}>{(['', 'female', 'male'] as const).map((s) => <option key={s} value={s}>{t(`project.sex.${s}` as Key)}</option>)}</select></Field>
-      <Field label={t('project.age')}><input value={value.age} maxLength={80} onChange={(e) => set('age', e.target.value)} /></Field>
     </div>
     <datalist id="species">{t('project.speciesList').split(', ').map((v) => <option key={v} value={v} />)}</datalist>
     <Field label={t('project.protocol')}><textarea rows={2} maxLength={4000} value={value.protocol} onChange={(e) => set('protocol', e.target.value)} /></Field>
@@ -36,7 +39,7 @@ function Create({ onClose }: { onClose: () => void }) {
   const t = useT();
   const go = useNavigate();
   const { fail } = useNotice();
-  const [meta, setMeta] = useState(BLANK);
+  const [meta, setMeta] = useState({ ...BLANK, species: atlas.species });
   const submit = (e: FormEvent) => { e.preventDefault(); post<Project>('/projects', meta).then((p) => go(`/projects/${p.id}`), fail); };
   return <Dialog title={t('project.new')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" type="submit" form="project" disabled={!meta.name.trim()}>{t('project.create')}</Button></>}>
     <form id="project" onSubmit={submit}><ProjectFields value={meta} onChange={setMeta} /></form></Dialog>;
