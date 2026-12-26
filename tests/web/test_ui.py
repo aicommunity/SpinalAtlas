@@ -1029,3 +1029,32 @@ def test_every_lesson_opens(local, page):
         left = page.locator(".lesson").first.inner_text()
         assert not re.search(r"\[\[|\]\]|^:::|\*\*|^\||\[!", left, re.M), (uid, left[:200])  # разметка разобрана целиком
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), uid
+
+
+def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
+    """Источник загружают на странице атласа, после этого на поясничной карте есть слой пулов и ответ, чьи это мотонейроны."""
+    from tests.system.test_sources import made
+    _, url = local
+    (tmp_path / "пулы.json").write_text(json.dumps(made(), ensure_ascii=False), encoding="utf-8")
+    io.imwrite(tmp_path / "p.png", synthetic.section("L6_M", "myelin", 5)[0])
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("p.png", (tmp_path / "p.png").read_bytes())}, data={"meta": '{"name": "Срез с пулами", "stain": "myelin", "animal": "пулы"}'}).json()
+    j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
+    page.goto(f"{url}/atlas")
+    page.get_by_label("Файл источника").set_input_files(tmp_path / "пулы.json")
+    expect(page.locator(".sources")).to_contain_text("Придуманные пулы")
+    page.goto(f"{url}/jobs/{j}")
+    page.get_by_label("Мотонейронные пулы").check(timeout=60_000)
+    expect(page.locator(".canvas .pool")).to_have_count(2)
+    expect(page.locator(".canvas .pool-name").first).to_have_text("1")  # не римская: римскими подписаны пластины
+    page.get_by_label("Придуманные пулы").check()
+    expect(page.locator(".canvas .border-second")).to_have_count(2)
+    page.get_by_label("Какие пулы показать").select_option("m:m. ficta")
+    expect(page.locator(".canvas .pool")).to_have_count(2)
+    shot(page, "pools")
+    b = page.locator(".canvas .pool").first.bounding_box()
+    page.mouse.click(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+    expect(page.locator(".about-spot")).to_contain_text("придуманная")
+    page.goto(f"{url}/atlas")
+    page.once("dialog", lambda d: d.accept())
+    page.locator(".sources").get_by_role("button", name="Удалить").click()
+    expect(page.get_by_text("Источников пока нет.")).to_be_visible()

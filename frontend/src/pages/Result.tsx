@@ -8,6 +8,7 @@ import { Button, Dialog, useNotice } from '../ui';
 import { Workspace } from '../Workspace';
 import { atlas, otherSpecies } from '../atlas';
 import { AgeChoice } from './Age';
+import { KnownHere, KnownLayer, KnownPanel, useKnown, type Known } from './Sources';
 import { Limits, type Range } from './Limits';
 
 const within = (rings: XY[][], p: XY) => rings.reduce((odd, r) => {
@@ -44,6 +45,7 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
   const [spot, setSpot] = useState<Spot>();
   const [ruler, setRuler] = useState(false);
   const [line, setLine] = useState<XY[]>([]);
+  const known = useKnown(job.id);
   const name = useMemo(() => Object.fromEntries(map.names.map((n) => [n.name, n])), [map]);
   const regions = map.regions[variant] ?? [];
   const limit = Number(job.params.min_agreement ?? 0.7);
@@ -58,23 +60,29 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
   const layer = (k: keyof typeof layers, key: Key, show = true) => show && <label className="check"><input type="checkbox" checked={layers[k]} onChange={(e) => setLayers({ ...layers, [k]: e.target.checked })} /> {t(key)}</label>;
   return <Workspace kind="result" canvas={
     <Canvas width={map.width} height={map.height} image={url(`/sections/${section.id}/image?width=4000&turns=${map.quarter_turns}`)} photo={photo / 100} cursor={ruler ? 'crosshair' : 'default'} onClick={click}>{(v) => <>
-      {layers.fill && shapes.map((r, i) => <path key={i} d={r.d} fill={name[r.name]?.color} fillOpacity={0.45} fillRule="evenodd" />)}
+      {layers.fill && shapes.map((r, i) => <path key={i} d={r.d} fill={name[r.name]?.color} fillOpacity={known.pools ? 0.15 : 0.45} fillRule="evenodd" />)}
       {layers.doubt && map.doubt && <image href={url(`/jobs/${job.id}/doubt.png?limit=${limit}`)} width={map.width} height={map.height} preserveAspectRatio="none" />}
       {layers.lines && shapes.map((r, i) => <path key={i} d={r.d} className="border" />)}
       {layers.lines && variant === map.candidates[0].id && map.hand.map((q, i) => <path key={i} d={path(q)} className="border border-own" />)}
       {layers.contour && <><path d={shapeOf(map.cord)} className="border border-cord" /><path d={shapeOf(map.gray)} className="border border-gray" />
         {map.canal && <circle cx={map.canal[0]} cy={map.canal[1]} r={5 / v.k} className="canal" />}</>}
+      <KnownLayer known={known} variant={variant} k={v.k} />
       {layers.cells && map.neurons.map((q, i) => <circle key={q.id} cx={q.at[0]} cy={q.at[1]} r={(spot?.kind === 'cell' && spot.i === i ? 7 : 4) / v.k} fill={q.sure ? name[q.region]?.color ?? '#000' : 'none'} stroke={q.sure ? '#222' : name[q.region]?.color ?? '#000'} className="neuron" />)}
       {layers.names && shapes.map((r, i) => r.side * v.k > 15 && <text key={i} x={r.label[0]} y={r.label[1]} fontSize={13 / v.k} className="region-name">{r.name}</text>)}
       {spot?.kind === 'place' && <circle cx={spot.at[0]} cy={spot.at[1]} r={5 / v.k} className="spot" />}
       {line.length > 0 && <g className="ruler"><path d={path(line)} />{line.map((q, i) => <circle key={i} cx={q[0]} cy={q[1]} r={4 / v.k} />)}</g>}</>}</Canvas>}>
       <label className="field"><span className="field-label">{t('result.variant')}</span><select value={variant} onChange={(e) => setVariant(e.target.value)}>{map.candidates.map((c, i) => <option key={c.id} value={c.id}>{t(i ? 'result.variantOther' : 'result.variantFirst', { name: c.title, p: percent(c.probability) })}</option>)}</select><span className="field-hint">{t('result.variantHint')}</span></label>
       <fieldset className="layers"><legend>{t('result.layers')}</legend>{layer('fill', 'result.fill')}{layer('lines', 'result.lines')}{layer('names', 'result.names')}{layer('contour', 'result.contour')}{layer('doubt', 'result.doubt', map.doubt)}{layer('cells', 'result.cells', map.neurons.length > 0)}</fieldset>
+      <KnownPanel known={known} variant={variant} title={map.candidates.find((c) => c.id === variant)?.title ?? ''} young={map.level.age?.group === 'young'} />
       <label className="field"><span className="field-label">{t('result.photo')}</span><input type="range" min={0} max={100} value={photo} onChange={(e) => setPhoto(Number(e.target.value))} /></label>
       <div className="actions"><Button small kind={ruler ? 'main' : 'plain'} aria-pressed={ruler} onClick={() => { setRuler(!ruler); setLine([]); setSpot(undefined); }}>{t('result.ruler')}</Button></div>
       <div className="about-spot" aria-live="polite">{ruler ? <p>{length ? (map.um_per_px ? t('result.lengthUm', { um: num(Math.round(length * map.um_per_px)), px: num(Math.round(length)) }) : t('result.lengthPx', { px: num(Math.round(length)) })) : t('result.rulerHelp')}</p>
-        : spot ? <SpotCard spot={spot} map={map} name={name} /> : <p className="hint">{t('result.help')}</p>}</div>
+        : spot ? <><SpotCard spot={spot} map={map} name={name} /><SpotKnown spot={spot} map={map} known={known} variant={variant} /></> : <p className="hint">{t('result.help')}</p>}</div>
     </Workspace>;
+}
+
+function SpotKnown({ spot, map, known, variant }: { spot: Spot; map: ResultMap; known: Known; variant: string }) {
+  return <KnownHere known={known} variant={variant} at={spot.kind === 'cell' ? map.neurons[spot.i].at : spot.at} within={within} />;
 }
 
 function SpotCard({ spot, map, name }: { spot: Spot; map: ResultMap; name: Record<string, ResultMap['names'][number]> }) {

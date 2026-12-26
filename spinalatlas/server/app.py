@@ -29,8 +29,9 @@ from .accounts import AccountError, Accounts, Throttle
 from .atlas_edit import AtlasEdits, EditError
 from .projects import Projects
 from .results import Results
-from .routes import access, archive, atlas, auth, jobs, pairing, projects, sections, series, system, trash
+from .routes import access, archive, atlas, auth, jobs, pairing, projects, sections, series, sources, system, trash
 from .sections import SectionError, Sections
+from .sources import Sources
 
 log = logging.getLogger("spinalatlas.server")
 
@@ -84,6 +85,7 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     st.sections, st.atlas, st.queue = Sections(workspace), AtlasEdits(workspace), QueueClient(settings.orchestrator_port, token)
     st.projects, st.seen = Projects(Path(workspace), st.sections), None  # seen — последнее обращение с другого компьютера
     st.results = Results(Path(workspace), st.sections, st.projects)
+    st.sources = Sources(Path(workspace))
     if settings.auth_required and (note := st.accounts.bootstrap()):
         log.warning("создан администратор, пароль для первого входа — в файле %s", note)
 
@@ -106,7 +108,7 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     app.add_exception_handler(NoBorders, lambda _, e: JSONResponse({"detail": str(e)}, status_code=409))
     app.add_exception_handler(AccountError, lambda _, e: JSONResponse({"detail": str(e)}, status_code=422))
     app.include_router(help.router, prefix="/api/v1")
-    for part in (auth, pairing, archive, projects, series, sections, jobs, atlas, access, system, trash):
+    for part in (auth, pairing, archive, projects, series, sections, jobs, atlas, sources, access, system, trash):
         app.include_router(part.router, prefix="/api/v1")
     if settings.training:  # в учебной копии курса нет: он работает снаружи, и программы учеников здесь не запускаются
         web.pages(app)

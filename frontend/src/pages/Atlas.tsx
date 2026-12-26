@@ -5,6 +5,7 @@ import { ImportDialog } from '../Archive';
 import { useT, type Key } from '../i18n';
 import { useSession } from '../session';
 import { Button, Loaded, Page, useLoad } from '../ui';
+import { SourcesCard } from './Sources';
 
 const PARTS = [['C', 'atlas.cervical'], ['T', 'atlas.thoracic'], ['L', 'atlas.lumbar'], ['S', 'atlas.sacral'], ['Co', 'atlas.caudal']] as const;
 const FILTERS = { all: () => true, first: (p: AtlasRow) => !!p.doubt && !p.reviewed, draft: (p: AtlasRow) => !p.reviewed, done: (p: AtlasRow) => p.reviewed };
@@ -33,5 +34,5 @@ export function AtlasPage() {
         <div className="filters"><div className="tabs" role="group">{(Object.keys(FILTERS) as Filter[]).map((k) => { const c = all.filter(FILTERS[k]).length; return (k === 'all' || c > 0) && <Button key={k} small kind={filter === k ? 'main' : 'plain'} aria-pressed={filter === k} onClick={() => setFilter(k)}>{t(`atlas.filter.${k}` as Key)} {c}</Button>; })}</div>
           <span className="hint">R — {t('atlas.part.R')}, M — {t('atlas.part.M')}, C — {t('atlas.part.C')}. {t('atlas.marks')}</span></div>
         {PARTS.map(([k, title]) => { const mine = shown.filter((p) => p.segment.replace(/\d+$/, '') === k), names = [...new Set(mine.map((p) => p.segment))]; return names.length > 0 && <section key={k}><h2>{t(title)}</h2><div className="segment-grid">{names.map((s) => <Segment key={s} name={s} rows={mine.filter((p) => p.segment === s)} />)}</div></section>; })}</>;
-    }}</Loaded>{loading && <ImportDialog onClose={() => setLoading(false)} onDone={state.reload} />}</Page>;
+    }}</Loaded><SourcesCard />{loading && <ImportDialog onClose={() => setLoading(false)} onDone={state.reload} />}</Page>;
 }

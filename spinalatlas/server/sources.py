@@ -1,0 +1,182 @@
+"""Источники знаний: мотонейронные пулы и пластины из других работ. Загружаются файлом и показываются поверх карты, в расчёт не входят.
+
+Файл описывает пулы и пластины в координатах позиций встроенного атласа (мм, одна половина, начало в канале). На срез они переезжают
+тем же совмещением, что и пластины атласа, поэтому пересчитывать готовые карты не нужно. Права у источников разные: закрытые хранятся
+только в рабочем пространстве, в архив проекта и в поставку программы не попадают.
+"""
+from __future__ import annotations
+
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal, Optional
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from scipy.interpolate import RBFInterpolator
+
+from ..core.report import COLORS
+from ..core.segments import about
+from .sections import SectionError, write_json
+
+FORMAT = "spinalatlas-source"
+LIMIT = 20 << 20
+Ring = list[tuple[float, float]]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Pool(_Strict):
+    muscle: str = Field(..., max_length=120)
+    group: str = Field("", max_length=20)
+    cells: int = Field(0, ge=0)  # сколько мотонейронов снято с рисунков
+    at: tuple[float, float]
+    rings: list[Ring] = Field(..., min_length=1, max_length=20)
+    points: Ring = Field(default_factory=list, max_length=5000)
+
+
+class Group(_Strict):
+    group: str = Field(..., max_length=20)
+    cells: int = Field(0, ge=0)
+    rings: list[Ring] = Field(..., max_length=20)
+
+
+class Region(_Strict):
+    name: str = Field(..., max_length=20)
+    ring: Ring = Field(..., min_length=3)
+
+
+class Level(_Strict):
+    pools: list[Pool] = Field(default_factory=list, max_length=300)
+    groups: list[Group] = Field(default_factory=list, max_length=100)
+    regions: list[Region] = Field(default_factory=list, max_length=300)
+
+
+class Look(_Strict):
+    title: str = Field(..., max_length=200)
+    color: str = Field(..., pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class Source(_Strict):
+    format: Literal["spinalatlas-source"]
+    schema_: Literal[1] = Field(..., alias="schema")
+    id: str = Field(..., pattern=r"^[a-z0-9][a-z0-9-]{0,40}$")
+    title: str = Field(..., min_length=1, max_length=200)
+    source: str = Field(..., max_length=500)
+    rights: str = Field(..., min_length=1, max_length=300)
+    about: str = Field("", max_length=2000)
+    check: str = Field("", max_length=1000)
+    species: str = Field(..., max_length=80)
+    latin: str = Field("", max_length=80)
+    age: Optional[Literal["adult", "young"]] = None
+    atlas: str = Field(..., max_length=80)  # в координатах какого атласа
+    units: Literal["mm"] = "mm"
+    groups: dict[str, Look] = Field(default_factory=dict)
+    muscles: dict[str, str] = Field(default_factory=dict)
+    positions: dict[str, Level] = Field(..., min_length=1, max_length=200)
+
+
+@lru_cache(8)
+def _read(p: Path, stamp: float) -> dict:
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+@lru_cache(64)
+def _moves(run: Path, stamp: float) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Куда совмещение перенесло точки атласа: вариант и половина -> миллиметры атласа и пиксели снимка."""
+    d = json.loads((run / "transforms.json").read_text(encoding="utf-8"))
+    return {k: (np.array(v["points_atlas_mm"]), np.array(v["points_image_px"])) for k, v in d.items() if "points_image_px" in v}
+
+
+class Sources:
+    def __init__(self, workspace: Path):
+        self.root = Path(workspace) / "sources"
+
+    def path(self, sid: str) -> Path:
+        p = self.root / f"{sid}.json"
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", sid) or not p.is_file():
+            raise SectionError("нет такого источника", 404)
+        return p
+
+    def get(self, sid: str) -> dict:
+        p = self.path(sid)
+        return _read(p, p.stat().st_mtime)
+
+    def _about(self, d: dict) -> dict:
+        levels = d["positions"].values()
+        return {**{k: d.get(k) for k in ("id", "title", "source", "rights", "about", "check", "species", "age", "groups", "muscles")}, "positions": list(d["positions"]),
+                "pools": any(q.get("pools") for q in levels), "regions": any(q.get("regions") for q in levels)}
+
+    def all(self) -> list[dict]:
+        return [self._about(self.get(p.stem)) for p in sorted(self.root.glob("*.json"))]
+
+    def add(self, data: bytes) -> dict:
+        if len(data) > LIMIT:
+            raise SectionError("файл источника слишком велик", 413)
+        try:
+            raw = json.loads(data.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError) as e:
+            raise SectionError("это не файл источника знаний", 422) from e
+        if not isinstance(raw, dict) or raw.get("format") != FORMAT:
+            raise SectionError("это не файл источника знаний", 422)
+        try:
+            d = Source.model_validate(raw).model_dump(by_alias=True, mode="json")
+        except ValidationError as e:
+            first = e.errors()[0]
+            raise SectionError(f"в файле источника ошибка: {'.'.join(map(str, first['loc']))[:80]} — {first['msg'][:120]}", 422) from e
+        here = about()
+        if d["atlas"] != here["id"] or set(d["positions"]) - set(here["positions"]):
+            raise SectionError(f"источник сделан для другого атласа: {d['atlas'][:40]}", 422)
+        write_json(self.root / f"{d['id']}.json", d)
+        return self._about(d)
+
+    def delete(self, sid: str) -> None:
+        self.path(sid).unlink()
+
+    def on_map(self, run: Path, candidates: list[str], species: str = "") -> dict:
+        """Пулы и пластины источников в пикселях снимка для каждого варианта уровня."""
+        kin = species.strip().casefold()
+        used = [d for d in (self.get(p.stem) for p in sorted(self.root.glob("*.json"))) if not kin or d["species"].casefold() == kin]
+        out = {"sources": [self._about(d) for d in used], "moved": True, "levels": {c: {} for c in candidates}}
+        if not used:
+            return out
+        t = run / "transforms.json"
+        moves = _moves(run, t.stat().st_mtime) if t.is_file() else {}
+        out["moved"] = bool(moves)  # расчёт прежней сборки мог не записать совмещение
+        for c in candidates:
+            found = [d for d in used if c in d["positions"]]
+            sides = {s: moves[f"{c}_{s}"] for s in ("left", "right") if f"{c}_{s}" in moves}
+            if not found or not sides:
+                continue
+            flat, slots = [], []
+            for d in found:
+                q = d["positions"][c]
+                for kind, items in (("pools", q["pools"]), ("groups", q["groups"]), ("regions", q["regions"])):
+                    for n, v in enumerate(items):
+                        for ring in v.get("rings") or [v["ring"]]:
+                            slots.append((d["id"], kind, n, len(flat), len(ring)))
+                            flat += ring
+            if not flat:
+                continue
+            xy = np.array(flat, float)
+            for side, (a, b) in sides.items():
+                a, keep = np.unique(a.round(4), axis=0, return_index=True)
+                px = np.round(RBFInterpolator(a, b[keep], kernel="thin_plate_spline", neighbors=min(60, len(a)))(xy), 1).tolist()
+                rings: dict[tuple, list] = {}
+                for sid, kind, n, start, size in slots:
+                    rings.setdefault((sid, kind, n), []).append(px[start:start + size])
+                for (sid, kind, n), r in rings.items():
+                    d = next(q for q in found if q["id"] == sid)
+                    v = d["positions"][c][kind][n]
+                    row = {"side": side, "rings": r}
+                    if kind == "regions":
+                        row |= {"name": v["name"], "color": COLORS.get(v["name"], "#888888")}
+                    else:
+                        row |= {"group": v["group"], "cells": v["cells"], "color": (d["groups"].get(v["group"]) or {}).get("color", "#c0392b")}
+                        if kind == "pools":
+                            row |= {"muscle": v["muscle"], "title": d["muscles"].get(v["muscle"], v["muscle"])}
+                    out["levels"][c].setdefault(sid, {}).setdefault(kind, []).append(row)
+        return out

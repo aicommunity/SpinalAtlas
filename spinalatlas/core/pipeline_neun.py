@@ -108,7 +108,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     weights = list(share_of.values())
     hint = orient.from_ring(ring, list(ref.values()))
 
-    maps, reg = {i: [] for i in traced}, {}
+    maps, reg, moves = {i: [] for i in traced}, {}, {}  # moves — куда переехали точки атласа: по ним на карту ложатся пулы из других источников
     for step, (side, fr) in enumerate(frames.items()):
         say(0.45 + 0.2 * step, "Совмещение с атласом")
         for i in traced:
@@ -116,6 +116,8 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
             body = regions.main_body(at[i]["gray_matter"], regs)
             t = register.fit(body, halves[side])
             reg[f"{i}_{side}"] = register.quality(t, body, halves[side])
+            grid = np.vstack([np.array(body.segmentize(0.05).exterior.coords)[:-1], register._grid(body)[::7]])
+            moves[f"{i}_{side}"] = {"points_atlas_mm": grid.round(4).tolist(), "points_image_px": fr.to_image(t(grid)).round(2).tolist()}
             for g in regions.warp(regs, t):
                 q = g["polygon"].intersection(halves[side])
                 if not q.is_empty:
@@ -160,6 +162,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
                      "by_side": lev["sides"], "segments": lev["segments"], "positions": prob, **lev["extra"]},
            "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, "regions": table, **size, **told(cfg, hint)}
     io.write_json(out / "result.json", res)
+    io.write_json(out / "transforms.json", moves)
     page = _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm)
     text = (f"сегмент: {'отказ' + zoned(lev['extra']) if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
             + ", ".join(f"{i} {w:.0%}" for i, w in zip(traced, weights))

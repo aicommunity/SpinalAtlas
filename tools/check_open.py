@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ANIMAL = r"(?<![A-Za-z])K2\d\d(?!\d)|(?<![A-Za-z])K20(?!\d)|videozavr|(?:^|[/\\])25[ _]L\d"  # номера животных лаборатории и имена её снимков
-PRIVATE_NAME = re.compile(ANIMAL + r"|K7_C3|NeuN_orig|\.nd2$|\.czi$|^lab/", re.I)
+PRIVATE_NAME = re.compile(ANIMAL + r"|K7_C3|NeuN_orig|\.nd2$|\.czi$|\.source\.json$|^lab/", re.I)
 PRIVATE_TEXT = re.compile(r"\b10\.245\.\d+\.\d+|\b192\.168\.\d+\.\d+|alexab-unit|CatsBrainData|OneDrive|C:[\\/]Users[\\/]\w+|/home/(?!user\b|a b)\w+|" + ANIMAL + r"|@[\w-]+\.(?:ru|com)\b"
                           r"|ghp_\w+|github_pat_\w+|BEGIN [A-Z ]*PRIVATE KEY", re.I)
 KNOWN = {  # разрешённые совпадения: файл -> выражение

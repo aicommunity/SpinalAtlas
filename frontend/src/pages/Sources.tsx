@@ -1,0 +1,77 @@
+import { useMemo, useRef, useState } from 'react';
+import { call, del, get, type OnMap, type OnMapRow, type Source, type XY } from '../api';
+import { path } from '../geometry';
+import { useT } from '../i18n';
+import { useSession } from '../session';
+import { Button, Loaded, useLoad, useNotice } from '../ui';
+
+const shape = (rings: XY[][]) => rings.map((r) => path(r, true)).join('');
+const middle = (r: XY[]): XY => [r.reduce((s, p) => s + p[0], 0) / r.length, r.reduce((s, p) => s + p[1], 0) / r.length];
+
+export interface Known { data?: OnMap; pools: boolean; plates: boolean; pick: string; setPools: (v: boolean) => void; setPlates: (v: boolean) => void; setPick: (v: string) => void }
+
+/** Что другие работы говорят об этом уровне: пулы мотонейронов и второй атлас. В расчёт это не входит. */
+export function useKnown(job: string): Known {
+  const state = useLoad((s) => get<OnMap>(`/jobs/${job}/sources`, s), [job]);
+  const [pools, setPools] = useState(false);
+  const [plates, setPlates] = useState(false);
+  const [pick, setPick] = useState('');
+  return { data: state.data, pools, plates, pick, setPools, setPlates, setPick };
+}
+
+/** Группы мышц в источниках пронумерованы римскими цифрами, как пластины. На карте им даны обычные номера, иначе «VII» читается как пластина. */
+const roman = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+const label = (g = '') => (roman.includes(g) ? String(roman.indexOf(g) + 1) : g);
+const rows = (k: Known, variant: string, kind: 'pools' | 'groups' | 'regions') => Object.values(k.data?.levels[variant] ?? {}).flatMap((q) => q[kind] ?? []);
+/** pick: пусто — группы мышц, «g:VI» — мышцы одной группы, «m:soleus» — одна мышца. */
+const chosen = (k: Known, variant: string) => (!k.pick ? rows(k, variant, 'groups') : rows(k, variant, 'pools').filter((r) => (k.pick.startsWith('g:') ? r.group === k.pick.slice(2) : r.muscle === k.pick.slice(2))));
+
+export function KnownLayer({ known, variant, k }: { known: Known; variant: string; k: number }) {
+  const drawn = useMemo(() => (known.pools ? chosen(known, variant).map((r) => ({ r, d: shape(r.rings), at: middle(r.rings.reduce((a, b) => (b.length > a.length ? b : a))) })) : []), [known.data, known.pools, known.pick, variant]);
+  const plates = useMemo(() => (known.plates ? rows(known, variant, 'regions').map((r) => shape(r.rings)) : []), [known.data, known.plates, variant]);
+  return <>{plates.map((d, i) => <path key={i} d={d} className="border border-second" />)}
+    {drawn.map(({ r, d }, i) => <path key={i} d={d} className="pool" style={{ fill: r.color, stroke: r.color }} />)}
+    {!known.pick && drawn.map(({ r, at }, i) => <text key={i} x={at[0]} y={at[1]} fontSize={13 / k} className="region-name pool-name" style={{ stroke: r.color }}>{label(r.group)}</text>)}</>;
+}
+
+/** Переключатели и легенда рядом с картой. Нет источников — нет и переключателей. */
+export function KnownPanel({ known, variant, title, young }: { known: Known; variant: string; title: string; young: boolean }) {
+  const t = useT();
+  if (!known.data?.sources.length) return null;
+  const pools = rows(known, variant, 'pools'), plates = rows(known, variant, 'regions'), groups = rows(known, variant, 'groups').filter((g, i, all) => all.findIndex((q) => q.group === g.group) === i);
+  const look = Object.assign({}, ...known.data.sources.map((s) => s.groups)) as Source['groups'];
+  const names = [...new Map(pools.map((p) => [p.muscle!, p.title!])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'ru')), used = known.data.sources.filter((s) => known.data!.levels[variant]?.[s.id]);
+  return <fieldset className="layers known"><legend>{t('known.title')}</legend>
+    {!known.data.moved ? <p className="hint">{t('known.old')}</p> : !used.length ? <p className="hint">{t('known.none', { v: title })}</p> : <>
+      {pools.length > 0 && <label className="check"><input type="checkbox" checked={known.pools} onChange={(e) => known.setPools(e.target.checked)} /> {t('known.pools')}</label>}
+      {plates.length > 0 && <label className="check"><input type="checkbox" checked={known.plates} onChange={(e) => known.setPlates(e.target.checked)} /> {used.find((s) => s.regions)?.title ?? t('known.second')}</label>}
+      {known.pools && <><select aria-label={t('known.pick')} value={known.pick} onChange={(e) => known.setPick(e.target.value)}><option value="">{t('known.groups')}</option>
+        <optgroup label={t('known.group')}>{groups.map((g) => <option key={g.group} value={`g:${g.group}`}>{`${label(g.group)}: ${look[g.group!]?.title ?? ''}`}</option>)}</optgroup>
+        <optgroup label={t('known.muscle')}>{names.map(([k, v]) => <option key={k} value={`m:${k}`}>{v}</option>)}</optgroup></select>
+        {!known.pick && <ul className="plain legend">{groups.map((g) => <li key={g.group}><i className="swatch" style={{ background: g.color }} />{label(g.group)}: {look[g.group!]?.title}</li>)}</ul>}
+        <p className="hint">{t('known.shift')}{young && ` ${t('known.young')}`}</p></>}</>}</fieldset>;
+}
+
+/** Чьи мотонейроны лежат в этой точке и как её называет второй атлас. */
+export function KnownHere({ known, variant, at, within }: { known: Known; variant: string; at: XY; within: (rings: XY[][], p: XY) => boolean }) {
+  const t = useT();
+  const inside = (r: OnMapRow) => r.rings.some((q) => within([q], at));
+  const pools = rows(known, variant, 'pools').filter(inside).sort((a, b) => b.cells! - a.cells!), plate = rows(known, variant, 'regions').filter(inside).pop();
+  if (!pools.length && !plate) return null;
+  return <>{plate && <p>{t('known.secondHere', { v: plate.name! })}</p>}{pools.length > 0 && <><p>{t('known.here')}</p><ul className="plain">{pools.slice(0, 8).map((p) => <li key={p.muscle}><i className="swatch" style={{ background: p.color }} />{p.title} <span className="hint">{t('known.cells', { n: p.cells! })}</span></li>)}</ul></>}</>;
+}
+
+/** Источники знаний на странице атласа: что загружено, откуда и на каких правах. */
+export function SourcesCard() {
+  const t = useT();
+  const { can } = useSession();
+  const { ok, fail } = useNotice();
+  const input = useRef<HTMLInputElement>(null);
+  const state = useLoad((s) => get<Source[]>('/sources', s), []);
+  const load = (f?: File) => { if (!f) return; const form = new FormData(); form.append('file', f); call<Source>('POST', '/sources', form).then((r) => { ok(t('sources.added', { v: r.title })); state.reload(); }, fail); };
+  return <section className="card"><header className="card-head"><div><h2>{t('sources.title')}</h2><p className="hint">{t('sources.about')}</p></div>
+    {can('researcher') && <><input ref={input} type="file" className="visually-hidden" accept=".json" aria-label={t('sources.file')} onChange={(e) => { load(e.target.files?.[0]); e.target.value = ''; }} /><Button onClick={() => input.current?.click()}>{t('sources.add')}</Button></>}</header>
+    <Loaded state={state}>{(all) => all.length === 0 ? <p className="hint">{t('sources.empty')}</p> : <ul className="sources">{all.map((s) => <li key={s.id}><div><strong>{s.title}</strong><p>{s.about}</p>{s.check && <p>{s.check}</p>}
+      <p className="hint">{s.source}. {t('sources.levels', { v: [...new Set(s.positions.map((p) => p.split('_')[0]))].join(', ') })}</p><p className="hint">{s.rights}</p></div>
+      {can('researcher') && <Button small kind="quiet" onClick={() => { if (confirm(t('sources.deleteAsk', { v: s.title }))) del(`/sources/${s.id}`).then(state.reload, fail); }}>{t('delete')}</Button>}</li>)}</ul>}</Loaded></section>;
+}
