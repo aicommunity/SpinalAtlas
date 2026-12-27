@@ -48,7 +48,7 @@ async def get_series(request: Request, pid: str):
             # Уровень берётся из последнего расчёта, а не из принятого: заключение человека показано рядом
             job = s["work"] and s["work"]["done"] and s["work"]["done"]["id"]
             r = _result(st, job) if job else None
-            row = {"section": i, "name": s["name"], "stain": s["stain"], "job": job, "accepted": s["conclusion"] and s["conclusion"]["level"], "stale": bool(s["work"] and s["work"]["done"] and s["work"]["done"].get("stale")),
+            row = {"section": i, "name": s["name"], "stain": s["stain"], "job": job, "accepted": s["conclusion"]["level"] if s["conclusion"] and not s["conclusion"]["excluded"] else None, "stale": bool(s["work"] and s["work"]["done"] and s["work"]["done"].get("stale")),
                    "open": bool(s["work"] and s["work"]["open"]), "refused": bool(r and r["level"]["refused"]), "limit": r and r["level"].get("limit"), "joint": None}
             rows.append(row)
             reason = st.results.exclusion(job, s) if job else ""
@@ -68,7 +68,7 @@ async def get_series(request: Request, pid: str):
     rows = await run_in_threadpool(compute)
     return {"revision": saved.get("revision", 0), "author": saved.get("author"), "updated_at": saved.get("updated_at"), "enough": series.ENOUGH, "segments": SEGMENTS, "rows": rows,
             "conflict": next((row["conflict"] for row in rows if row.get("conflict")), None),
-            "outside": [{"section": i, "name": s["name"], "level": s["conclusion"]["level"] if s["conclusion"] else ((s["work"] or {}).get("done") or {}).get("result", {}).get("level") if s["work"] else None} for i, s in mine.items() if i not in order]}
+            "outside": [{"section": i, "name": s["name"], "level": s["conclusion"]["level"] if s["conclusion"] and not s["conclusion"]["excluded"] else None} for i, s in mine.items() if i not in order]}
 
 
 @router.put("/projects/{pid}/series")

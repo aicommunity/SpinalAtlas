@@ -106,7 +106,7 @@ export interface Comparison {
 }
 export interface Inputs {
   recorded: { type: string; params: Record<string, unknown>; files: Record<string, { path: string | null; sha256: string; copy?: string }>; program: { version: string; build: string } } | null;
-  stale: { what: 'quarter_turns' | 'um_per_px' | 'gray' | 'points' | 'atlas' | 'borders' | 'species' | 'age' | 'age_group' | 'animal' | 'stain' | 'project_uid' | 'image'; positions?: string[] }[] | null; repeat_of: string | null; repeat: Comparison | null;
+  stale: { what: 'quarter_turns' | 'um_per_px' | 'gray' | 'points' | 'atlas' | 'borders' | 'species' | 'age' | 'age_group' | 'animal' | 'stain' | 'project_uid' | 'resources' | 'image'; positions?: string[] }[] | null; repeat_of: string | null; repeat: Comparison | null;
 }
 export interface JsonSchema {
   type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]; anyOf?: JsonSchema[]; const?: unknown;

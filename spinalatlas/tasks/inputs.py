@@ -1,20 +1,59 @@
 """Замороженные входы: что именно вошло в расчёт. Лежат рядом с результатом, по ним расчёт можно повторить."""
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
+from functools import lru_cache
 
 from pydantic import BaseModel
 
 from .. import __version__
-from .._build import build
+from .._build import build, info
 from ..core import io, regions
-from ..core.paths import use_workspace
+from ..core.paths import RESOURCES, use_workspace
 from .base import Context, Task
 
 FILE, FOLDER = "inputs.json", "inputs"
 IMAGE = "image"  # снимок велик и сам не меняется: от него хранится только контрольная сумма
 ATLAS = "atlas"
+
+
+@lru_cache(maxsize=1)
+def _atlas_version() -> str:
+    """Отпечаток встроенных геометрий и калибровки для неизменяемой установки."""
+    digest = hashlib.sha256()
+    for folder in ("atlas", "calibration"):
+        for path in sorted((RESOURCES / folder).rglob("*")):
+            if path.suffix not in (".geojson", ".json"):
+                continue
+            digest.update(path.relative_to(RESOURCES).as_posix().encode())
+            digest.update(b"\0")
+            digest.update(hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).digest())
+    return digest.hexdigest()
+
+
+@lru_cache(maxsize=8)
+def resources(task: str, contour: str | None = None) -> dict:
+    """Идентификаторы поставляемых ресурсов. Внешние веса сверяются при загрузке вычислителем."""
+    versions = {}
+    if task.startswith("section."):
+        versions["atlas"] = _atlas_version()
+    if task == "section.myelin" and contour != "rules":
+        versions["outline"] = {p.name: io.sha256(p) for p in sorted((RESOURCES / "models").glob("outline-*.onnx"))}
+    if task in ("cells.segment", "section.neurons"):
+        catalog = json.loads((RESOURCES / "models.json").read_text(encoding="utf-8"))
+        versions["detector_catalog"] = {key: catalog[key]["sha256"] for key in ("cellpose", "stardist")}
+    return versions
+
+
+def provenance(task: str, params: dict) -> dict:
+    age = params.get("age_group")
+    from_project = (params.get("specimen") or {}).get("age_group")
+    source = "project" if age and age == from_project else "parameter" if age else "unknown"
+    return {"schema": 3, "resources": resources(task, params.get("contour")),
+            "age_source": source if task == "section.myelin" else "not_applied",
+            "program": {"version": __version__, "build": build(), "commit": info().get("full_commit") or info()["commit"]}}
 
 
 def paths(params: BaseModel) -> dict[str, str]:
@@ -46,5 +85,5 @@ def record(task: Task, params: BaseModel, ctx: Context) -> None:
         with use_workspace(ctx.workspace):
             copy.write_text(json.dumps(regions.current_edits(), ensure_ascii=False, sort_keys=True), encoding="utf-8")
         files[ATLAS] = {"path": None, "sha256": io.sha256(copy), "copy": f"{FOLDER}/{ATLAS}.json"}
-    io.write_json(ctx.out / FILE, {"schema": 2, "type": task.name, "params": params.model_dump(mode="json"), "files": files,
-                                   "program": {"version": __version__, "build": build()}})
+    frozen = params.model_dump(mode="json")
+    io.write_json(ctx.out / FILE, {**provenance(task.name, frozen), "type": task.name, "params": frozen, "files": files})

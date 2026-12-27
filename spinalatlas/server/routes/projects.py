@@ -38,7 +38,9 @@ def _sections(request: Request, work: dict | None) -> list[dict]:
         if w and w["done"]:
             w["done"]["stale"] = st.results.stale(w["done"]["id"], s, edits)
         if s["conclusion"]:
-            s = {**s, "conclusion": {**s["conclusion"], "stale": _stale(st, s, edits)}}
+            c = s["conclusion"]
+            why = st.results.exclusion(c["job"], s, c.get("level"), edits)
+            s = {**s, "conclusion": {**c, "stale": _stale(st, s, edits), "excluded": why}}
         out.append({**s, "animal": animal.get(s["project"], ""), "work": w})
     return out
 
@@ -46,7 +48,7 @@ def _sections(request: Request, work: dict | None) -> list[dict]:
 def _count(rows: list[dict]) -> dict:
     known = [s["work"] for s in rows if s["work"] is not None]
     return {"sections": len(rows), "contours": sum(s["has_gray"] for s in rows), "computed": sum(w["done"] is not None for w in known), "open": sum(w["open"] for w in known),
-            "accepted": sum(s["conclusion"] is not None for s in rows), "stale": sum(bool(w["done"] and w["done"].get("stale")) for w in known), "refused": sum(bool(w["done"] and (w["done"]["result"] or {}).get("refused")) for w in known), "no_stain": sum(not s["stain"] for s in rows)}
+            "accepted": sum(s["conclusion"] is not None and not s["conclusion"].get("excluded") for s in rows), "stale": sum(bool(w["done"] and w["done"].get("stale")) for w in known), "refused": sum(bool(w["done"] and (w["done"]["result"] or {}).get("refused")) for w in known), "no_stain": sum(not s["stain"] for s in rows)}
 
 
 @router.get("/projects", dependencies=[Depends(observer)])

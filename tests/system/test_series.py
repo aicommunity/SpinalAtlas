@@ -11,6 +11,7 @@ from spinalatlas.core import io
 from spinalatlas.core.paths import init_workspace
 from spinalatlas.server.app import create_app
 from spinalatlas.service.settings import Settings
+from spinalatlas.tasks.inputs import provenance
 from tests.core.test_series import peak
 from tests.system.test_server import png, upload
 
@@ -40,7 +41,7 @@ def lab(tmp_path, monkeypatch):
             best = max(probs, key=probs.get).split("_")[0]
             io.write_json(run / "result.json", {"level": {"best_segment": best, "refused": False, "positions": probs}, "candidates": {max(probs, key=probs.get): 1.0}, "inside": neurons, "gray_mm2": 5.0,
                                                 "regions": [{"region": "VIII", "neurons": neurons, "area_share": 0.2, "area_mm2": area, "density_per_mm2": neurons / area}]})
-            io.write_json(run / "inputs.json", {"type": "section.neurons", "params": {"quarter_turns": 0, "um_per_px": 2.0, "specimen": c.app.state.results.specimen(s)},
+            io.write_json(run / "inputs.json", {**provenance("section.neurons", {}), "type": "section.neurons", "params": {"quarter_turns": 0, "um_per_px": 2.0, "specimen": c.app.state.results.specimen(s)},
                                                    "files": {"image": {"path": s["image"], "sha256": s["sha256"]}}, "program": {"version": "0.0.1", "build": "сборка"}})
             return s["id"], i
         c.add = add

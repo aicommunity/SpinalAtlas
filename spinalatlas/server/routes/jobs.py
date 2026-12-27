@@ -273,6 +273,9 @@ async def drawn(request: Request, job_id: str, width_mm: float = Query(170, ge=3
         raise HTTPException(409, "расчёт отклонён, рисунок карты недоступен")
     s = st.sections.get((await st.queue.call("GET", f"/jobs/{job_id}"))["section"])
     mine = s["conclusion"] and s["conclusion"]["job"] == job_id
+    level = s["conclusion"]["level"] if mine else None
+    if reason := await run_in_threadpool(st.results.exclusion, job_id, s, level):
+        raise HTTPException(409, reason)
 
     def make() -> str:
         img = turned(io.imread(st.workspace / s["image"]), m["quarter_turns"])

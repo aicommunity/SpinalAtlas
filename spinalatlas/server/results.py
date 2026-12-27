@@ -12,7 +12,7 @@ from ..core.paths import use_workspace
 from ..core.regions import current_edits
 from ..core.segments import about
 from ..orchestrator.store import QueueError
-from ..tasks.inputs import ATLAS, FILE, IMAGE
+from ..tasks.inputs import ATLAS, FILE, IMAGE, resources
 from .projects import AGES, Projects
 from .sections import SectionError, Sections, content
 
@@ -63,14 +63,14 @@ class Results:
                 "age_group": p.get("age_group", ""), "age": p.get("age", "")}
 
     def matches(self, job_id: str, section: dict) -> bool:
-        """Имя папки не доказывает тождество среза. Для старой карты нужен хотя бы сохранённый хеш."""
+        """Имя папки и совпадающие пиксели без идентификатора среза не доказывают тождество."""
         try:
             got = self.frozen(job_id)
             if got is None:
                 return False
             data = got[0]
             before = data["params"].get("specimen")
-            if before and (before.get("uid") != section["uid"] or before.get("sha256") != section["sha256"]):
+            if not before or before.get("uid") != section["uid"] or before.get("sha256") != section["sha256"]:
                 return False
             if data["files"][IMAGE]["sha256"] != section["sha256"]:
                 return False
@@ -125,8 +125,10 @@ class Results:
             return [{"what": "image"}]
         p, out = d["params"], []
         before = p.get("specimen")
-        if not before:
+        if not before or not d.get("resources") or not d.get("age_source"):
             return None
+        if d["resources"] != resources(d["type"], p.get("contour")):
+            out.append({"what": "resources"})
         current = self.specimen(section)
         for key in ("project_uid", "animal", "species", "age_group", "age", "stain"):
             if before.get(key) != current[key]:
@@ -172,13 +174,21 @@ class Results:
             if not current or not self.matches(job["id"], current):
                 raise QueueError("снимок с тех пор удалён или заменён: повторить расчёт нельзя", 409)
         d, params = got[0], dict(got[0]["params"])
+        if job.get("section") and (not params.get("specimen") or not d.get("resources")):
+            raise QueueError("у старого расчёта не подтверждены условия. Выберите новый расчёт", 409)
+        if d.get("resources") and d["resources"] != resources(d["type"], params.get("contour")):
+            raise QueueError("изменились встроенные ресурсы. Выберите новый расчёт", 409)
         if "fraction_log_sd" in params and not params.get("measure"):  # какой мерой считали на самом деле, сказано в результате
             made = json.loads((self.ws / "runs" / job["id"] / "result.json").read_text(encoding="utf-8"))
-            params["measure"] = made["level"]["calibration"].get("measure", "iou_shape")
+            if made["level"].get("calibration"):
+                params["measure"] = made["level"]["calibration"].get("measure", "iou_shape")
         if job["type"] == "section.myelin" and not params.get("contour"):  # и чем искали контуры
             params["contour"] = json.loads((self.ws / "runs" / job["id"] / "result.json").read_text(encoding="utf-8")).get("contour", "rules")
         for name, f in d["files"].items():
             if "copy" in f:
+                copy = self.folder(job["id"]) / f["copy"]
+                if not copy.is_file() or io.sha256(copy) != f["sha256"]:
+                    raise QueueError("сохранённый вход отсутствует или изменён. Выберите новый расчёт", 409)
                 params[name] = f"runs/{job['id']}/{f['copy']}"
             elif name == IMAGE and (not (self.ws / f["path"]).is_file() or io.sha256(self.ws / f["path"]) != f["sha256"]):
                 raise QueueError("снимок с тех пор удалён или заменён: повторить расчёт нельзя", 409)
@@ -211,4 +221,11 @@ class Results:
         for i in (a, b):
             if not (self.folder(i) / "result.json").is_file() and not (self.folder(i) / FILE).is_file():
                 raise QueueError("у расчёта нет результата", 404)
+        left, right = self.frozen(a), self.frozen(b)
+        if not left or not right:
+            raise QueueError("связь расчётов со срезом не подтверждена", 409)
+        sample = left[0]["params"].get("specimen") or {}
+        section = next((s for s in self.sections.all() if s["uid"] == sample.get("uid")), None)
+        if not section or not self.matches(a, section) or not self.matches(b, section):
+            raise QueueError("сравнивать можно только расчёты одного исходного снимка", 409)
         return compare.compare(self.folder(a), self.folder(b))

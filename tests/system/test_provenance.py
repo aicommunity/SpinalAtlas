@@ -12,6 +12,7 @@ from spinalatlas.core.paths import init_workspace
 from spinalatlas.server.app import create_app
 from spinalatlas.server.sections import SectionError
 from spinalatlas.service.settings import Settings
+from spinalatlas.tasks.inputs import provenance
 from tests.system.test_frozen import finished, live, ws  # noqa: F401
 from tests.system.test_server import png, upload
 
@@ -30,7 +31,7 @@ def specimen(tmp_path, monkeypatch):
                "params": params, "extra": {}, "created_by": s["created_by"], "title": "карта"}
         run = workspace / "runs" / job["id"]
         run.mkdir()
-        io.write_json(run / "inputs.json", {"params": params, "files": {"image": {"path": s["image"], "sha256": s["sha256"]}},
+        io.write_json(run / "inputs.json", {"params": params, **provenance(job["type"], params), "files": {"image": {"path": s["image"], "sha256": s["sha256"]}},
                                              "type": job["type"], "program": {"build": "test"}})
         io.write_json(run / "result.json", {"id": "test", "candidates": {"L4_M": 1.0}, "level": {"refused": False, "best_segment": "L4"},
                                              "regions": [{"name": "I", "area_mm2": 1.0}]})
@@ -68,6 +69,36 @@ def test_reused_name_never_inherits_a_map(specimen, tmp_path):
     assert c.get(A + "/jobs/test1/inputs").json()["stale"] == []
 
 
+@pytest.mark.parametrize("old", [True, False])
+def test_unconfirmed_or_changed_resources_are_excluded(specimen, old):
+    c, s, job, run = specimen
+    meta = json.loads((run / "inputs.json").read_text(encoding="utf-8"))
+    assert meta["age_source"] == "project" and len(meta["resources"]["atlas"]) == 64
+    assert provenance("section.myelin", {"age_group": "adult"})["age_source"] == "parameter"
+    if old:
+        meta.pop("resources")
+    else:
+        meta["resources"]["atlas"] = "0" * 64
+    io.write_json(run / "inputs.json", meta)
+    stale = c.get(A + "/jobs/test1/inputs").json()["stale"]
+    assert stale == (None if old else [{"what": "resources"}])
+    assert accept(c, s).status_code == 409
+    assert c.post(A + "/jobs/test1/repeat").status_code == 409
+
+
+def test_same_pixels_do_not_allow_comparing_another_specimen(specimen):
+    c, s, job, run = specimen
+    meta = json.loads((run / "inputs.json").read_text(encoding="utf-8"))
+    other = run.parent / "other"
+    other.mkdir()
+    meta["params"]["specimen"]["uid"] = "b" * 32
+    io.write_json(other / "inputs.json", meta)
+    assert c.get(A + "/compare/test1/other").status_code == 409
+    meta["params"].pop("specimen")
+    io.write_json(other / "inputs.json", meta)
+    assert not c.app.state.results.matches("other", s)
+
+
 def test_changed_file_is_not_its_old_image(specimen):
     c, s, job, run = specimen
     (c.app.state.workspace / s["image"]).write_bytes(b"replaced")
@@ -88,6 +119,7 @@ def test_stale_is_out_of_every_table(specimen):
     assert len(c.get(p).json()["rows"]) == 1
     assert c.put(f"{A}/sections/{s['id']}", json={"name": s["name"], "project": s["project"], "stain": "neun", "um_per_px": 2}).status_code == 200
     assert not list(csv.DictReader(c.get(p + ".csv").text.splitlines()))
+    assert c.get(f"{A}/projects/{s['project']}").json()["counts"]["accepted"] == 0
     assert not c.get(p).json()["rows"]
     assert c.get(A + "/animals").json()["animals"][0]["values"] == {}
     assert c.get(f"{A}/sections/{s['id']}").json()["conclusion"]["job"] == job["id"]
@@ -100,7 +132,7 @@ def test_corrected_map_keeps_automatic_neuron_source(specimen, monkeypatch):
     for j in (original, border, dict(original, id="detected", type="section.detect")):
         folder = run.parent / j["id"]
         folder.mkdir(exist_ok=True)
-        io.write_json(folder / "inputs.json", {"params": j["params"], "type": j["type"], "files": {"image": {"sha256": s["sha256"]}}})
+        io.write_json(folder / "inputs.json", {**provenance(j["type"], j["params"]), "params": j["params"], "type": j["type"], "files": {"image": {"sha256": s["sha256"]}}})
 
     async def queue(method, path, body=None, params=None):
         if method == "POST":
@@ -164,4 +196,8 @@ def test_refused_run_keeps_contours_but_not_map(live, tmp_path, stain, species):
     assert not c.get(f"{A}/projects/{pid}/summary").json()["rows"]
     assert not (c.app.state.workspace / "runs" / j["id"] / "labels.tif").exists()
     if not species:
+        repeated = c.post(prefix + "/repeat")
+        assert repeated.status_code == 201
+        second = finished(c, repeated.json()["id"])
+        assert second["result"]["refused"] and second["result"]["reason"] == m["reason"]
         assert j["params"]["age_group"] is None and "неизвестен" in m["reason"]
