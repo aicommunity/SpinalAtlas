@@ -142,8 +142,8 @@ async def again(request: Request, job_id: str, body: Again, user: dict = Depends
         j = first  # изменилось то, на чём стоит правка: сначала новая карта, затем правку можно перенести на неё
     p = {k: v for k, v in {**j["params"], **body.params}.items() if v is not None}
     p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot(), "specimen": st.results.specimen(s)}
-    if j["type"] == "section.myelin" and (age := st.results.age(s)):
-        p["age_group"] = age
+    if j["type"] == "section.myelin":
+        p["age_group"] = st.results.age(s) or (body.params.get("age_group") if st.results.supported(s) else None)
     item = {"type": j["type"], "title": st.sections.title(s, j["type"]), "section": s["id"]}
     if j["type"] == "section.neurons":
         if (body.source or ("points" if j["params"].get("points") else "cells")) == "points":

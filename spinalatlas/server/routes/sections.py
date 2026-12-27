@@ -189,16 +189,21 @@ async def scored(request: Request, sid: str, job: Optional[str] = None, tol: flo
 @router.put("/sections/{sid}/conclusion")
 async def conclude(request: Request, sid: str, body: Conclusion, user: dict = Depends(researcher)):
     st = request.app.state
-    s = st.sections.get(sid)
     if body.job:
         j = await st.queue.call("GET", f"/jobs/{body.job}") if body.job.isalnum() else {}
         if j.get("section") != sid or j.get("state") != "done" or not j.get("type", "").startswith("section."):
             raise HTTPException(422, "принять можно только готовую карту этого среза")
-        if not st.results.matches(body.job, s):
-            raise HTTPException(409, "не удалось подтвердить связь карты с текущим снимком")
         if body.level is None:
             raise HTTPException(422, "укажите окончательный сегмент")
-    return st.sections.save_annotation(s["id"], "conclusion", body.model_dump(exclude={"base"}), user["name"], body.base)
+        if (j.get("result") or {}).get("refused"):
+            raise HTTPException(409, "отказ от карты: исправьте входы и повторите расчёт")
+    def save():
+        with st.sections.lock:
+            current = st.sections.get(sid)
+            if body.job and (why := st.results.exclusion(body.job, current, body.level)):
+                raise HTTPException(409, why)
+            return st.sections.save_annotation(sid, "conclusion", body.model_dump(exclude={"base"}), user["name"], body.base)
+    return await run_in_threadpool(save)
 
 
 @router.get("/sections/{sid}/contour", dependencies=[Depends(observer)])
@@ -252,7 +257,8 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
     common = {"section": sid, "priority": body.priority}
     title = lambda kind: {"type": kind, "title": st.sections.title(s, kind), **common}
     if body.pipeline == "myelin":  # возраст из проекта главнее: выбрать его для одного расчёта можно, только если в проекте он не назван
-        items = [{**title("section.myelin"), "params": base | ({"age_group": age} if (age := st.results.age(s)) else {})}]
+        base["age_group"] = st.results.age(s) or (base.get("age_group") if st.results.supported(s) else None)
+        items = [{**title("section.myelin"), "params": base}]
     elif body.pipeline == "neurons":
         items = [{**title("cells.segment"), "params": {**body.cells, "image": s["image"], "specimen": base["specimen"]}},
                  {**title("section.neurons"), "params": {**base, "cells": "@0/cells.npz"}, "after": [0]}]

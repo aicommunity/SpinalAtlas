@@ -279,11 +279,14 @@ def test_accepted_result_is_kept_and_counted(live, ws):
     """Заключение: принят один расчёт, уровень назвал человек; принятое нельзя удалить, пока заключение не отозвано."""
     c = live
     io.imwrite(ws / "a.png", synthetic.section("L4_M", "myelin", 3)[0])
-    s = upload(c, ws / "a.png", stain="myelin", um_per_px=4.0).json()
+    pid = c.post(A + "/projects", json={"name": "Проект", "species": "кошка"}).json()["id"]
+    s = upload(c, ws / "a.png", stain="myelin", um_per_px=4.0, project=pid).json()
     sid, url = s["id"], f"{A}/sections/{s['id']}/conclusion"
     j = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"])
     assert s["conclusion"] is None and c.put(url, json={"job": j["id"]}).status_code == 422 and c.put(url, json={"job": "нет", "level": "L4"}).status_code == 404
     assert c.put(url, json={"job": j["id"], "level": "Z1"}).status_code == 422
+    assert c.put(url, json={"job": j["id"], "level": "L5", "note": "по протоколу"}).status_code == 409
+    j = finished(c, c.post(f"{A}/jobs/{j['id']}/again", json={"params": {"level_from": "L5", "level_to": "L5"}}).json()["id"])
     assert c.put(url, json={"job": j["id"], "level": "L5", "note": "по протоколу"}).json()["revision"] == 1
     p = c.get(f"{A}/projects/{s['project']}").json()
     assert p["counts"]["accepted"] == 1 and p["sections"][0]["conclusion"]["level"] == "L5" and p["sections"][0]["conclusion"]["stale"] == []
@@ -340,15 +343,15 @@ def test_age_of_the_animal_reaches_the_computation(live, ws):
     assert first["params"]["age_group"] == "young" and stale(first) == []
     assert c.get(f"{A}/jobs/{first['id']}/map").json()["level"]["age"]["seems"] == "adult"  # срез нарисован по атласу взрослой кошки
 
-    c.put(f"{A}/projects/{p['id']}", json={"name": "Кошка 7", "age_group": "adult"})
+    c.put(f"{A}/projects/{p['id']}", json={"name": "Кошка 7", "species": "Кошка", "age_group": "adult"})
     assert stale(first) == [{"what": "age_group", "was": "young", "now": "adult"}] and c.get(f"{A}/projects/{p['id']}").json()["counts"]["stale"] == 1
     second = finished(c, c.post(f"{A}/jobs/{first['id']}/again", json={}).json()["id"])
     age = c.get(f"{A}/jobs/{second['id']}/map").json()["level"]["age"]
     assert second["params"]["age_group"] == "adult" and stale(second) == [] and age["group"] == "adult" and "seems" not in age
 
-    c.put(f"{A}/projects/{p['id']}", json={"name": "Кошка 7", "age_group": "unknown"})
+    c.put(f"{A}/projects/{p['id']}", json={"name": "Кошка 7", "species": "Кошка", "age_group": "unknown"})
     third = finished(c, c.post(f"{A}/jobs/{second['id']}/again", json={"params": {"age_group": "young"}}).json()["id"])
-    assert third["params"]["age_group"] == "young" and stale(third) == [] and stale(second) == []
+    assert third["params"]["age_group"] == "young" and stale(third) == [] and stale(second) == [{"what": "age_group", "was": "adult", "now": "unknown"}]
     assert finished(c, c.post(f"{A}/jobs/{third['id']}/again", json={"params": {"age_group": None}}).json()["id"])["params"]["age_group"] is None
 
     c.put(f"{A}/projects/{p['id']}", json={"name": "Кошка 7", "species": "крыса", "age_group": "young"})  # поправка измерена только на кошках

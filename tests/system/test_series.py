@@ -37,9 +37,11 @@ def lab(tmp_path, monkeypatch):
             jobs[i] = {"id": i, "type": "section.neurons", "state": "done", "section": s["id"], "title": name, "params": {}, "depends_on": [], "extra": {}}
             run = ws / "runs" / i
             run.mkdir(parents=True)
-            io.write_json(run / "result.json", {"level": {"best_segment": "L4", "refused": False, "positions": probs}, "candidates": {"L4_M": 1.0}, "inside": neurons, "gray_mm2": 5.0,
+            best = max(probs, key=probs.get).split("_")[0]
+            io.write_json(run / "result.json", {"level": {"best_segment": best, "refused": False, "positions": probs}, "candidates": {max(probs, key=probs.get): 1.0}, "inside": neurons, "gray_mm2": 5.0,
                                                 "regions": [{"region": "VIII", "neurons": neurons, "area_share": 0.2, "area_mm2": area, "density_per_mm2": neurons / area}]})
-            io.write_json(run / "inputs.json", {"type": "section.neurons", "params": {"quarter_turns": 0, "um_per_px": 2.0}, "files": {}, "program": {"version": "0.0.1", "build": "сборка"}})
+            io.write_json(run / "inputs.json", {"type": "section.neurons", "params": {"quarter_turns": 0, "um_per_px": 2.0, "specimen": c.app.state.results.specimen(s)},
+                                                   "files": {"image": {"path": s["image"], "sha256": s["sha256"]}}, "program": {"version": "0.0.1", "build": "сборка"}})
             return s["id"], i
         c.add = add
         yield c
@@ -51,7 +53,7 @@ def accept(c, sid, job, level):
 
 def test_series_suggests_and_the_person_decides(lab):
     c = lab
-    p = c.post(f"{A}/projects", json={"name": "Кошка", "animal": "1"}).json()["id"]
+    p = c.post(f"{A}/projects", json={"name": "Кошка", "animal": "1", "species": "кошка"}).json()["id"]
     a, b, d = (c.add(n, p, q, 10, 1.0, k)[0] for k, (n, q) in enumerate((("а", peak("L3")), ("б", peak("C6", "L4", 0.4)), ("в", peak("L5")))))
     e = c.get(f"{A}/projects/{p}/series").json()
     assert e["rows"] == [] and len(e["outside"]) == 3 and e["revision"] == 0
@@ -66,7 +68,7 @@ def test_series_suggests_and_the_person_decides(lab):
 
 def test_only_accepted_results_reach_the_summary(lab, tmp_path):
     c = lab
-    p = c.post(f"{A}/projects", json={"name": "Кошка 5", "animal": "5", "group": "опыт"}).json()["id"]
+    p = c.post(f"{A}/projects", json={"name": "Кошка 5", "animal": "5", "group": "опыт", "species": "кошка"}).json()["id"]
     (a, ja), (b, jb), (_, _) = c.add("первый", p, peak("L4"), 10, 1.0, 1), c.add("второй", p, peak("L5"), 90, 3.0, 2), c.add("третий", p, peak("L6"), 7, 1.0, 3)
     accept(c, a, ja, "L4")
     accept(c, b, jb, "L5")
@@ -88,10 +90,10 @@ def test_animals_are_compared_as_animals(lab):
     c = lab
     seed = 10
     for name, group, sections in (("К1", "контроль", [(10, 1.0, "L4"), (90, 3.0, "L5")]), ("К2", "контроль", [(20, 1.0, "L4")]), ("О1", "опыт", [(5, 1.0, "L4"), (500, 1.0, "C5")])):
-        p = c.post(f"{A}/projects", json={"name": name, "animal": name, "group": group}).json()["id"]
+        p = c.post(f"{A}/projects", json={"name": name, "animal": name, "group": group, "species": "кошка"}).json()["id"]
         for n, area, lev in sections:
             seed += 1
-            accept(c, *c.add(f"с{seed}", p, peak("L4"), n, area, seed), lev)
+            accept(c, *c.add(f"с{seed}", p, peak(lev), n, area, seed), lev)
     r = c.get(f"{A}/animals", params={"metric": "density", "grouped": False, "level_from": "L1", "level_to": "L7"}).json()
     assert [(a["name"], a["group"], a["values"]["VIII"]["value"], a["values"]["VIII"]["sections"]) for a in r["animals"]] == [("К1", "контроль", 25.0, 2), ("К2", "контроль", 20.0, 1), ("О1", "опыт", 5.0, 1)]
     one = c.get(f"{A}/projects").json()[-1]["id"]

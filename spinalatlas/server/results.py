@@ -80,14 +80,40 @@ class Results:
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
+    def supported(self, section: dict) -> bool:
+        return self.specimen(section)["species"] == about()["species"].casefold()
+
     def age(self, section: dict) -> str | None:
         """Возраст животного из проекта, если он меняет расчёт. Поправка измерена на кошках, поэтому для другого вида её нет."""
         try:
             p = self.projects.get(section["project"])
         except SectionError:
             return None
-        cat = (p.get("species") or "").strip().casefold() in ("", about()["species"].casefold())
+        cat = (p.get("species") or "").strip().casefold() == about()["species"].casefold()
         return p["age_group"] if cat and p.get("age_group") in AGES else None
+
+    def exclusion(self, job_id: str, section: dict, level: str | None = None, edits: dict | None = None) -> str:
+        """Единый допуск в заключение, совместную оценку и аналитические выгрузки."""
+        try:
+            if not self.supported(section):
+                return "для этого вида нет проверенной модели переноса"
+            stale = self.stale(job_id, section, edits)
+            if stale is None:
+                return "не подтверждены входы прежнего расчёта"
+            if stale:
+                return "изменились входы расчёта, пересчитайте карту"
+            result = json.loads((self.folder(job_id) / "result.json").read_text(encoding="utf-8"))
+            if result["level"].get("refused", True):
+                return result.get("reason") or "отказ от карты: проверьте контур и уровень, затем пересчитайте"
+            position = result.get("position")
+            used = position.split("_")[0] if position else result["level"]["best_segment"]
+            if level and level != used:
+                return f"карта рассчитана для {used}, пересчитайте её для {level}"
+            if not used or not result.get("regions"):
+                return "нет проверяемой карты областей"
+        except (OSError, KeyError, ValueError, TypeError):
+            return "не удалось подтвердить данные расчёта"
+        return ""
 
     def stale(self, job_id: str, section: dict, edits: dict | None = None) -> list[dict] | None:
         """Что изменилось после расчёта. Пустой список — результат свежий, None — входы не записаны."""
@@ -98,8 +124,22 @@ class Results:
         if not self.matches(job_id, section):
             return [{"what": "image"}]
         p, out = d["params"], []
-        if d["type"] == "section.borders":  # исходный расчёт тоже мог устареть; масштаб у карты с правкой свой
-            out = [q for q in self.stale(p["base"], section, edits) or [] if q["what"] != "um_per_px"]
+        before = p.get("specimen")
+        if not before:
+            return None
+        current = self.specimen(section)
+        for key in ("project_uid", "animal", "species", "age_group", "age", "stain"):
+            if before.get(key) != current[key]:
+                out.append({"what": key, "was": before.get(key), "now": current[key]})
+        if d["type"] == "section.borders":
+            base = self.frozen(p["base"])
+            if not base or base[0]["type"] not in ("section.myelin", "section.neurons"):
+                return None
+            previous = self.stale(p["base"], section, edits)
+            if previous is None:
+                return None
+            tracked = {"um_per_px", *(r["what"] for r in out)}
+            out += [q for q in previous if q["what"] not in tracked]
             now = self.sections.annotation(section["id"], "borders")
             if now and now["job"] == p["base"] and content(now) != content(copies["borders"]):
                 out.append({"what": "borders", "was": copies["borders"].get("revision"), "now": now.get("revision")})
@@ -107,8 +147,6 @@ class Results:
         for k in ("quarter_turns", "um_per_px"):
             if k in p and p[k] != section[k]:
                 out.append({"what": k, "was": p[k], "now": section[k]})
-        if d["type"] == "section.myelin" and (age := self.age(section)) and p.get("age_group") != age:  # в проекте возраст не назван — его могли выбрать для одного расчёта
-            out.append({"what": "age_group", "was": p.get("age_group"), "now": age})
         for kind in ("gray", "points"):
             if kind not in p or (kind == "points" and not p[kind]):
                 continue
