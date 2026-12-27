@@ -66,7 +66,8 @@ def test_pools_lie_on_a_finished_map(live, ws):  # noqa: F811
     """Карта посчитана до загрузки источника, а пулы на ней видны: совмещение уже записано."""
     c = live  # noqa: F811
     io.imwrite(ws / "a.png", synthetic.section("L6_M", "myelin", 5)[0])
-    s = upload(c, ws / "a.png", stain="myelin", animal="7").json()
+    project = c.post(A + "/projects", json={"name": "7", "animal": "7", "species": "кошка"}).json()
+    s = upload(c, ws / "a.png", stain="myelin", project=project["id"]).json()
     j = finished(c, c.post(f"{A}/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 2}}).json()[0]["id"])
     own = c.get(f"{A}/jobs/{j['id']}/sources").json()
     assert [s["id"] for s in own["sources"]] == [CHAT] and all(set(v) == {CHAT} for v in own["levels"].values())

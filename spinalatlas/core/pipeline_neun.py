@@ -13,7 +13,7 @@ import shapely
 from shapely.geometry import Polygon, mapping
 
 from . import assign, atlas, harnie, io, level, measure, neurons, orient, regions, register, report, segment, segments
-from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, read_edits, silent, told, zoned
+from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, read_edits, refuse, silent, species_issue, told, zoned
 
 OUT = "вне серого вещества"
 
@@ -146,7 +146,12 @@ def measure_profiles(rows: list[dict], pts: np.ndarray, gray: Polygon, maps: dic
             counts = Counter(labels[i])
             alternatives[i] = [{"region": n, "neurons": counts[n], "area_share": a / gray.area} for n, a in areas[i].items() if a > 0]
             measure.add(alternatives[i], "area_share", gray.area, scale, "neurons")
-    return {"measurement_position": main, "candidate_regions": alternatives, **profile_totals(rows, areas[main], gray.area, scale)}
+    # Неразмеченная часть серого вещества не получает фиктивную пластину или плотность.
+    covered = sum(areas[main].values())
+    if covered > gray.area * (1 + 1e-6):
+        raise ValueError("суммарная площадь областей превышает площадь серого вещества")
+    return {"measurement_position": main, "candidate_regions": alternatives, "unassigned_area_share": max(0.0, 1 - covered / gray.area),
+            **profile_totals(rows, areas[main], gray.area, scale)}
 
 
 def run(cfg: dict, out: Path, say=silent) -> dict:
@@ -168,6 +173,8 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         trace = {"origin": "image", "status": "найден автоматически по расположению нейронов"}
         gm, auto_dice = mask_polygon(auto["gm"], auto["scale"]), None
 
+    if issue := species_issue(cfg):
+        return refuse(cfg, out, gm, trace["origin"], issue, count=len(pts))
     say(0.25, "Сегмент среза")
     ring = np.array(gm.segmentize(20).exterior.coords)
     frames = {k: AxisFrame(ring, k) for k in ("left", "right")}
@@ -175,6 +182,8 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     at = atlas.load(cfg.get("atlas_dir", segments.BUILTIN))
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     lev = estimate_level({k: level.from_polygon(h) for k, h in halves.items()}, ref, cfg["level"])
+    if lev["refused"] and "specimen" in cfg:
+        return refuse(cfg, out, gm, trace["origin"], "Сегмент определён неуверенно. Проверьте нейроны, контур и диапазон.", lev, count=len(pts))
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     traced, skipped, share_of, _ = pick(order, prob, cfg, edits)

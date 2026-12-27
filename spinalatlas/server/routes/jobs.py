@@ -137,8 +137,10 @@ async def again(request: Request, job_id: str, body: Again, user: dict = Depends
     if j["type"] == "section.borders":
         first = await st.queue.call("GET", f"/jobs/{j['params']['base']}")
         rest = [q for q in st.results.stale(first["id"], s) or [] if q["what"] != "um_per_px"]
-        if not rest and not body.params and not body.source and (st.sections.annotation(s["id"], "borders") or {}).get("job") == first["id"]:
+        if st.results.matches(first["id"], s) and not rest and not body.params and not body.source and (st.sections.annotation(s["id"], "borders") or {}).get("job") == first["id"]:
             return (await st.queue.call("POST", "/jobs", {"items": [st.results.with_borders(first, s)], "created_by": user["name"]}))[0]
+        if not st.results.matches(first["id"], s):
+            raise HTTPException(409, "исходная карта не соответствует снимку")
         j = first  # изменилось то, на чём стоит правка: сначала новая карта, затем правку можно перенести на неё
     p = {k: v for k, v in {**j["params"], **body.params}.items() if v is not None}
     p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot(), "specimen": st.results.specimen(s)}
@@ -153,7 +155,10 @@ async def again(request: Request, job_id: str, body: Again, user: dict = Depends
             p.pop("points", None)
             if not j["params"].get("cells"):
                 raise HTTPException(409, "в этом расчёте нейроны отмечены человеком, найденных программой нет")
-            item["depends_on"] = [j["params"]["cells"].split("/")[1]]
+            cells = j["params"]["cells"].split("/")[1]
+            if not st.results.matches(cells, s):
+                raise HTTPException(409, "исходные нейроны не соответствуют текущему снимку")
+            item["depends_on"] = [cells]
     return (await st.queue.call("POST", "/jobs", {"items": [{**item, "params": p, "extra": {"after": job_id}}], "created_by": user["name"]}))[0]
 
 
@@ -176,6 +181,8 @@ async def _edited(request: Request, job_id: str) -> tuple[dict, dict]:
     s = st.sections.get(j["section"])
     if not st.results.matches(j["id"], s):
         raise HTTPException(409, "карта не соответствует текущему снимку")
+    if (j.get("result") or {}).get("refused"):
+        raise HTTPException(409, "нет карты для правки: сначала исправьте исходные данные")
     return j, s
 
 
@@ -248,7 +255,12 @@ async def result_map(request: Request, job_id: str):
     s = st.sections.get(j["section"])
     if not await run_in_threadpool(st.results.matches, job_id, s):
         raise HTTPException(409, "связь карты со снимком не подтверждена: сохранённый отчёт доступен в истории")
-    return await run_in_threadpool(view.read, p.parent, p.stat().st_mtime, s["width"], s["height"])
+    data = await run_in_threadpool(view.read, p.parent, p.stat().st_mtime, s["width"], s["height"])
+    base = st.results.frozen(st.results.base(j))
+    source = None
+    if base and base[0]["type"] == "section.neurons":
+        source = "cells" if base[0]["params"].get("cells") else "points"
+    return {**data, "cell_source": source}
 
 
 @router.get("/jobs/{job_id}/figure.svg", dependencies=[Depends(observer)])
@@ -257,6 +269,8 @@ async def drawn(request: Request, job_id: str, width_mm: float = Query(170, ge=3
     """Рисунок для статьи. Линии и подписи — векторные, их можно править в любом редакторе."""
     st = request.app.state
     m = await result_map(request, job_id)
+    if m["level"]["refused"]:
+        raise HTTPException(409, "расчёт отклонён, рисунок карты недоступен")
     s = st.sections.get((await st.queue.call("GET", f"/jobs/{job_id}"))["section"])
     mine = s["conclusion"] and s["conclusion"]["job"] == job_id
 

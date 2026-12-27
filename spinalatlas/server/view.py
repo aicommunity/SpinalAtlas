@@ -65,7 +65,7 @@ def read(run: Path, stamp: float, width: int, height: int) -> dict:
     out["level"] = {k: L.get(k) for k in ("best_segment", "mass_within_1", "refused", "limit", "unlimited", "age", "zone")}
     out["level"]["top"] = sorted(L["segments"].items(), key=lambda t: -t[1])[:6]
     out["table"] = [{**r, "name": r.get("name") or r.get("region"), "area": r.get("area", r.get("area_share"))} for r in res["regions"]]
-    out |= {k: res.get(k) for k in ("sure_share", "gray_mm2", "um_per_px", "position", "turn_hint", "manual", "neurons", "inside", "auto_contour_dice", "fraction", "doubts", "atlas")}
+    out |= {k: res.get(k) for k in ("reason", "assigned", "unassigned", "outside", "measurement_position", "unassigned_area_share", "sure_share", "gray_mm2", "um_per_px", "position", "turn_hint", "manual", "neurons", "inside", "auto_contour_dice", "fraction", "doubts", "atlas")}
     out["count"] = out.pop("neurons")
     out["neurons"] = _neurons(run / "neurons.csv", turns, width, height)
     out["names"] = [{"name": n, "color": report.COLORS.get(n, "#888888"), "title": report.FULL.get(n, ""), "group": A1.get(n, "")} for n in ORDER]

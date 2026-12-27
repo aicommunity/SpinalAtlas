@@ -42,7 +42,9 @@ def init(path: Optional[Path] = typer.Argument(None, help="Папка. По ум
 def run(config: str = typer.Argument(..., help="Имя настройки из configs или путь к файлу YAML.")) -> None:
     """Обработать срез здесь же, без очереди, и построить отчёт."""
     from ..core import io, pipeline
-    r = pipeline.run_config(io.load_config(config))
+    cfg = io.load_config(config)
+    cfg.setdefault("specimen", {"species": cfg.get("species", "")})
+    r = pipeline.run_config(cfg)
     typer.echo(f"{r['text']}\nотчёт: {r['report']}")
 
 

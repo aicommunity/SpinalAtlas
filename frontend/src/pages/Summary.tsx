@@ -9,7 +9,7 @@ import { Button, Loaded, Page, useLoad } from '../ui';
 export type Metric = 'density' | 'neurons' | 'area_mm2' | 'share';
 interface Cell { region: string; group: string; neurons: number | null; area_mm2: number | null; share: number | null; density: number | null; manual: boolean }
 interface Row { section: string; name: string; order: number | null; level: string; stain: string; job: string; stale: boolean; scaled: boolean; manual_share: number | null; regions: Cell[] }
-interface Data { rows: Row[]; regions: string[]; all: number }
+interface Data { excluded?: { section: string; name: string; reason: string }[]; rows: Row[]; regions: string[]; all: number }
 
 export const showValue = (m: Metric, v: number) => (m === 'share' ? percent(v) : m === 'area_mm2' ? num(v, 3) : num(v, v < 10 && !Number.isInteger(v) ? 1 : 0));
 
@@ -30,6 +30,8 @@ export function SummaryPage() {
     const rows = d.rows.filter((r) => r.regions.some((c) => c[now] != null));
     return <Page title={t('nav.summary')} trail={trail} wide actions={d.rows.length > 0 && <><a className="btn btn-plain" href={url(`/archive?project=${pid}`)}>{t('summary.archive')}</a><a className="btn btn-main" href={url(`/projects/${pid}/summary.csv`)}>{t('summary.csv')}</a></>}>
       <p className="lead">{t('summary.about', { n: d.rows.length, of: d.all })}</p>
+      {!!d.excluded?.length && <div className="warning"><strong>{t('summary.excluded', { n: d.excluded.length })}</strong>
+        <ul>{d.excluded.map((r) => <li key={r.section}><Link to={`/sections/${r.section}`}>{r.name}</Link> — {r.reason}</li>)}</ul></div>}
       {d.rows.some((r) => r.stale) && <p className="warning">{t('summary.stale', { v: d.rows.filter((r) => r.stale).map((r) => r.name).join(', ') })}</p>}
       {d.rows.some((r) => !r.scaled) && <p className="note">{t('summary.noScale', { v: d.rows.filter((r) => !r.scaled).map((r) => r.name).join(', ') })}</p>}
       {d.rows.length === 0 ? <p className="empty">{t('summary.empty')} <Link to={`/projects/${pid}/sections`}>{t('nav.sections')}</Link></p> : <>

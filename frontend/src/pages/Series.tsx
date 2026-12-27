@@ -8,10 +8,10 @@ import { useSession } from '../session';
 import { Button, Loaded, Page, useLoad, useNotice } from '../ui';
 
 interface Row {
-  section: string; name: string; job: string | null; accepted: string | null; stale: boolean; open: boolean; refused: boolean; limit: [string, string] | null;
+  excluded?: string; section: string; name: string; job: string | null; accepted: string | null; stale: boolean; open: boolean; refused: boolean; limit: [string, string] | null;
   own?: string; joint: string | null; moved?: number; joint_probability?: number; segments?: Record<string, number>;
 }
-interface Series { revision: number; enough: number; segments: string[]; rows: Row[]; outside: { section: string; name: string; level: string | null }[] }
+interface Series { conflict?: string; revision: number; enough: number; segments: string[]; rows: Row[]; outside: { section: string; name: string; level: string | null }[] }
 
 /** Порядок срезов вдоль мозга и уровни, определённые вместе. Программа только предлагает: пересчитать и принять решает человек. */
 export function SeriesPage() {
@@ -40,13 +40,14 @@ export function SeriesPage() {
     };
     return <Page title={t('nav.series')} trail={trail} wide actions={edit && other.length > 0 && <Button kind="main" disabled={busy} onClick={() => void recount(other)}>{t('series.recountAll', { n: other.length })}</Button>}>
       <p className="lead">{t('series.about')}</p>
+      {d.conflict && <p className="warning">{d.conflict}</p>}
       {d.rows.length > 0 && d.rows.length < d.enough && <p className="warning">{t('series.short', { n: d.enough })}</p>}
       {d.rows.some((r) => r.segments) && <Chart rows={d.rows} segments={d.segments} />}
       <div className="series"><section><h2>{t('series.order')}</h2>{d.rows.length === 0 ? <p className="empty">{t('series.empty')}</p> :
         <div className="scroll"><table><thead><tr><th>{t('series.n')}</th><th>{t('series.section')}</th><th>{t('series.own')}</th><th>{t('series.joint')}</th><th>{t('series.accepted')}</th>{edit && <th />}</tr></thead>
           <tbody>{d.rows.map((r, i) => <tr key={r.section} draggable={edit} className={drag === r.section ? 'dragged' : r.moved ? 'changed' : ''} onDragStart={(e) => { setDrag(r.section); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => setDrag(undefined)}
             onDragOver={(e) => { if (drag) e.preventDefault(); }} onDrop={(e) => { e.preventDefault(); if (drag && drag !== r.section) void save(place(drag, i)); setDrag(undefined); }}>
-            <td>{i + 1}</td><td><Link to={r.job ? `/jobs/${r.job}` : `/sections/${r.section}`}>{r.name}</Link>{r.open && <span className="mark mark-running">{t('work.open')}</span>}{r.stale && <span className="mark mark-waiting">{t('stale.mark')}</span>}</td>
+            <td>{i + 1}</td><td><Link to={r.job ? `/jobs/${r.job}` : `/sections/${r.section}`}>{r.name}</Link>{r.excluded && <p className="hint">{r.excluded}</p>}{r.open && <span className="mark mark-running">{t('work.open')}</span>}{r.stale && <span className="mark mark-waiting">{t('stale.mark')}</span>}</td>
             <td>{r.own ? <>{r.own}{r.refused && <span className="hint"> {t('series.unsure')}</span>}{r.limit && <span className="hint"> {t('series.limited')}</span>}</> : t('work.none')}</td>
             <td>{r.joint ? <><strong>{r.joint}</strong> <span className="hint">{percent(r.joint_probability ?? 0)}</span></> : '—'}</td><td>{r.accepted ?? '—'}</td>
             {edit && <td className="row-tools"><Button small aria-label={t('series.up', { name: r.name })} disabled={busy || i === 0} onClick={() => void save(place(r.section, i - 1))}>↑</Button><Button small aria-label={t('series.down', { name: r.name })} disabled={busy || i === order.length - 1} onClick={() => void save(place(r.section, i + 1))}>↓</Button>

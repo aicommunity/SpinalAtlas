@@ -40,5 +40,8 @@ async def on_map(request: Request, job_id: str):
     s = st.sections.get(j["section"])
     if not st.results.matches(j["id"], s):
         raise HTTPException(409, "связь карты со снимком не подтверждена")
-    names = list(json.loads((p / "result.json").read_text(encoding="utf-8"))["candidates"])
+    data = json.loads((p / "result.json").read_text(encoding="utf-8"))
+    if data["level"].get("refused") or not st.results.supported(s):
+        return {"sources": [], "moved": False, "levels": {}}
+    names = list(data["candidates"])
     return await run_in_threadpool(st.sources.on_map, p, names, st.projects.get(s["project"]).get("species") or "")

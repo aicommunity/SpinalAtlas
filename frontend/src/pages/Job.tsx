@@ -53,13 +53,25 @@ function SectionResult({ job, section, fix, setFix, reload }: { job: Job; sectio
   const [figure, setFigure] = useState(false);
   const go = useNavigate();
   const rest = others.data?.filter((j) => j.id !== job.id && j.type.startsWith('section.')) ?? [];
-  return <Loaded state={map}>{(m) => { const L = m.level; return <>
-    <p className="verdict"><strong>{L.refused ? (L.zone ? t('result.zone', { v: L.zone.name, p: percent(L.zone.mass) }) : t('work.refused')) : t('work.level', { level: L.best_segment })}</strong> <span className="hint">{t(L.refused ? 'result.refused' : 'result.mass', { level: L.best_segment, p: percent(L.mass_within_1), sure: percent(m.sure_share) })}{m.count != null && `, ${t('result.neurons', { n: m.count })}`}</span></p>
+  return <Loaded state={map}>{(m) => { const L = m.level;
+    if (L.refused) return <>
+      <p className="verdict"><strong>{t('work.refused')}</strong> {m.reason ?? t('result.notMapped')}</p>
+      {L.zone && <p className="hint">{t('result.zone', { v: L.zone.name, p: percent(L.zone.mass) })}</p>}
+      <Warnings map={m} species={section.species} inputs={inputs.data} onFix={can('researcher') ? () => setFix(true) : undefined} />
+      <p>{t('result.diagnostic')}</p>
+      <img src={url(`/sections/${section.id}/image?width=1400&turns=${m.quarter_turns}`)} alt={section.name} style={{ maxWidth: '100%', maxHeight: '55vh' }} />
+      <details><summary>{t('result.tab.files')}</summary><Outcome job={job} only="files" /></details>
+      {fix && <Fix job={job} map={m} section={section} onClose={() => setFix(false)} />}
+    </>;
+    const ready = !!inputs.data?.stale && inputs.data.stale.length === 0;
+    return <>
+    <p className="verdict"><strong>{L.refused ? (L.zone ? t('result.zone', { v: L.zone.name, p: percent(L.zone.mass) }) : t('work.refused')) : t('work.level', { level: L.best_segment })}</strong> <span className="hint">{t(L.refused ? 'result.refused' : 'result.mass', { level: L.best_segment, p: percent(L.mass_within_1), sure: m.sure_share == null ? '—' : percent(m.sure_share) })}{m.count != null && `, ${t('result.neurons', { n: m.count })}`}</span></p>
     <Warnings map={m} species={section.species} inputs={inputs.data} onFix={can('researcher') ? () => setFix(true) : undefined} />
     <div className="tabs" role="tablist">{(['map', 'report', 'files'] as const).map((k) => <button type="button" key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'tab tab-on' : 'tab'} onClick={() => setTab(k)}>{t(`result.tab.${k}` as Key)}</button>)}
-      <span className="grow" /><Button small onClick={() => setFigure(true)}>{t('figure.open')}</Button>
+      <span className="grow" /><Button small disabled={!ready} onClick={() => setFigure(true)}>{t('figure.open')}</Button>
       {rest.length > 0 && <select className="compare-pick" aria-label={t('compare.with')} value="" onChange={(e) => go(`/compare/${e.target.value}/${job.id}`)}><option value="">{t('compare.with')}</option>{rest.map((j) => <option key={j.id} value={j.id}>{`${j.title.split(': ').pop()}, ${day(j.created_at)}`}</option>)}</select>}</div>
-    {tab === 'map' && <><ResultMapView job={job} map={m} section={section} /><ConclusionCard key={section.conclusion_revision} job={job} map={m} section={section} onDone={reload} /><h2>{t('result.table')}</h2><RegionTable map={m} /></>}
+    {tab === 'map' && <><ResultMapView job={job} map={m} section={section} />{m.assigned != null && <p className="note">{t('result.totals', { n: m.assigned, u: m.unassigned ?? 0, o: m.outside ?? 0, area: m.unassigned_area_share == null ? '—' : percent(m.unassigned_area_share) })}</p>}
+      {ready && <ConclusionCard key={section.conclusion_revision} job={job} map={m} section={section} onDone={reload} />}<h2>{t('result.table')}</h2><RegionTable map={m} /></>}
     {tab === 'report' && <Outcome job={job} only="report" />}
     {tab === 'files' && <><Outcome job={job} only="files" /><h2>{t('inputs.title')}</h2>{inputs.data && <InputsList inputs={inputs.data} />}</>}
     {figure && <FigureDialog job={job} map={m} name={section.name} onClose={() => setFigure(false)} />}

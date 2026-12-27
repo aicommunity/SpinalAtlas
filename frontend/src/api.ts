@@ -37,7 +37,7 @@ export async function call<T>(method: string, path: string, body?: unknown, sign
     if (res.status === 401 && !path.startsWith('/auth/')) onUnauthorized.forEach((f) => f());
     throw new ApiError(res.status, explain((data as { detail?: unknown }).detail, res.statusText));
   }
-  if (method !== 'GET') announce(path);
+  if (method !== 'GET' && !path.includes('/archive?preview=true')) announce(path);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
@@ -87,7 +87,8 @@ export interface ResultMap {
   regions: Record<string, { name: string; side: string; origin: string; rings: XY[][]; at: XY }[]>;
   level: { best_segment: string; mass_within_1: number; refused: boolean; limit: [string, string] | null; unlimited: { best_segment: string; mass_within_1: number } | null; age?: { group?: KnownAge; seems?: KnownAge } | null; zone?: { name: string; mass: number } | null; top: [string, number][] };
   table: { name: string; area: number | null; area_mm2?: number; density_per_mm2?: number | null; neurons?: number; sure: number | null; manual?: boolean }[];
-  sure_share: number; gray_mm2: number | null; um_per_px: number | null; position: string | null; turn_hint: 1 | 2 | 3 | null; doubts: string[] | null; atlas: { id: string; species: string; source: string } | null; count: number | null; inside: number | null; auto_contour_dice: number | null; fraction: number | null;
+  unassigned_area_share?: number; reason?: string; cell_source?: 'cells' | 'points' | null; assigned?: number; unassigned?: number; outside?: number; measurement_position?: string;
+  sure_share: number | null; gray_mm2: number | null; um_per_px: number | null; position: string | null; turn_hint: 1 | 2 | 3 | null; doubts: string[] | null; atlas: { id: string; species: string; source: string } | null; count: number | null; inside: number | null; auto_contour_dice: number | null; fraction: number | null;
   neurons: { id: number; at: XY; region: string; weight: number; other: string; other_weight: number; sure: boolean; source: string; area_px: string | null }[];
   names: { name: string; color: string; title: string; group: string }[]; doubt: boolean;
   hand: XY[][]; manual: { share: number; author: string | null; at: number | null; note: string; base: string } | null;
@@ -105,7 +106,7 @@ export interface Comparison {
 }
 export interface Inputs {
   recorded: { type: string; params: Record<string, unknown>; files: Record<string, { path: string | null; sha256: string; copy?: string }>; program: { version: string; build: string } } | null;
-  stale: { what: 'quarter_turns' | 'um_per_px' | 'gray' | 'points' | 'atlas' | 'borders'; positions?: string[] }[] | null; repeat_of: string | null; repeat: Comparison | null;
+  stale: { what: 'quarter_turns' | 'um_per_px' | 'gray' | 'points' | 'atlas' | 'borders' | 'species' | 'age' | 'age_group' | 'animal' | 'stain' | 'project_uid' | 'image'; positions?: string[] }[] | null; repeat_of: string | null; repeat: Comparison | null;
 }
 export interface JsonSchema {
   type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]; anyOf?: JsonSchema[]; const?: unknown;

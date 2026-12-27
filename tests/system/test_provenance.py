@@ -7,11 +7,12 @@ from threading import Barrier
 import pytest
 from fastapi.testclient import TestClient
 
-from spinalatlas.core import io
+from spinalatlas.core import io, synthetic
 from spinalatlas.core.paths import init_workspace
 from spinalatlas.server.app import create_app
 from spinalatlas.server.sections import SectionError
 from spinalatlas.service.settings import Settings
+from tests.system.test_frozen import finished, live, ws  # noqa: F401
 from tests.system.test_server import png, upload
 
 A = "/api/v1"
@@ -19,15 +20,15 @@ A = "/api/v1"
 
 @pytest.fixture
 def specimen(tmp_path, monkeypatch):
-    ws = init_workspace(tmp_path / "ws")
-    with TestClient(create_app(ws, Settings(orchestrator_port=1))) as c:
+    workspace = init_workspace(tmp_path / "ws")
+    with TestClient(create_app(workspace, Settings(orchestrator_port=1))) as c:
         project = c.post(A + "/projects", json={"name": "Проект", "animal": "a", "species": "кошка", "age_group": "young"}).json()
         s = upload(c, png(tmp_path), name="project-1", stain="myelin", project=project["id"], um_per_px=4).json()
         params = {"image": s["image"], "age_group": "young", "um_per_px": 4, "quarter_turns": 0}
         params["specimen"] = c.app.state.results.specimen(s)
         job = {"id": "test1", "section": s["id"], "state": "done", "type": "section.myelin", "result": {"refused": False, "level": "L4"},
                "params": params, "extra": {}, "created_by": s["created_by"], "title": "карта"}
-        run = ws / "runs" / job["id"]
+        run = workspace / "runs" / job["id"]
         run.mkdir()
         io.write_json(run / "inputs.json", {"params": params, "files": {"image": {"path": s["image"], "sha256": s["sha256"]}},
                                              "type": job["type"], "program": {"build": "test"}})
@@ -92,6 +93,30 @@ def test_stale_is_out_of_every_table(specimen):
     assert c.get(f"{A}/sections/{s['id']}").json()["conclusion"]["job"] == job["id"]
 
 
+def test_corrected_map_keeps_automatic_neuron_source(specimen, monkeypatch):
+    c, s, job, run = specimen
+    original = job | {"type": "section.neurons", "params": {**job["params"], "cells": "runs/detected/cells.npz"}}
+    border = job | {"id": "redrawn", "type": "section.borders", "params": {**job["params"], "base": job["id"]}}
+    for j in (original, border, dict(original, id="detected", type="section.detect")):
+        folder = run.parent / j["id"]
+        folder.mkdir(exist_ok=True)
+        io.write_json(folder / "inputs.json", {"params": j["params"], "type": j["type"], "files": {"image": {"sha256": s["sha256"]}}})
+
+    async def queue(method, path, body=None, params=None):
+        if method == "POST":
+            return body["items"]
+        return original if path == "/jobs/test1" else border
+    monkeypatch.setattr(c.app.state.queue, "call", queue)
+    again = f"{A}/jobs/redrawn/again"
+    request = {"params": {"min_mass": 0.6}}
+    item = c.post(again, json=request).json()
+    assert item["type"] == "section.neurons" and item["depends_on"] == ["detected"]
+    assert item["params"]["cells"] == original["params"]["cells"] and not item["params"].get("points")
+    assert c.post(again, json={**request, "source": "points"}).status_code == 422
+    original["params"]["cells"] = "runs/absent/cells.npz"
+    assert c.post(again, json=request).status_code == 409
+
+
 def test_refusal_prevents_acceptance(specimen):
     c, s, job, run = specimen
     job["result"]["refused"] = True
@@ -113,3 +138,30 @@ def test_concurrent_annotation_only_has_one_winner(specimen):
             return exc.status
     with ThreadPoolExecutor(max_workers=8) as pool:
         assert sorted(pool.map(save, range(8))) == [1] + [409] * 7
+
+
+@pytest.mark.parametrize("stain,species", [("myelin", ""), ("myelin", "кошка"), ("neun", "мышь"), ("neun", "кошка")])
+def test_refused_run_keeps_contours_but_not_map(live, tmp_path, stain, species):  # noqa: F811
+    c = live
+    img, truth = synthetic.section("L4_M", stain, 3)
+    io.imwrite(tmp_path / "a.png", img)
+    pid = c.post(A + "/projects", json={"name": "Проект", "species": species, "age_group": "young"}).json()["id"]
+    s = upload(c, tmp_path / "a.png", project=pid, stain=stain).json()
+    url = f"{A}/sections/{s['id']}"
+    if stain == "neun":
+        pts = [{"x": q["x"], "y": q["y"]} for q in truth["neurons"]]
+        assert c.put(url + "/points", json={"points": pts}).is_success
+    job = c.post(url + "/process", json={"pipeline": "myelin" if stain == "myelin" else "neurons-from-points", "params": {"min_mass": 1.0}})
+    j = finished(c, job.json()[0]["id"])
+    assert j["result"]["refused"] and j["result"]["level"] is None and j["result"]["reason"]
+    prefix = f"{A}/jobs/{j['id']}"
+    m = c.get(prefix + "/map").json()
+    assert m["gray"] and not any(m[k] for k in ("regions", "table", "neurons", "candidates"))
+    assert not c.get(prefix + "/sources").json()["sources"]
+    assert c.get(prefix + "/figure.svg").status_code == 409
+    assert c.get(prefix + "/borders").status_code == 409
+    assert c.put(url + "/conclusion", json={"level": "L4", "job": j["id"]}).status_code == 409
+    assert not c.get(f"{A}/projects/{pid}/summary").json()["rows"]
+    assert not (c.app.state.workspace / "runs" / j["id"] / "labels.tif").exists()
+    if not species:
+        assert j["params"]["age_group"] is None and "неизвестен" in m["reason"]

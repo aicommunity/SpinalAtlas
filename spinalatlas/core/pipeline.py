@@ -1,6 +1,7 @@
 """Сквозная обработка среза: контуры -> сегмент -> совмещение -> карта пластин -> отчёт."""
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
 
@@ -195,6 +196,38 @@ def silent(share: float, stage: str) -> None:
     """Ход работы никому не сообщается."""
 
 
+def species_issue(cfg: dict) -> str:
+    """Без выбора вида в проекте нет оснований применять видовой атлас."""
+    if "specimen" not in cfg:
+        return ""  # внутренняя проверка алгоритмов на заранее заданном эталоне
+    species = ((cfg["specimen"] or {}).get("species") or "").strip().casefold()
+    expected = segments.about(cfg.get("atlas_dir", segments.BUILTIN))["species"].casefold()
+    if not species:
+        return "Вид животного неизвестен. Укажите его в проекте и повторите расчёт."
+    if species != expected:
+        return f"Для вида «{species}» нет подходящего атласа. Перенос с другого вида отключён."
+    return ""
+
+
+def refuse(cfg: dict, out: Path, gray: Polygon, origin: str, reason: str, lev: dict | None = None, extra: tuple = (), count: int | None = None, hint: int | None = None) -> dict:
+    """Сохранить только наблюдения и объяснение, не строя атласную карту."""
+    data = {"refused": True, "best_segment": None, "mass_within_1": 0.0, "positions": {}, "segments": {}}
+    if lev:
+        data.update(lev["extra"])
+        data.update(mass_within_1=float(lev["mass_within_1"]), segments=lev["segments"], calibration=lev["calibration"])
+    result = {"id": cfg["id"], "reason": reason, "level": data, "candidates": [], "regions": [], "sure_share": None,
+              "contour": cfg.get("contour"), "um_per_px": cfg.get("um_per_px"), "neurons": count, "inside": None}
+    if hint:
+        result["turn_hint"] = hint
+    io.write_json(out / "result.json", result)
+    features = [feat(gray, name="gray_matter", origin=origin), *extra]
+    io.write_json(out / "contours.geojson", {"type": "FeatureCollection", "units": "px", "quarter_turns": cfg.get("quarter_turns", 0), "features": features})
+    page = out / "report.html"
+    page.write_text('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Отказ</title><h1>Карта не построена</h1>'
+                    f'<p>{html.escape(reason)}</p><p>Контуры сохранены отдельно. Перенос областей не выполнялся.</p></html>', encoding="utf-8")
+    return {"report": str(page), "text": "Карта не построена. " + reason, "out": str(out), "result": result}
+
+
 def run_config(cfg: dict, out: Path | None = None, say=silent) -> dict:
     """Обрабатывает срез по его окраске. Без папки out создаёт новую в runs."""
     from . import pipeline_neun
@@ -223,10 +256,23 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     upright = {n: cv2.warpAffine(s[n], rot, s["gm"].shape[::-1], flags=cv2.INTER_NEAREST) for n in ("gm", "cord")}
 
     say(0.2, "Сегмент среза")
+    def stop(reason: str, estimate=None):
+        cord = feat(mask_polygon(s["cord"], k), name="cord", origin="manual" if trace and trace.get("cord") else "image")
+        canal = {"type": "Feature", "geometry": {"type": "Point", "coordinates": (np.array(s["canal"]) / k).tolist()},
+                 "properties": {"name": "canal", "origin": "manual" if trace and trace.get("canal") else "image" if s["canal_seen"] else "computed"}}
+        hint = orient.from_ring(ring, list(ref.values())) if estimate is not None else None
+        return refuse(cfg, out, mask_polygon(s["gm"], k), "manual" if trace else "image", reason, estimate, (cord, canal), hint=hint)
+
+    if issue := species_issue(cfg):
+        return stop(issue)
     at = atlas.load(cfg.get("atlas_dir", segments.BUILTIN))
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     sides = {n: level.from_masks(upright["gm"], upright["cord"], s["canal"], n) for n in ("left", "right")}
     lev = estimate_level(sides, ref, cfg["level"], trust=segment.NOT_BUTTERFLY not in s["doubts"])
+    if lev["refused"] and "specimen" in cfg:
+        if segment.NOT_BUTTERFLY in s["doubts"]:
+            return stop("Контур не похож на серое вещество. Проверьте снимок, поворот и границы.")
+        return stop("Сегмент определён неуверенно. Проверьте контур или задайте диапазон по протоколу.", lev)
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     hint = orient.from_ring(ring, list(ref.values()))

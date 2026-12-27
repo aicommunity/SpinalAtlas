@@ -95,12 +95,12 @@ class MyelinParams(LevelParams):
 def _said(res: dict) -> dict:
     """Для списков: ограничен ли сегмент человеком и не лежит ли срез набок."""
     limit, zone = res["level"].get("limit"), res["level"].get("zone")
-    return ({"limit": limit} if limit else {}) | ({"zone": zone["name"]} if zone else {}) | {k: res[k] for k in ("position", "turn_hint") if k in res}
+    return ({"reason": res["reason"]} if res.get("reason") else {}) | ({"limit": limit} if limit else {}) | ({"zone": zone["name"]} if zone else {}) | {k: res[k] for k in ("position", "turn_hint") if k in res}
 
 
 def run_myelin(p: MyelinParams, ctx: Context) -> dict:
     from ..core import pipeline
-    r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "myelin", "um_per_px": p.um_per_px,
+    r = pipeline.run_config({"id": p.name, "specimen": p.specimen, "image": str(ctx.path(p.image)), "stain": "myelin", "um_per_px": p.um_per_px,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
                              "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "note": p.note, "name_atlas": True, "contour": p.contour or CONTOUR}, ctx.out, ctx.say)
     print(r["text"])
@@ -127,7 +127,7 @@ def run_neurons(p: NeuronParams, ctx: Context) -> dict:
     notes = [*NEUN_NOTES, *([p.note] if p.note else [])]
     if not p.um_per_px:
         notes.append("Масштаб снимка неизвестен, размеры в микрометрах не приводятся.")
-    r = pipeline.run_config({"id": p.name, "image": str(ctx.path(p.image)), "stain": "neun", "um_per_px": p.um_per_px,
+    r = pipeline.run_config({"id": p.name, "specimen": p.specimen, "image": str(ctx.path(p.image)), "stain": "neun", "um_per_px": p.um_per_px,
                              "cells": str(ctx.path(p.cells)) if p.cells else None, "points": str(ctx.path(p.points)) if p.points else None,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
                              "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "notes": notes, "name_atlas": True}, ctx.out, ctx.say)

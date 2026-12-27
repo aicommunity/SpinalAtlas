@@ -94,12 +94,16 @@ def test_contour_turns_together_with_the_picture(c, tmp_path):
     assert g["xy"] == xy and g["revision"] == 5
 
 
+def cat(c):
+    return c.post(A + "/projects", json={"name": "Кошка", "species": "кошка"}).json()["id"]
+
+
 def test_repeat_is_exact_after_any_edits(live, ws):
     """Серия случайных правок контура, атласа и масштаба: повтор каждого прежнего расчёта совпадает до байта."""
     c, rnd = live, random.Random(4)
     img = synthetic.section("L4_M", "myelin", 3)[0]
     io.imwrite(ws / "a.png", img)
-    s = upload(c, ws / "a.png", stain="myelin").json()
+    s = upload(c, ws / "a.png", stain="myelin", project=cat(c)).json()
     sid, ring = s["id"], ring_of(img)
     meta = {k: s[k] for k in ("name", "stain", "segment", "quarter_turns", "note")}
     go = lambda: c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
@@ -181,7 +185,7 @@ def test_wrong_answer_is_fixed_step_by_step(live, ws):
     c = live
     img = synthetic.section("L4_M", "myelin", 3)[0]
     io.imwrite(ws / "a.png", np.ascontiguousarray(np.rot90(img, -2)))
-    s = upload(c, ws / "a.png", stain="myelin").json()
+    s = upload(c, ws / "a.png", stain="myelin", project=cat(c)).json()
     sid = s["id"]
     bad = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin", "params": {"candidates": 2}}).json()[0]["id"])
     m = c.get(f"{A}/jobs/{bad['id']}/map").json()
@@ -209,7 +213,7 @@ def test_neurons_marked_by_hand_replace_the_found(live, ws):
     c = live
     img, truth = synthetic.section("L5_M", "neun", 11)
     io.imwrite(ws / "n.png", img)
-    sid = upload(c, ws / "n.png", stain="neun", um_per_px=4.0, quarter_turns=1).json()["id"]
+    sid = upload(c, ws / "n.png", project=cat(c), stain="neun", um_per_px=4.0, quarter_turns=1).json()["id"]
     assert c.get(f"{A}/sections/{sid}/contour").status_code == 409  # клеток ещё нет
     pts = [{"x": q["x"], "y": q["y"], "sure": True} for q in truth["neurons"]]
     c.put(f"{A}/sections/{sid}/points", json={"points": pts})
@@ -232,7 +236,7 @@ def test_borders_moved_on_the_section(live, ws, stain):
     c = live
     img, truth = synthetic.section("L5_M", stain, 11)
     io.imwrite(ws / "a.png", img)
-    s = upload(c, ws / "a.png", stain=stain, um_per_px=4.0).json()
+    s = upload(c, ws / "a.png", project=cat(c), stain=stain, um_per_px=4.0).json()
     sid = s["id"]
     if stain == "neun":
         c.put(f"{A}/sections/{sid}/points", json={"points": [{"x": q["x"], "y": q["y"]} for q in truth["neurons"]]})
@@ -251,7 +255,21 @@ def test_borders_moved_on_the_section(live, ws, stain):
     b = finished(c, out["job"]["id"])
     m, was = c.get(f"{A}/jobs/{b['id']}/map").json(), c.get(f"{A}/jobs/{first['id']}/map").json()
     assert m["manual"]["share"] > 0 and m["manual"]["note"] == "по ходу волокон" and len(m["hand"]) == 1 and m["level"] == was["level"]
-    assert sum(q["area"] for q in m["table"]) == pytest.approx(1, abs=0.01) and m["gray_mm2"] == pytest.approx(was["gray_mm2"])
+    assert m["gray_mm2"] == pytest.approx(was["gray_mm2"])
+    measured = sum(q["area"] for q in m["table"])
+    if stain == "neun":
+        from shapely.geometry import shape
+        from shapely.ops import unary_union
+
+        fs = c.get(f"{A}/jobs/{b['id']}/files/contours.geojson").json()["features"]
+        gm = next(shape(f["geometry"]) for f in fs if f["properties"]["name"] == "gray_matter")
+        labeled = unary_union([shape(f["geometry"]) for f in fs if f["properties"].get("candidate") == m["measurement_position"] and f["properties"]["name"] != "?"])
+        assert measured == pytest.approx(labeled.area / gm.area)
+        assert m["unassigned_area_share"] == pytest.approx(gm.difference(labeled).area / gm.area)
+        assert measured + m["unassigned_area_share"] == pytest.approx(1)
+        assert m["cell_source"] == "points" and m["assigned"] + m["unassigned"] + m["outside"] == m["count"]
+    else:
+        assert measured == pytest.approx(1, abs=0.01)
     assert sum(q["manual"] for q in m["table"]) >= 2
     if stain == "neun":
         assert m["count"] == was["count"] and [q["region"] for q in m["neurons"]] != [q["region"] for q in was["neurons"]]
