@@ -392,7 +392,8 @@ def test_series_of_ten_to_the_summary(local, page, tmp_path):
     expect(page.locator(".tile")).to_have_count(10, timeout=30000)
     page.get_by_role("link", name="Обзор").click()
     page.get_by_role("button", name="Рассчитать").click()
-    expect(page.locator(".path li").nth(1)).to_contain_text("10 из 10", timeout=90000)
+    # На CPU десять срезов обсчитываются в два потока. Сохраняем требование готовности всех десяти.
+    expect(page.locator(".path li").nth(1)).to_contain_text("10 из 10", timeout=180_000)
     page.get_by_role("link", name="Серия").click()
     page.get_by_role("button", name="Добавить все, по названиям").click()
     rows = page.locator("table tbody tr")
