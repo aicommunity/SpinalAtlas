@@ -23,7 +23,7 @@ The built-in course teaches a domain specialist to use the program: 14 short les
 
 Python 3.10–3.13, Windows or Linux.
 
-The package is not on PyPI yet and the installers are not published. Until then, install from source:
+For installation from a verified wheel or a Windows bundle, follow the [0.0.1 release notes](RELEASE_NOTES_0.0.1.md#english). To install from source, run these commands in a fresh virtual environment.
 
 ```bash
 pip install "spinalatlas @ git+https://github.com/aicommunity/SpinalAtlas"           # server, web interface, course, CPU computations
