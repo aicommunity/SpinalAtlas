@@ -31,15 +31,18 @@ namespace SpinalAtlas.Setup
             }
             if (deleteProgramDir && Directory.Exists(rec.ProgramDir))
             {
-                if (File.Exists(rec.Python))
+                var paused = new System.Collections.Generic.List<string>();
+                try
                 {
-                    // Автозапуск текущего пользователя указывает на эту папку: убираем его и останавливаем систему.
-                    try
-                    {
-                        UserData.Python(rec, log, "service", "uninstall", "--if-installed");
-                        if (UserData.IsRunning(rec)) UserData.Python(rec, log, "down");
-                    }
-                    catch (Exception e) { if (log != null) log("Не удалось убрать автозапуск: " + e.Message); }
+                    Autostart.Pause(rec, paused.Add, log, false);
+                    if (!TrayControl.Close(rec, log)) throw new IOException("Закройте SpinalAtlas через значок возле часов.");
+                    Autostart.Remove(rec);
+                }
+                catch (Exception e)
+                {
+                    if (log != null) log("Удаление остановлено: " + e.Message);
+                    Autostart.Resume(rec, paused);
+                    return false;
                 }
                 if (log != null) log("Удаляю " + rec.ProgramDir);
                 // Сначала полностью убираем файлы. При занятой DLL или другом сбое сохраняем

@@ -15,6 +15,7 @@ namespace SpinalAtlas.Setup
         readonly string journal;
         readonly JavaScriptSerializer serializer = new JavaScriptSerializer();
         readonly List<Dictionary<string, object>> files = new List<Dictionary<string, object>>();
+        readonly List<string> paused = new List<string>();
         Dictionary<string, object> registry;
         bool committed;
 
@@ -31,7 +32,7 @@ namespace SpinalAtlas.Setup
         void Save()
         {
             var value = new Dictionary<string, object> {
-                { "files", files }, { "registry", registry }, { "committed", committed }
+                { "files", files }, { "registry", registry }, { "committed", committed }, { "paused", paused }
             };
             string temp = journal + ".tmp";
             using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -75,10 +76,21 @@ namespace SpinalAtlas.Setup
             Save();
         }
 
+        public void Remember(string name)
+        {
+            paused.Add(name);
+            Save();
+        }
+
         public void Commit()
         {
             committed = true;
             Save();
+        }
+
+        public void Resume(InstallRecord record)
+        {
+            Autostart.Resume(record, paused);
             // A cleanup failure after this durable marker must not roll back an active runtime.
             try { Cleanup(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
@@ -130,6 +142,8 @@ namespace SpinalAtlas.Setup
                             }
                 }
             }
+            if (value.ContainsKey("paused"))
+                Autostart.Resume(InstallRecord.Load(programDir), ((System.Collections.IEnumerable)value["paused"]).Cast<string>().ToList());
             CleanupDirectory(directory);
         }
 

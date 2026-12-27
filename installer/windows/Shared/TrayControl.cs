@@ -46,8 +46,8 @@ namespace SpinalAtlas.Setup
         {
             if (IsRunning(record.LauncherExe) && Send(record.InstallId, record.WorkspaceDir, "shutdown", 3000))
                 WaitForExit(record.LauncherExe, 45000);
-            if (record.ComputeProfile != "client" && UserData.IsRunning(record)) UserData.Python(record, log, "down");
-            return WaitForExit(record.LauncherExe, 10000) && !UserData.IsRunning(record);
+            // Другая установка может использовать ту же рабочую папку. Её up.lock не даёт права на остановку.
+            return WaitForExit(record.LauncherExe, 10000);
         }
 
         public static bool WaitForExit(string executable, int timeoutMs)

@@ -15,6 +15,8 @@ namespace SpinalAtlas.Setup
                 { "SPINALATLAS_HOME", record.WorkspaceDir }, { "SPINALATLAS_LEARN", record.LearnDir },
                 { "SPINALATLAS_MODELS", Path.Combine(record.RuntimeDir, "assets", "models") },
                 { "SPINALATLAS_LAUNCHER", record.LauncherExe },
+                { "SPINALATLAS_INSTALL_ID", record.InstallId },
+                { "SPINALATLAS_INSTALL_SCOPE", record.AllUsers ? "machine" : "user" },
             };
         }
 
@@ -33,24 +35,6 @@ namespace SpinalAtlas.Setup
             Directory.CreateDirectory(record.WorkspaceDir);
             int rc = Python(record, log, "init");
             if (rc != 0) throw new InvalidOperationException("Не удалось подготовить рабочее пространство " + record.WorkspaceDir + " (код " + rc + ").");
-        }
-
-        /// <summary>Работает ли система этого рабочего пространства: её замок занят, пока жив надзиратель.</summary>
-        public static bool IsRunning(InstallRecord record)
-        {
-            string path = Path.Combine(record.WorkspaceDir, "state", "up.lock");
-            if (!File.Exists(path)) return false;
-            try
-            {
-                using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
-                {
-                    file.Lock(0, 1);
-                    file.Unlock(0, 1);
-                }
-                return false;
-            }
-            catch (IOException) { return true; }
-            catch (UnauthorizedAccessException) { return false; }
         }
 
         public static void ValidateLocations(string program, string workspace, string learn)

@@ -203,6 +203,12 @@ def service_install(name: str = NAME, host: Optional[str] = HOST, port: Optional
 
     from ..service import manager, settings
     scope = "system" if system else "user"
+    if not show:
+        for existing in manager.installed():
+            if existing.name == name:
+                _service(lambda s=existing: manager.check_owner(s))
+                if existing.scope != scope or existing.role != ("worker" if worker_for else "system"):
+                    raise typer.BadParameter(f"служба {name} уже занята. Укажите другое имя: --name")
     if system and sys.platform != "win32" and not account and not show:
         raise typer.BadParameter("укажите --account: от чьего имени работать службе")
     if worker_for:

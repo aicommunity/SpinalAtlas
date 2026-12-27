@@ -32,6 +32,9 @@ class Service:
     scope: str = "user"  # user или system
     account: str = ""
     env_file: str = ""
+    install_id: str = ""
+    install_scope: str = ""  # область установки, не триггер задания
+    launcher: str = ""
 
 
 def _records() -> Path:
@@ -103,17 +106,32 @@ def linger() -> bool:
 
 
 # --- Windows ---
+def _owner() -> tuple[str, str, str]:
+    return (os.getenv("SPINALATLAS_INSTALL_ID", ""), os.getenv("SPINALATLAS_INSTALL_SCOPE", ""),
+            os.getenv("SPINALATLAS_LAUNCHER", ""))
+
+
+def check_owner(s: Service) -> None:
+    if sys.platform != "win32":
+        return
+    identity, scope, launcher = _owner()
+    if (s.install_id, s.install_scope, os.path.normcase(s.launcher)) != (identity, scope, os.path.normcase(launcher)):
+        raise ServiceError(f"служба {s.name} принадлежит другой установке или создана прежней версией. Укажите другое имя: --name")
+
+
 def task_xml(s: Service, python: str = sys.executable) -> str:
     """Задание планировщика. Для себя — при входе в Windows, для всех (scope=system) — при включении компьютера."""
     pythonw = Path(python).with_name("pythonw.exe")
     exe, args = str(pythonw if pythonw.exists() else python), ["-m", "spinalatlas", *s.args]
-    if launcher := os.environ.get("SPINALATLAS_LAUNCHER"):  # установка из установщика: папка Python сменится при обновлении, launcher.exe останется
+    identity, scope, launcher = _owner()
+    description = f"SpinalAtlas:{scope}:{identity}" if identity else "SpinalAtlas"
+    if launcher:  # папка Python сменится при обновлении, launcher.exe останется
         exe, args = launcher, ["run", *s.args]
     user = f"{os.environ.get('USERDOMAIN', '')}\\{getpass.getuser()}".lstrip("\\")
     trigger = "<BootTrigger><Enabled>true</Enabled></BootTrigger>" if s.scope == "system" else f"<LogonTrigger><Enabled>true</Enabled><UserId>{escape(user)}</UserId></LogonTrigger>"
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>SpinalAtlas</Description></RegistrationInfo>
+  <RegistrationInfo><Description>{escape(description)}</Description></RegistrationInfo>
   <Triggers>{trigger}</Triggers>
   <Principals><Principal id="Author"><UserId>{escape(user)}</UserId><LogonType>{'S4U' if s.scope == 'system' else 'InteractiveToken'}</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
@@ -139,15 +157,18 @@ def install(s: Service) -> list[str]:
     old = None
     if (_records() / f"{s.name}.json").is_file():
         old = load(s.name)
+        check_owner(old)
         if (old.role, old.scope, os.path.normcase(old.folder)) != (s.role, s.scope, os.path.normcase(s.folder)):
             raise ServiceError(f"служба {s.name} уже занята: {old.folder}. Удалите её или задайте другое имя: --name")
     if sys.platform == "win32":
         import tempfile
+        s.install_id, s.install_scope, s.launcher = _owner()
         with tempfile.TemporaryDirectory() as t:
             f = Path(t) / "task.xml"
             f.write_text(task_xml(s), encoding="utf-16")
             try:
-                _run("schtasks", "/Create", "/TN", _task(s), "/XML", str(f), "/F")
+                # У другой копии может быть отдельная папка настроек и задание с тем же именем.
+                _run("schtasks", "/Create", "/TN", _task(s), "/XML", str(f), *(["/F"] if old else []))
             except ServiceError as e:
                 raise ServiceError(f"{e}. Для запуска при включении компьютера нужны права администратора" if s.scope == "system" else str(e)) from e
     else:
@@ -172,10 +193,12 @@ def install(s: Service) -> list[str]:
 
 
 def start(s: Service) -> None:
+    check_owner(s)
     _run("schtasks", "/Run", "/TN", _task(s)) if sys.platform == "win32" else _ctl(s, "start", s.name)
 
 
 def stop(s: Service) -> None:
+    check_owner(s)
     if sys.platform != "win32":
         _ctl(s, "stop", s.name)
         return
@@ -219,6 +242,8 @@ def uninstall(s: Service) -> None:
 def worker_env(name: str, token: str) -> Path:
     """Токен вычислителя хранится отдельным файлом, который читает только владелец: в списке процессов его не видно."""
     folder = _records()
+    if (folder / f"{check_name(name)}.json").is_file():
+        check_owner(load(name))
     folder.mkdir(parents=True, exist_ok=True)
     p = folder / f"{check_name(name)}.env"
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

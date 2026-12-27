@@ -16,9 +16,12 @@
     <Reference Include="System.Drawing" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Web.Extensions" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="$(ShareDir)Autostart.cs" Link="Shared\Autostart.cs" />
     <Compile Include="$(ShareDir)DpiBootstrap.cs" Link="Shared\DpiBootstrap.cs" />
     <Compile Include="AssemblyInfo.cs" />
     <Compile Include="$(ShareDir)LongPathPolicy.cs" Link="Shared\LongPathPolicy.cs" />

@@ -238,12 +238,12 @@ namespace SpinalAtlas.Setup
                         + ValidationFailureSummary(validation, validationRc));
                 cancel.ThrowIfCancellationRequested();
 
-                bool serviceWasRunning = existing != null && CloseExisting(existing, plan.Quiet, cancel);
+                switchTransaction = new InstallSwitch(dir);
+                if (existing != null) CloseExisting(existing, plan, cancel);
                 Step(91, "Удаление временных файлов");
                 if (Directory.Exists(wheels)) Directory.Delete(wheels, true);
                 if (Directory.Exists(payloadDir)) Directory.Delete(payloadDir, true);
                 Step(94, "Переключение на новую версию");
-                switchTransaction = new InstallSwitch(dir);
                 foreach (string filename in new[] { "launcher.exe", "uninstall.exe", "spinalatlas.ico", "install.json" })
                     switchTransaction.TrackFile(Path.Combine(dir, filename));
                 WriteEmbedded("launcher.exe", Path.Combine(dir, "launcher.exe"));
@@ -285,6 +285,7 @@ namespace SpinalAtlas.Setup
                 record.Save(); // Atomic active-runtime pointer update: the commit point.
                 switchTransaction.Commit();
                 committed = true;
+                switchTransaction.Resume(record);
 
                 try
                 {
@@ -302,7 +303,6 @@ namespace SpinalAtlas.Setup
                         catch (Exception e) { log.Write("Не удалось удалить прежнюю пустую папку меню «Пуск»: " + e.Message); }
                 }
                 catch (Exception e) { log.Write("Новый runtime активен; старую версию пока не удалось очистить: " + e.Message); }
-                if (serviceWasRunning) UserData.Python(record, log.Write, "service", "start", "--if-installed");
                 try { if (Directory.Exists(Downloader.CacheDir)) DeleteTreeWithoutFollowingLinks(Downloader.CacheDir); }
                 catch (Exception e) { log.Write("Не удалось очистить кэш установки: " + e.Message); }
                 Step(100, "Установка завершена.");
@@ -310,15 +310,16 @@ namespace SpinalAtlas.Setup
             }
             catch
             {
-                log.Write("Новый runtime не активирован; выполняю очистку только созданных временных файлов.");
                 if (!committed)
                 {
+                    log.Write("Новый runtime не активирован; выполняю очистку только созданных временных файлов.");
                     if (switchTransaction != null) switchTransaction.Rollback();
                     try { if (runtimeCreated && Directory.Exists(runtime)) DeleteOwnedRuntime(runtime, dir); }
                     catch (Exception e) { log.Write("Не удалось очистить новый runtime: " + e.Message); }
                     try { if (newDocs != null && Directory.Exists(newDocs)) DeleteOwnedDocs(newDocs, dir); }
                     catch (Exception e) { log.Write("Не удалось очистить новую документацию: " + e.Message); }
                 }
+                else log.Write("Новая версия уже активна. Проверьте автозапуск и повторите восстановление.");
                 try { if (Directory.Exists(stagedDocs)) Directory.Delete(stagedDocs, true); } catch (IOException) { }
                 throw;
             }
@@ -337,18 +338,16 @@ namespace SpinalAtlas.Setup
             catch (Exception e) { return "Код проверки: " + exitCode + "; не удалось прочитать отчёт: " + e.Message; }
         }
 
-        /// <summary>Закрывает прежнюю копию перед переключением. Возвращает true, если работала служба автозапуска.</summary>
-        bool CloseExisting(InstallRecord existing, bool quiet, CancellationToken cancel)
+        /// <summary>Закрывает только прежнюю копию. Список активных заданий сохраняется до их остановки.</summary>
+        void CloseExisting(InstallRecord existing, InstallPlan plan, CancellationToken cancel)
         {
-            bool system = existing.ComputeProfile != "client" && UserData.IsRunning(existing);
-            if (!TrayControl.IsRunning(existing.LauncherExe) && !system) return false;
-            if (!quiet && MessageBox.Show("SpinalAtlas сейчас работает. Его нужно закрыть перед обновлением. Незаконченные расчёты вернутся в очередь. Продолжить?",
+            if (TrayControl.IsRunning(existing.LauncherExe) && !plan.Quiet && MessageBox.Show("SpinalAtlas сейчас работает. Его нужно закрыть перед обновлением. Незаконченные расчёты вернутся в очередь. Продолжить?",
                 "SpinalAtlas", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 throw new OperationCanceledException("Обновление отменено пользователем.");
             cancel.ThrowIfCancellationRequested();
+            Autostart.Pause(existing, switchTransaction.Remember, log.Write, plan.AllUsers != existing.AllUsers);
             if (!TrayControl.Close(existing, log.Write))
                 throw new InvalidOperationException("SpinalAtlas не удалось закрыть. Завершите его через значок возле часов и повторите обновление.");
-            return system;
         }
 
         // Keep in sync with installer/payload.toml: never downgrade a newer v14 runtime.

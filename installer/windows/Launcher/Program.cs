@@ -300,7 +300,6 @@ namespace SpinalAtlas.Setup
                 if (quiet && child != null) { child.WaitForExit(); return child.ExitCode; } return 0;
             }
             if (!quiet && MessageBox.Show("Удалить SpinalAtlas " + record.Version + "?\n\nСрезы, результаты и успехи в курсе останутся в папке\n" + record.ResolveUserDir(), Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 5;
-            if (!TrayControl.Close(record, null)) return quiet ? 9 : Fail("Завершите SpinalAtlas через значок возле часов и повторите удаление.");
             var log = new List<string>(); bool removed = Uninstaller.Remove(record, log.Add); Uninstaller.ScheduleSelfDelete(exe);
             bool onlyLauncherLeft = Directory.Exists(target) && Array.TrueForAll(Directory.GetFileSystemEntries(target),
                 f => Array.Exists(new[] { "launcher.exe", "uninstall.exe", InstallRecord.FileName },

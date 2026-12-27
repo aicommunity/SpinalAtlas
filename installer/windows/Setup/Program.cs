@@ -340,8 +340,6 @@ namespace SpinalAtlas.Setup
             if (Report.Existing == null) { Log.Write("Установка SpinalAtlas не найдена."); return ExitCodes.Ok; }
             if (Report.Existing.AllUsers && !Report.IsAdmin)
             { Log.Write("Для удаления установки для всех пользователей запустите установщик с правами администратора."); return ExitCodes.NeedAdmin; }
-            if (!TrayControl.Close(Report.Existing, Log.Write))
-            { Log.Write("SpinalAtlas работает. Завершите его через значок возле часов и повторите удаление."); return ExitCodes.Busy; }
             string preservedLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "SpinalAtlas", "logs", "uninstall.log");
             Log.CopyTo(preservedLog);
@@ -358,8 +356,6 @@ namespace SpinalAtlas.Setup
             { MessageBox.Show("Для удаления SpinalAtlas для всех пользователей запустите установщик с правами администратора.", Program.Title); return ExitCodes.NeedAdmin; }
             if (MessageBox.Show("Удалить SpinalAtlas? Ваши срезы, разметка, результаты и успехи в курсе останутся на месте.",
                 Program.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return ExitCodes.Cancelled;
-            if (!TrayControl.Close(Report.Existing, Log.Write))
-            { MessageBox.Show("Завершите SpinalAtlas через значок возле часов и повторите удаление.", Program.Title); return ExitCodes.Busy; }
             string preservedLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "SpinalAtlas", "logs", "uninstall.log");
             Log.CopyTo(preservedLog);
