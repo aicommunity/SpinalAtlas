@@ -709,8 +709,20 @@ def screen(page, pid, url, x, y):
     return x * m[0] + m[1], y * m[0] + m[2]
 
 
-def test_atlas_edit_draw_undo_and_review(local, page):
-    ws, url = local
+@pytest.fixture
+def isolated_atlas(tmp_path):
+    """Правки обводок и история проверок принадлежат одному сценарию."""
+    ws = init_workspace(tmp_path / "atlas-ws")
+    p, url = start(ws)
+    try:
+        yield ws, url
+    finally:
+        p.kill()
+        p.wait()
+
+
+def test_atlas_edit_draw_undo_and_review(isolated_atlas, page):
+    ws, url = isolated_atlas
     page.goto(f"{url}/atlas")
     expect(page.get_by_text("Проверено 0 из 84")).to_be_visible()
     page.locator('a[href="/atlas/L5_C"]').click()
@@ -996,8 +1008,8 @@ def test_computer_joins_by_code(browser, tmp_path):
         p.kill()
 
 
-def test_atlas_shows_pictures_and_doubts(local, page):
-    _, url = local
+def test_atlas_shows_pictures_and_doubts(isolated_atlas, page):
+    _, url = isolated_atlas
     page.goto(f"{url}/atlas")
     expect(page.locator(".segment")).to_have_count(33)
     page.wait_for_timeout(1500)
@@ -1009,14 +1021,39 @@ def test_atlas_shows_pictures_and_doubts(local, page):
     expect(page.get_by_text("срезает ядро")).to_be_visible()
 
 
-def test_trust_page_answers_and_checks_this_computer(local, page):
-    _, url = local
+def test_trust_page_answers_and_checks_this_computer(isolated_atlas, page):
+    ws, url = isolated_atlas
     page.goto(f"{url}/checks")
     for q in ("Какой это сегмент?", "Где проходят границы?", "Сколько нейронов?", "Верны ли площади?"):
         expect(page.get_by_role("heading", name=q)).to_be_visible()
     shot(page, "trust")
-    page.get_by_role("button", name="Проверить", exact=True).click()
-    expect(page.get_by_text("считает так же, как у разработчиков")).to_be_visible(timeout=170_000)
+    def run_checks():
+        badge = page.get_by_text("считает так же, как у разработчиков")
+        page.get_by_role("button", name="Проверить", exact=True).click()
+        expect(badge).to_be_hidden()
+        expect(badge).to_be_visible(timeout=170_000)
+        checks = httpx.get(f"{url}/api/v1/checks").raise_for_status().json()
+        results = {c["name"]: c["last"] for c in checks if c["reference"]}
+        assert all(r["atlas_source"] == "builtin" and not r["differs"] for r in results.values())
+        return results
+
+    before = run_checks()
+    endpoint = f"{url}/api/v1/atlas/L5_C"
+    original = httpx.get(endpoint).raise_for_status().json()
+    body = {k: original[k] for k in ("lines", "virtual", "labels", "revision")}
+    next(q for q in body["labels"] if q[0] == "VII")[0] = "CN"
+    httpx.put(endpoint, json={**body, "reviewed": True}).raise_for_status()
+    path = ws / "atlas_edits/regions/L5_C.geojson"
+    saved = path.read_bytes()
+    assert any(q["properties"]["name"] == "CN" for q in json.loads(saved)["features"])
+    after = run_checks()
+    assert path.read_bytes() == saved and set(before) == set(after) == {"atlas", "assign", "register"}
+    def metrics(check):
+        return {r["name"]: r["value"] for r in check["rows"]}
+
+    for name in before:
+        assert before[name]["job"] != after[name]["job"]
+        assert metrics(before[name]) == metrics(after[name])
 
 
 def test_every_lesson_opens(local, page):
