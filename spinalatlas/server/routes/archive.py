@@ -19,6 +19,20 @@ from .series import _accepted
 router = APIRouter()
 
 
+async def _history(st, section: dict, all_runs: bool) -> list[dict]:
+    jobs, query = [], {"section": section["id"], "state": "done", "limit": 500}
+    while True:
+        page = await st.queue.call("GET", "/jobs", params=query)
+        if page and "before" in query and page[0]["seq"] >= query["before"]:
+            raise HTTPException(409, "история расчётов изменилась во время переноса, повторите выгрузку")
+        jobs.extend(j for j in page if j["type"].startswith(archive.TYPES))
+        if len(page) < query["limit"]:
+            break
+        query["before"] = page[-1]["seq"]
+    accepted = {section["conclusion"]["job"]} if section["conclusion"] else set()
+    return archive.needed(jobs, accepted, all_runs=all_runs)
+
+
 @router.get("/archive")
 async def export(request: Request, project: list[str] = Query([], max_length=500), atlas: bool = False, runs: Literal["last", "all"] = "last", about: str = Query("", max_length=2000), user: dict = Depends(observer)):
     """Снимки, разметка с историей, расчёты и порядок серии. runs=last — принятые и последние расчёты, all — все."""
@@ -28,17 +42,20 @@ async def export(request: Request, project: list[str] = Query([], max_length=500
         raise HTTPException(422, "выберите проект или правки атласа")
     mine, jobs = {p["id"] for p in projects}, []
     for s in (q for q in st.sections.all() if q["project"] in mine):
-        found = [j for j in await st.queue.call("GET", "/jobs", params={"section": s["id"], "state": "done", "limit": 500}) if j["type"].startswith(archive.TYPES)]
-        jobs += found if runs == "all" else archive.needed(found, {s["conclusion"]["job"]} if s["conclusion"] else set())
+        jobs += await _history(st, s, runs == "all")
 
     def make() -> Path:
         folder = st.workspace / "state" / "uploads"
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=folder, suffix=".zip", delete=False) as t:
             pass
-        tables = {p["id"]: summary.table(rows) for p in projects if (rows := _accepted(st, p))}
-        archive.pack(st, Path(t.name), projects, jobs, user["name"], tables, atlas, about)
-        return Path(t.name)
+        try:
+            tables = {p["id"]: summary.table(rows) for p in projects if (rows := _accepted(st, p))}
+            archive.pack(st, Path(t.name), projects, jobs, user["name"], tables, atlas, about)
+            return Path(t.name)
+        except BaseException:
+            Path(t.name).unlink(missing_ok=True)
+            raise
     z = await run_in_threadpool(make)
     name = archive.safe(projects[0]["name"]) if len(projects) == 1 else "SpinalAtlas, проекты" if projects else "SpinalAtlas, правки атласа"
     return FileResponse(z, filename=f"{name}.zip", media_type="application/zip", background=BackgroundTask(z.unlink, missing_ok=True))

@@ -217,6 +217,36 @@ def test_all_history_pages(source, n, monkeypatch):
     monkeypatch.setattr("spinalatlas.server.routes.archive._accepted", lambda *_: [])
     assert len(manifest(export(source, "all"))["jobs"]) == n
     assert {j["id"] for j in manifest(export(source))["jobs"]} == ({f"{1:016x}", f"{n:016x}"} if n else set())
+    if n == 501:
+        cells, base, edit = source.rows[-1], source.rows[-2], source.rows[0]
+        source.app.state.sections.save_annotation(source.sid, "conclusion", {"job": base["id"], "level": "L4"}, "author", 1)
+        cells["type"] = "cells.segment"
+        (source.ws / "runs" / cells["id"] / "cells.npz").write_bytes(b"cells")
+        base["type"] = "section.neurons"
+        base["params"]["cells"] = f"runs/{cells['id']}/cells.npz"
+        edit["type"] = "section.borders"
+        edit["params"]["base"] = base["id"]
+        rows = manifest(export(source))["jobs"]
+        assert [j["id"] for j in rows] == [edit["id"], base["id"], cells["id"]]
+        assert [j["dependencies"] for j in rows] == [[base["id"]], [cells["id"]], []]
+        source.rows.pop()
+        r = source.get(f"{A}/archive", params={"project": source.pid})
+        assert r.status_code == 409 and cells["id"] in r.json()["detail"]
+
+
+def test_available_attempt_logs_are_restored(source, other):
+    history(source, 1)
+    j = source.rows[0]
+    j["attempt"] = 2
+    for i in [1, 2]:
+        p = source.ws / "state" / "logs" / f"{j['id']}.{i}.log"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(str(i), encoding="utf-8")
+    data = export(source, "all")
+    assert len(manifest(data)["jobs"][0]["logs"]) == 2
+    assert load(other, data).status_code == 201
+    for i in [1, 2]:
+        assert (other.ws / "state" / "logs" / f"{j['id']}.{i}.log").read_text(encoding="utf-8") == str(i)
 
 
 

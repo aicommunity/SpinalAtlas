@@ -41,22 +41,35 @@ def safe(name: str) -> str:
     return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", name).strip(" .")[:60].strip(" .") or "без имени"
 
 
-def needed(jobs: list[dict], accepted: set[str]) -> list[dict]:
+def dependencies(j: dict) -> list[str]:
+    """Источники карты и точного повтора. Ссылка after указывает лишь предыдущую версию."""
+    refs = set(j.get("depends_on") or [])
+    for v in (j["params"].get("base"), (j.get("extra") or {}).get("repeat_of")):
+        if v:
+            refs.add(v)
+    for v in j["params"].values():
+        if isinstance(v, str) and (match := re.match(r"^runs/([0-9a-f]{16})/", v)):
+            refs.add(match[1])
+    return sorted(refs)
+
+
+def needed(jobs: list[dict], accepted: set[str], *, all_runs: bool = False) -> list[dict]:
     """Последний и принятый результат каждого среза и всё, из чего они получены."""
     by = {j["id"]: j for j in jobs}
-    keep, latest = {i for i in accepted if i in by}, {}
+    latest = {}
     for j in jobs:  # новые первыми
         if j["type"].startswith("section.") and not j["extra"].get("repeat_of"):
             latest.setdefault(j["section"], j["id"])
-    todo = list(keep | set(latest.values()))
+    todo = list(accepted | (set(by) if all_runs else set(latest.values())))
     keep = set()
     while todo:
         i = todo.pop()
         if i in keep:
             continue
         keep.add(i)
-        j = by[i]
-        todo += [k for k in re.findall(r"\b[0-9a-f]{16}\b", json.dumps([j["params"], j["depends_on"], {k: v for k, v in j["extra"].items() if k != "after"}])) if k in by]
+        if i not in by:
+            raise SectionError(f"неполная история: нет принятого или исходного расчёта {i}", 409)
+        todo += dependencies(by[i])
     return [j for j in jobs if j["id"] in keep]
 
 
@@ -88,12 +101,22 @@ def pack(st, out: Path, projects: list[dict], jobs: list[dict], author: str, tab
             m["sections"].append({"id": s["id"], "name": s["name"], "project": s["project"], "sha256": s["sha256"], "path": at})
         for j in jobs:
             at = f"расчёты/{safe(j['title'])} ({j['id']})"
-            tree(st.workspace / "runs" / j["id"], at)
-            log = st.workspace / "state" / "logs" / f"{j['id']}.{j.get('attempt', 1)}.log"
+            run = st.workspace / "runs" / j["id"]
+            output = "cells.npz" if j["type"] == "cells.segment" else "result.json"
+            if not (run / output).is_file():
+                raise SectionError(f"неполная история: у расчёта {j['id']} нет {output}", 409)
+            tree(run, at)
+            logs = {}
+            for attempt in range(1, int(j.get("attempt") or 1) + 1):
+                log = st.workspace / "state" / "logs" / f"{j['id']}.{attempt}.log"
+                if log.is_file():
+                    logs[str(attempt)] = put(log, f"журналы/{log.name}")
             row = {k: j.get(k) for k in ROW} | {"params": {k: v for k, v in j["params"].items() if v is not None}}  # пустого не пишем: прежняя сборка не знает новых имён
-            m["jobs"].append({**row, "path": at, "log": put(log, f"журналы/{j['id']}.log") if log.is_file() else None})
+            m["jobs"].append({**row, "path": at, "log": logs.get(str(j.get("attempt") or 1)), "logs": logs, "dependencies": dependencies(j)})
         for rel in sorted({j["params"].get("atlas") for j in jobs} - {None}):
-            if (st.workspace / rel).is_file():
+            if rel.startswith("atlas_edits/snapshots/") and not (st.workspace / rel).is_file():
+                raise SectionError(f"неполная история: нет снимка атласа {rel}", 409)
+            if rel.startswith("atlas_edits/snapshots/"):
                 m["snapshots"].append(put(st.workspace / rel, f"атлас/для расчётов/{Path(rel).name}"))
         if atlas:
             for p in sorted((st.workspace / "atlas_edits").glob("*.json")):
@@ -280,8 +303,11 @@ def _runs(st, a: Unpacked, where: dict[str, str], author: str, out: dict) -> lis
                 f["path"] = here(f.get("path"))
             write_json(work / "inputs.json", d)
         replace_dir(work, to)
-        if j.get("log") and (st.workspace / "state" / "logs").is_dir():
-            shutil.copyfile(a.files[j["log"]], st.workspace / "state" / "logs" / f"{j['id']}.{int(j.get('attempt') or 1)}.log")
+        logs = j.get("logs") or ({str(j.get("attempt") or 1): j["log"]} if j.get("log") else {})
+        for attempt, path in logs.items():
+            folder = st.workspace / "state" / "logs"
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(a.files[path], folder / f"{j['id']}.{int(attempt)}.log")
         rows.append({**{k: j.get(k) for k in ROW}, "section": where[j["section"]], "params": {k: here(v) for k, v in j["params"].items()}, "created_by": author,
                      "extra": {**(j.get("extra") or {}), "imported": {"by": author, "at": time.time(), "from": str(j.get("created_by") or "")}}})
     out["jobs"] = len(rows)
