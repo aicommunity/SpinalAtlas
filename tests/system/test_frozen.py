@@ -303,6 +303,9 @@ def test_own_areas_show_how_good_the_search_is(c, ws, tmp_path, monkeypatch):
     for n, q in enumerate(truth["neurons"][5:], 1):  # пять нейронов программа пропустила
         lab[round(q["y"]), round(q["x"])] = n
     (ws / "runs" / "abc").mkdir(parents=True)
+    s = c.app.state.sections.get(sid)
+    io.write_json(ws / "runs" / "abc" / "inputs.json", {"params": {"specimen": c.app.state.results.specimen(s)}, "type": "cells.segment",
+                                                        "files": {"image": {"path": s["image"], "sha256": s["sha256"]}}})
     np.savez_compressed(ws / "runs" / "abc" / "cells.npz", labels=lab, source=np.zeros(len(truth["neurons"]), np.uint8))
 
     async def queue(method, path, body=None, params=None):

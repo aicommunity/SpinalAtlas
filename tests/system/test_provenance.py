@@ -24,8 +24,7 @@ def specimen(tmp_path, monkeypatch):
         project = c.post(A + "/projects", json={"name": "Проект", "animal": "a", "species": "кошка", "age_group": "young"}).json()
         s = upload(c, png(tmp_path), name="project-1", stain="myelin", project=project["id"], um_per_px=4).json()
         params = {"image": s["image"], "age_group": "young", "um_per_px": 4, "quarter_turns": 0}
-        if "uid" in s:
-            params["specimen"] = c.app.state.results.specimen(s)
+        params["specimen"] = c.app.state.results.specimen(s)
         job = {"id": "test1", "section": s["id"], "state": "done", "type": "section.myelin", "result": {"refused": False, "level": "L4"},
                "params": params, "extra": {}, "created_by": s["created_by"], "title": "карта"}
         run = ws / "runs" / job["id"]

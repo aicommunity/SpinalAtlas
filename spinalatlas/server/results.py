@@ -35,6 +35,11 @@ def _base(run: Path, stamp: float) -> section_edit.Base:
     return section_edit.load(run / "contours.geojson", run / "result.json")
 
 
+@lru_cache(1024)
+def _image_hash(path: Path, size: int, modified: int, changed: int) -> str:
+    return io.sha256(path)
+
+
 class Results:
     def __init__(self, workspace: Path, sections: Sections, projects: Projects):
         self.ws, self.sections, self.projects = Path(workspace), sections, projects
@@ -51,6 +56,30 @@ class Results:
         with use_workspace(self.ws):
             return current_edits()
 
+    def specimen(self, section: dict) -> dict:
+        p = self.projects.get(section["project"])
+        return {"uid": section["uid"], "project_uid": p["uid"], "sha256": section["sha256"],
+                "stain": section["stain"], "animal": p.get("animal", ""), "species": p.get("species", "").strip().casefold(),
+                "age_group": p.get("age_group", ""), "age": p.get("age", "")}
+
+    def matches(self, job_id: str, section: dict) -> bool:
+        """Имя папки не доказывает тождество среза. Для старой карты нужен хотя бы сохранённый хеш."""
+        try:
+            got = self.frozen(job_id)
+            if got is None:
+                return False
+            data = got[0]
+            before = data["params"].get("specimen")
+            if before and (before.get("uid") != section["uid"] or before.get("sha256") != section["sha256"]):
+                return False
+            if data["files"][IMAGE]["sha256"] != section["sha256"]:
+                return False
+            path = self.ws / section["image"]
+            stat = path.stat()
+            return _image_hash(path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) == section["sha256"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
     def age(self, section: dict) -> str | None:
         """Возраст животного из проекта, если он меняет расчёт. Поправка измерена на кошках, поэтому для другого вида её нет."""
         try:
@@ -66,6 +95,8 @@ class Results:
         if got is None:
             return None
         d, copies, atlas = got
+        if not self.matches(job_id, section):
+            return [{"what": "image"}]
         p, out = d["params"], []
         if d["type"] == "section.borders":  # исходный расчёт тоже мог устареть; масштаб у карты с правкой свой
             out = [q for q in self.stale(p["base"], section, edits) or [] if q["what"] != "um_per_px"]
@@ -95,6 +126,13 @@ class Results:
         got = self.frozen(job["id"])
         if job["state"] != "done" or got is None:
             raise QueueError("у этого расчёта не записаны входы: он сделан прежней сборкой, точно повторить его нельзя" if job["state"] == "done" else "повторить с теми же входами можно только готовый расчёт", 409)
+        if job.get("section"):
+            try:
+                current = self.sections.get(job["section"])
+            except SectionError:
+                current = None
+            if not current or not self.matches(job["id"], current):
+                raise QueueError("снимок с тех пор удалён или заменён: повторить расчёт нельзя", 409)
         d, params = got[0], dict(got[0]["params"])
         if "fraction_log_sd" in params and not params.get("measure"):  # какой мерой считали на самом деле, сказано в результате
             made = json.loads((self.ws / "runs" / job["id"] / "result.json").read_text(encoding="utf-8"))
@@ -123,7 +161,7 @@ class Results:
         """Задача: карта базового расчёта с нынешней правкой границ."""
         run, here = f"runs/{base['id']}", self.folder(base["id"])
         return {"type": "section.borders", "title": self.sections.title(s, "section.borders"), "section": s["id"], "depends_on": [base["id"]], "extra": {"after": base["id"]},
-                "params": {"name": s["name"], "image": s["image"], "um_per_px": s["um_per_px"], "quarter_turns": base["params"].get("quarter_turns", 0), "min_agreement": base["params"].get("min_agreement", 0.7),
+                "params": {"name": s["name"], "image": s["image"], "specimen": self.specimen(s), "um_per_px": s["um_per_px"], "quarter_turns": base["params"].get("quarter_turns", 0), "min_agreement": base["params"].get("min_agreement", 0.7),
                            "base": base["id"], "geometry": f"{run}/contours.geojson", "numbers": f"{run}/result.json", "neurons": f"{run}/neurons.csv" if (here / "neurons.csv").is_file() else None,
                            "borders": self.sections.freeze(s["id"], "borders")}}
 

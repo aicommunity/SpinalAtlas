@@ -6,14 +6,14 @@ from __future__ import annotations
 
 import json
 import os
-import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .sections import ID, SectionError, Sections, slug, write_json
+from .sections import ID, SectionError, Sections, identity, slug, write_json
 
 NO_ANIMAL = "Без животного"
 AGES = ("adult", "young")  # возраст, который меняет расчёт
@@ -41,7 +41,7 @@ class ProjectMeta(BaseModel):
 
 class Projects:
     def __init__(self, workspace: Path, sections: Sections):
-        self.root, self.sections, self._lock = workspace / "projects", sections, threading.RLock()
+        self.root, self.sections, self._lock = workspace / "projects", sections, sections.lock
         self.adopt(workspace)
 
     def adopt(self, workspace: Path) -> int:
@@ -62,24 +62,34 @@ class Projects:
         return p
 
     def get(self, pid: str) -> dict:
-        return {**json.loads((self.folder(pid) / "project.json").read_text(encoding="utf-8")), "id": pid}
+        data = json.loads((self.folder(pid) / "project.json").read_text(encoding="utf-8"))
+        return {**data, "uid": identity("project", pid, data), "id": pid}
 
     def all(self) -> list[dict]:
         found = [self.get(p.parent.name) for p in self.root.glob("*/project.json") if ID.match(p.parent.name)]
         return sorted(found, key=lambda d: d["created_at"], reverse=True)
 
-    def add(self, meta: ProjectMeta, author: str, created_at: float | None = None) -> dict:
+    def add(self, meta: ProjectMeta, author: str, created_at: float | None = None, *, uid: str | None = None) -> dict:
         with self._lock:
             name = meta.name.strip()
             if not name:
                 raise SectionError("у проекта должно быть название", 422)
             if any(p["name"].casefold() == name.casefold() for p in self.all()):
                 raise SectionError(f"проект «{name}» уже есть", 409)
+            uid = identity("project", "", {"uid": uid or uuid.uuid4().hex})
+            if any(p["uid"] == uid for p in self.all()):
+                raise SectionError("этот проект уже есть", 409)
+            reserved = set()
+            for f in (self.sections.ws / "state" / "trash").glob("*-project-*/project.json"):
+                key = f.parent.name.partition("-project-")[2]
+                reserved.add(key)
+                if identity("project", key, json.loads(f.read_text(encoding="utf-8"))) == uid:
+                    raise SectionError("проект в корзине: сначала восстановите его", 409)
             base, n = slug(name), 2
             pid = base
-            while (self.root / pid).exists():
+            while pid in reserved or (self.root / pid).exists():
                 pid, n = f"{base}-{n}", n + 1
-            write_json(self.root / pid / "project.json", {**meta.model_dump(), "name": name, "created_by": author, "created_at": created_at or time.time()})
+            write_json(self.root / pid / "project.json", {**meta.model_dump(), "name": name, "uid": uid, "created_by": author, "created_at": created_at or time.time()})
             return self.get(pid)
 
     def for_animal(self, animal: str, author: str, created_at: float | None = None) -> dict:
@@ -132,7 +142,7 @@ class Projects:
         out = []
         for p in sorted((self.sections.ws / "state" / "trash").glob("*"), reverse=True):
             when, _, rest = p.name.partition("-")
-            file, kind = (p / "project.json", "project") if rest.startswith("project-") else (p / "image" / "section.json", "section")
+            file, kind = (p / "project.json", "project") if (p / "project.json").is_file() else (p / "image" / "section.json", "section")
             if not when.isdigit() or not file.is_file():
                 continue
             d = json.loads(file.read_text(encoding="utf-8"))
@@ -159,9 +169,16 @@ class Projects:
             sid, n = rest, 2
             while (self.sections.root / sid).exists() or (self.sections.ws / "annotations" / sid).exists():
                 sid, n = f"{rest}-{n}", n + 1
+            if sid != rest and "uid" not in d:
+                d["uid"] = identity("section", rest, d)
+                write_json(p / "image" / "section.json", d)
             os.replace(p / "image", self.sections.root / sid)
-            if (p / "annotations").exists():
-                os.replace(p / "annotations", self.sections.ws / "annotations" / sid)
+            try:
+                if (p / "annotations").exists():
+                    os.replace(p / "annotations", self.sections.ws / "annotations" / sid)
+            except OSError:
+                os.replace(self.sections.root / sid, p / "image")
+                raise
             if not list(p.iterdir()):
                 p.rmdir()
             if not (self.root / d.get("project", "") / "project.json").is_file() or not d.get("project"):

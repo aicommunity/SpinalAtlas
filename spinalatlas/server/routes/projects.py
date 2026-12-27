@@ -33,6 +33,8 @@ def _sections(request: Request, work: dict | None) -> list[dict]:
     animal, edits, out = {p["id"]: p["animal"] for p in st.projects.all()}, st.results.edits(), []
     for s in st.sections.all():
         w = None if work is None else work.get(s["id"], {"done": None, "open": 0, "failed": None})
+        if w and w["done"] and not st.results.matches(w["done"]["id"], s):
+            w["done"] = None
         if w and w["done"]:
             w["done"]["stale"] = st.results.stale(w["done"]["id"], s, edits)
         if s["conclusion"]:

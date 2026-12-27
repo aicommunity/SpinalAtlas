@@ -38,5 +38,7 @@ async def on_map(request: Request, job_id: str):
     if not j["type"].startswith("section.") or not (p / "result.json").is_file():
         raise HTTPException(404, "у этого расчёта нет карты")
     s = st.sections.get(j["section"])
+    if not st.results.matches(j["id"], s):
+        raise HTTPException(409, "связь карты со снимком не подтверждена")
     names = list(json.loads((p / "result.json").read_text(encoding="utf-8"))["candidates"])
     return await run_in_threadpool(st.sources.on_map, p, names, st.projects.get(s["project"]).get("species") or "")

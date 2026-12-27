@@ -178,6 +178,8 @@ async def scored(request: Request, sid: str, job: Optional[str] = None, tol: flo
     if not d or not d.get("areas"):
         raise HTTPException(409, "сначала выделите участок и отметьте в нём все нейроны")
     found = await st.queue.call("GET", "/jobs", params={"section": sid, "type": "cells.segment", "state": "done", "limit": 100})
+    s = st.sections.get(sid)
+    found = [q for q in found if st.results.matches(q["id"], s)]
     j = next((q for q in found if not job or q["id"] == job), None)
     if j is None:
         raise HTTPException(409, "на этом срезе ещё нет законченного поиска нейронов")
@@ -192,6 +194,8 @@ async def conclude(request: Request, sid: str, body: Conclusion, user: dict = De
         j = await st.queue.call("GET", f"/jobs/{body.job}") if body.job.isalnum() else {}
         if j.get("section") != sid or j.get("state") != "done" or not j.get("type", "").startswith("section."):
             raise HTTPException(422, "принять можно только готовую карту этого среза")
+        if not st.results.matches(body.job, s):
+            raise HTTPException(409, "не удалось подтвердить связь карты с текущим снимком")
         if body.level is None:
             raise HTTPException(422, "укажите окончательный сегмент")
     return st.sections.save_annotation(s["id"], "conclusion", body.model_dump(exclude={"base"}), user["name"], body.base)
@@ -203,6 +207,7 @@ async def found(request: Request, sid: str):
     st = request.app.state
     s = st.sections.get(sid)
     jobs = await st.queue.call("GET", "/jobs", params={"section": sid, "type": "cells.segment", "state": "done", "limit": 1}) if s["stain"] == "neun" else []
+    jobs = [j for j in jobs if st.results.matches(j["id"], s)]
     try:
         return await run_in_threadpool(st.sections.contour, sid, jobs[0]["id"] if jobs else None)
     except NotFound as e:
@@ -230,11 +235,11 @@ def pipelines():
     def form(name: str, hidden: tuple) -> dict:
         s = tasks.schema(tasks.get(name))["params"]
         return {**s, "properties": {k: v for k, v in s["properties"].items() if k not in hidden}, "required": [k for k in s.get("required", []) if k not in hidden]}
-    base = ("name", "image", "um_per_px", "level_from", "level_to", "position")
+    base = ("name", "image", "specimen", "um_per_px", "level_from", "level_to", "position")
     n = form("section.neurons", (*base, "cells", "points", "gray", "atlas", "quarter_turns"))
     return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns", "age_group")), "cells": None},
             {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем сегмент, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
-             "params": n, "cells": form("cells.segment", ("image",))},
+             "params": n, "cells": form("cells.segment", ("image", "specimen"))},
             {"name": "neurons-from-cells", "title": "Нейроны по пластинам, клетки уже найдены", "stain": "neun", "about": "Повторяет расчёт на готовом результате поиска нейронов", "params": n, "cells": None},
             {"name": "neurons-from-points", "title": "Нейроны по пластинам, отмеченные человеком", "stain": "neun", "about": "Считает нейроны, которые вы отметили на снимке сами. Спорные точки не входят", "params": n, "cells": None}]
 
@@ -243,13 +248,13 @@ def pipelines():
 async def process(request: Request, sid: str, body: Process, user: dict = Depends(researcher)):
     st = request.app.state
     s = st.sections.get(sid)
-    base = {**body.params, **st.sections.inputs(s), "atlas": st.atlas.snapshot()}
+    base = {**body.params, **st.sections.inputs(s), "atlas": st.atlas.snapshot(), "specimen": st.results.specimen(s)}
     common = {"section": sid, "priority": body.priority}
     title = lambda kind: {"type": kind, "title": st.sections.title(s, kind), **common}
     if body.pipeline == "myelin":  # возраст из проекта главнее: выбрать его для одного расчёта можно, только если в проекте он не назван
         items = [{**title("section.myelin"), "params": base | ({"age_group": age} if (age := st.results.age(s)) else {})}]
     elif body.pipeline == "neurons":
-        items = [{**title("cells.segment"), "params": {**body.cells, "image": s["image"]}},
+        items = [{**title("cells.segment"), "params": {**body.cells, "image": s["image"], "specimen": base["specimen"]}},
                  {**title("section.neurons"), "params": {**base, "cells": "@0/cells.npz"}, "after": [0]}]
     elif body.pipeline == "neurons-from-points":
         items = [{**title("section.neurons"), "params": {**base, "points": st.sections.marked(sid)}}]
@@ -257,5 +262,7 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
         job = (await st.queue.call("GET", f"/jobs/{body.cells_job}")) if body.cells_job else None
         if not job or job["type"] != "cells.segment" or job["state"] != "done" or job["section"] != sid:
             raise HTTPException(422, "выберите законченный поиск нейронов на этом срезе")
+        if not st.results.matches(job["id"], s):
+            raise HTTPException(409, "поиск нейронов не связан с текущим снимком")
         items = [{**title("section.neurons"), "params": {**base, "cells": f"runs/{job['id']}/cells.npz"}, "depends_on": [job["id"]]}]
     return await st.queue.call("POST", "/jobs", {"items": items, "created_by": user["name"]})

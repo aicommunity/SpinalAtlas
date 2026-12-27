@@ -39,7 +39,12 @@ class Params(BaseModel):
 Segment = Literal[tuple(SEGMENTS)]
 
 
-class LevelParams(Params):
+class ImageParams(Params):
+    # Заполняет сервер. У прежних расчётов и автономных заданий этой записи нет.
+    specimen: Optional[dict] = None
+
+
+class LevelParams(ImageParams):
     name: str = Field("срез", title="Название", max_length=120)
     image: str = Field(..., title="Снимок", description="Путь внутри рабочего пространства", json_schema_extra={"format": "workspace-path"})
     um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель", description="Оставьте пустым, если неизвестен")
@@ -135,7 +140,7 @@ def run_neurons(p: NeuronParams, ctx: Context) -> dict:
 FILE = {"format": "workspace-path"}
 
 
-class BorderParams(Params):
+class BorderParams(ImageParams):
     name: str = Field("срез", title="Название", max_length=120)
     image: str = Field(..., title="Снимок", json_schema_extra=FILE)
     um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель")
@@ -159,7 +164,7 @@ def run_borders(p: BorderParams, ctx: Context) -> dict:
             **({"neurons": q["neurons"], "inside": q["inside"]} if p.neurons else {}), **_said(q)}
 
 
-class CellParams(Params):
+class CellParams(ImageParams):
     image: str = Field(..., title="Снимок", json_schema_extra={"format": "workspace-path"})
     cellpose_size: float = Field(45, gt=4, le=300, title="Диаметр клетки для Cellpose, пиксели")
     cellpose_prob: float = Field(0.0, ge=-6, le=6, title="Порог Cellpose")
@@ -172,7 +177,7 @@ class CellParams(Params):
 
 def run_cells(p: CellParams, ctx: Context) -> dict:
     from ..core import nets
-    return nets.segment_file(ctx.path(p.image), ctx.out, p.model_dump(exclude={"image"}), ctx.say)
+    return nets.segment_file(ctx.path(p.image), ctx.out, p.model_dump(exclude={"image", "specimen"}), ctx.say)
 
 
 CheckName = Literal["atlas", "register", "assign", "stage0", "lyakhov2025", "harnie", "neurons", "nets", "combined"]

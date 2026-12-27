@@ -35,6 +35,9 @@ def record(task: Task, params: BaseModel, ctx: Context) -> None:
         if not src.is_file():
             raise FileNotFoundError(f"нет входного файла: {rel}")
         files[name] = {"path": rel, "sha256": io.sha256(src)}
+        if name == IMAGE and (snapshot := getattr(params, "specimen", None)):
+            if snapshot.get("sha256") != files[name]["sha256"]:
+                raise ValueError("снимок изменён после постановки в очередь: запустите расчёт заново")
         if name != IMAGE:
             files[name]["copy"] = f"{FOLDER}/{name}{src.suffix}"
             shutil.copyfile(src, ctx.out / files[name]["copy"])
@@ -43,5 +46,5 @@ def record(task: Task, params: BaseModel, ctx: Context) -> None:
         with use_workspace(ctx.workspace):
             copy.write_text(json.dumps(regions.current_edits(), ensure_ascii=False, sort_keys=True), encoding="utf-8")
         files[ATLAS] = {"path": None, "sha256": io.sha256(copy), "copy": f"{FOLDER}/{ATLAS}.json"}
-    io.write_json(ctx.out / FILE, {"schema": 1, "type": task.name, "params": params.model_dump(mode="json"), "files": files,
+    io.write_json(ctx.out / FILE, {"schema": 2, "type": task.name, "params": params.model_dump(mode="json"), "files": files,
                                    "program": {"version": __version__, "build": build()}})

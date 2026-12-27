@@ -53,7 +53,12 @@ async def task_types(request: Request):
 @router.get("/jobs", dependencies=[Depends(observer)])
 async def jobs(request: Request):
     allowed = {k: v for k, v in request.query_params.items() if k in ("state", "section", "group", "type", "limit", "before")}
-    return await request.app.state.queue.call("GET", "/jobs", params=allowed)
+    st = request.app.state
+    rows = await st.queue.call("GET", "/jobs", params=allowed)
+    if sid := allowed.get("section"):
+        s = st.sections.get(sid)
+        rows = [j for j in rows if j["state"] != "done" or st.results.matches(j["id"], s)]
+    return rows
 
 
 @router.post("/jobs", status_code=201)
@@ -127,6 +132,8 @@ async def again(request: Request, job_id: str, body: Again, user: dict = Depends
     if set(body.params) & {"image", "gray", "atlas", "cells", "points"}:
         raise HTTPException(422, "файлы входов выбирает программа")
     s = st.sections.get(j["section"])
+    if not st.results.matches(job_id, s):
+        raise HTTPException(409, "не удалось подтвердить соответствие карты и снимка")
     if j["type"] == "section.borders":
         first = await st.queue.call("GET", f"/jobs/{j['params']['base']}")
         rest = [q for q in st.results.stale(first["id"], s) or [] if q["what"] != "um_per_px"]
@@ -134,7 +141,7 @@ async def again(request: Request, job_id: str, body: Again, user: dict = Depends
             return (await st.queue.call("POST", "/jobs", {"items": [st.results.with_borders(first, s)], "created_by": user["name"]}))[0]
         j = first  # изменилось то, на чём стоит правка: сначала новая карта, затем правку можно перенести на неё
     p = {k: v for k, v in {**j["params"], **body.params}.items() if v is not None}
-    p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot()}
+    p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot(), "specimen": st.results.specimen(s)}
     if j["type"] == "section.myelin" and (age := st.results.age(s)):
         p["age_group"] = age
     item = {"type": j["type"], "title": st.sections.title(s, j["type"]), "section": s["id"]}
@@ -166,7 +173,10 @@ async def _edited(request: Request, job_id: str) -> tuple[dict, dict]:
         raise HTTPException(409, "границы можно править только на готовой карте")
     if (first := st.results.base(j)) != j["id"]:
         j = await st.queue.call("GET", f"/jobs/{first}")
-    return j, st.sections.get(j["section"])
+    s = st.sections.get(j["section"])
+    if not st.results.matches(j["id"], s):
+        raise HTTPException(409, "карта не соответствует текущему снимку")
+    return j, s
 
 
 def _shown(made: dict) -> dict:
@@ -236,6 +246,8 @@ async def result_map(request: Request, job_id: str):
     if not j["type"].startswith("section.") or not p.is_file():
         raise HTTPException(404, "у этого расчёта нет карты")
     s = st.sections.get(j["section"])
+    if not await run_in_threadpool(st.results.matches, job_id, s):
+        raise HTTPException(409, "связь карты со снимком не подтверждена: сохранённый отчёт доступен в истории")
     return await run_in_threadpool(view.read, p.parent, p.stat().st_mtime, s["width"], s["height"])
 
 
@@ -274,7 +286,7 @@ async def delete(request: Request, job_id: str, user: dict = Depends(researcher)
     await _own(request, job_id, user)
     j = await st.queue.call("GET", f"/jobs/{job_id}")
     s = next((q for q in st.sections.all() if q["id"] == j["section"]), None)
-    if s and s["conclusion"] and s["conclusion"]["job"] == job_id:
+    if (s and s["conclusion"] and s["conclusion"]["job"] == job_id) or st.sections.trashed_conclusion(job_id):
         raise HTTPException(409, "эта карта принята: сначала отзовите заключение по срезу")
     await st.queue.call("DELETE", f"/jobs/{job_id}")
 

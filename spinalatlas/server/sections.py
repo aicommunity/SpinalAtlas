@@ -6,8 +6,10 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
+from functools import wraps
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -70,8 +72,27 @@ def slug(name: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", s)).strip("-")[:40] or "section"
 
 
+def identity(kind: str, key: str, data: dict) -> str:
+    """Прежние описания читаются без перезаписи. При первой записи ключ сохраняется."""
+    if uid := data.get("uid"):
+        if not isinstance(uid, str) or not re.fullmatch("[a-f0-9]{32}", uid):
+            raise SectionError("неверный постоянный идентификатор", 422)
+        return uid
+    source = [kind, key, data.get("created_at"), data.get("created_by"), data.get("sha256")]
+    return uuid.uuid5(uuid.NAMESPACE_URL, "spinalatlas:" + json.dumps(source)).hex
+
+
+def synchronized(fn):
+    @wraps(fn)
+    def locked(self, *args, **kwargs):
+        with self.lock:
+            return fn(self, *args, **kwargs)
+    return locked
+
+
 class Sections:
     def __init__(self, workspace: Path):
+        self.lock = threading.RLock()
         self.ws, self.root = workspace, workspace / "images"
         self.thumbs = workspace / "state" / "thumbs"
 
@@ -87,14 +108,15 @@ class Sections:
         d = json.loads((self.folder(sid) / "section.json").read_text(encoding="utf-8"))
         a = self.ws / "annotations" / sid
         points, end = self._read(sid, "points"), self._read(sid, "conclusion") or {}
-        return {"project": "", **d, "id": sid, "image": f"images/{sid}/{d['file']}", "has_gray": (a / "gray.json").is_file(), "has_points": bool(points and not points.get("areas")),
+        return {"project": "", **d, "uid": identity("section", sid, d), "id": sid, "image": f"images/{sid}/{d['file']}", "has_gray": (a / "gray.json").is_file(), "has_points": bool(points and not points.get("areas")),
                 "has_control": (a / "control.json").is_file() or bool(points and points.get("areas")), "conclusion": end if end.get("job") else None, "conclusion_revision": end.get("revision", 0)}
 
     def all(self) -> list[dict]:
         found = [self.get(p.parent.name) for p in self.root.glob("*/section.json") if ID.match(p.parent.name)]
         return sorted(found, key=lambda d: d["created_at"], reverse=True)
 
-    def add(self, upload: Path, filename: str, meta: Meta, author: str, move: bool = True) -> dict:
+    @synchronized
+    def add(self, upload: Path, filename: str, meta: Meta, author: str, move: bool = True, *, uid: str | None = None) -> dict:
         suffix = Path(filename).suffix.lower()
         if suffix not in SUFFIXES:
             raise SectionError(f"формат {suffix or 'без расширения'} не поддерживается: нужен JPEG, PNG, TIFF или BMP")
@@ -112,21 +134,32 @@ class Sections:
         read = io.tiff_scale(upload) if suffix in (".tif", ".tiff") and meta.um_per_px is None else None
         if read:
             meta = meta.model_copy(update={"um_per_px": round(read, 6)})
+        uid = identity("section", "", {"uid": uid or uuid.uuid4().hex})
+        reserved = set()
+        for f in (self.ws / "state" / "trash").glob("*/image/section.json"):
+            key = f.parents[1].name.partition("-")[2]
+            reserved.add(key)
+            if identity("section", key, json.loads(f.read_text(encoding="utf-8"))) == uid:
+                raise SectionError("срез в корзине: сначала восстановите его", 409)
+        if any(s["uid"] == uid for s in self.all()):
+            raise SectionError("этот срез уже есть", 409)
         base = slug(meta.name)
         sid, n = base, 2
-        while (self.root / sid).exists():
+        while sid in reserved or (self.root / sid).exists() or (self.ws / "annotations" / sid).exists():
             sid, n = f"{base}-{n}", n + 1
         folder = self.root / sid
         folder.mkdir(parents=True)
         name = "original" + suffix
         (shutil.move if move else shutil.copyfile)(str(upload), str(folder / name))
-        write_json(folder / "section.json", {**meta.model_dump(), "file": name, "original_name": Path(filename).name[:200], "width": img.shape[1], "height": img.shape[0],
+        write_json(folder / "section.json", {**meta.model_dump(), "uid": uid, "file": name, "original_name": Path(filename).name[:200], "width": img.shape[1], "height": img.shape[0],
                                              "sha256": h.hexdigest(), **({"scale_from": "файл"} if read else {}), "created_by": author, "created_at": time.time()})
         return self.get(sid)
 
+    @synchronized
     def update(self, sid: str, meta: Meta, author: str = "") -> dict:
         p = self.folder(sid) / "section.json"
         old = json.loads(p.read_text(encoding="utf-8"))
+        old["uid"] = identity("section", sid, old)
         g = self.annotation(sid, "gray")
         if g and (turn := (meta.quarter_turns - g["quarter_turns"]) % 4):  # контур поворачивается вместе со снимком
             size = (old["width"], old["height"]) if g["quarter_turns"] % 2 == 0 else (old["height"], old["width"])
@@ -141,19 +174,31 @@ class Sections:
         write_json(p, {**old, **meta.model_dump(), "project": meta.project or old.get("project", "")})
         return self.get(sid)
 
+    @synchronized
     def move(self, sid: str, project: str) -> None:
         p = self.folder(sid) / "section.json"
         write_json(p, {**json.loads(p.read_text(encoding="utf-8")), "project": project})
 
+    @synchronized
     def delete(self, sid: str) -> None:
         """Срез уходит в корзину рабочего пространства, а не удаляется безвозвратно."""
         folder = self.folder(sid)
         trash = self.ws / "state" / "trash" / f"{int(time.time())}-{sid}"
         trash.mkdir(parents=True)
         os.replace(folder, trash / "image")
-        if (self.ws / "annotations" / sid).exists():
-            os.replace(self.ws / "annotations" / sid, trash / "annotations")
+        try:
+            if (self.ws / "annotations" / sid).exists():
+                os.replace(self.ws / "annotations" / sid, trash / "annotations")
+        except OSError:
+            os.replace(trash / "image", folder)
+            trash.rmdir()
+            raise
         shutil.rmtree(self.thumbs / sid, ignore_errors=True)
+
+    @synchronized
+    def trashed_conclusion(self, job_id: str) -> bool:
+        return any(json.loads(p.read_text(encoding="utf-8")).get("job") == job_id
+                   for p in (self.ws / "state" / "trash").glob("*/annotations/conclusion.json"))
 
     def view(self, sid: str, width: int, turns: int = 0) -> Path:
         """Уменьшенная копия снимка. Считается один раз и хранится."""
@@ -199,6 +244,7 @@ class Sections:
             return {**old, "revision": 0}  # прежние сборки хранили участки вместе с точками
         return d
 
+    @synchronized
     def save_annotation(self, sid: str, kind: str, data: dict, author: str, base: int | None) -> dict:
         old = self.annotation(sid, kind)
         if (old or {}).get("revision", 0) != (base or 0):
@@ -210,6 +256,7 @@ class Sections:
         self.freeze(sid, kind)
         return new
 
+    @synchronized
     def freeze(self, sid: str, kind: str) -> str | None:
         """Неизменяемая копия нынешней разметки в history. Возвращает путь внутри рабочего пространства."""
         d = self.annotation(sid, kind)
@@ -222,6 +269,7 @@ class Sections:
             write_json(p, d)
         return p.relative_to(self.ws).as_posix()
 
+    @synchronized
     def inputs(self, s: dict) -> dict:
         """Снимок и разметка среза для расчёта, замороженные на этот момент: пока расчёт ждёт очереди, их могут исправить."""
         g = self.annotation(s["id"], "gray")
