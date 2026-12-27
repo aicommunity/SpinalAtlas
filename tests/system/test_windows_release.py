@@ -29,6 +29,12 @@ def test_preflight_validates_called_files(tmp_path):
         preflight.check(tmp_path)
 
 
+def test_upgrade_checks_old_and_unverified_versions():
+    source = (HERE / "upgrade_smoke.ps1").read_text(encoding="utf-8-sig")
+    for token in ("0.1.0", "409", "species = 'кошка'", "veshchitskii2022-chat", "/points", "/conclusion", "inputs.json", "Get-FileHash"):
+        assert token in source
+
+
 def test_inference_requires_localized_nonempty_labels():
     labels = np.zeros((256, 256), np.int32)
     with pytest.raises(RuntimeError):
