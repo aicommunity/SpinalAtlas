@@ -80,6 +80,19 @@ try {
         $before = Get-FileHash (Join-Path $ws "runs\$($first.id)\result.json")
         $recorded = Test-Path -LiteralPath (Join-Path $ws "runs\$($first.id)\inputs.json")
         Check ($recorded -ne $legacy) 'версия согласуется с наличием снимка входов'
+        $schemaOne = $false
+        if ($recorded) {
+            $inputFile = Join-Path $ws "runs\$($first.id)\inputs.json"
+            $inputHash = (Get-FileHash -LiteralPath $inputFile).Hash
+            $frozen = Get-Content -LiteralPath $inputFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            $schemaOne = $frozen.schema -eq 1 -and -not $frozen.params.specimen.uid
+            Write-Output "Historical schema=$($frozen.schema) missing UID=$schemaOne"
+            if ($schemaOne) {
+                $savedReport = Join-Path $ws "runs\$($first.id)\report.html"
+                $reportHash = (Get-FileHash -LiteralPath $savedReport).Hash
+                Check ((Get-Item -LiteralPath $savedReport).Length -gt 0) 'historical report present'
+            }
+        }
         if (-not $legacy) {
             $conclusion = Set-Json "$($a.url)/sections/$($s.id)/conclusion" @{ job = $first.id; level = $first.result.level; base = 0; note = 'До обновления' }
         }
@@ -109,11 +122,23 @@ try {
         } else {
             Check ($q.project -eq $s.project -and $q.species -eq 'кошка') 'связь с проектом и вид сохранены'
             Check ($q.conclusion.job -eq $first.id -and $q.conclusion.level -eq $conclusion.level -and $q.conclusion.note -eq 'До обновления') 'заключение осталось в истории'
-            $m = Get-Json "$jobUrl/map"
-            Check ($m.level.best_segment -eq $first.result.level) "прежняя карта открывается, уровень $($m.level.best_segment)"
-            $r = Done $a.url (Post "$jobUrl/repeat" @{}).id
-            Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.numbers) 'точный повтор прежнего расчёта дал те же числа'
-            $again = Done $a.url (Post "$jobUrl/again" @{}).id
+            if ($schemaOne) {
+                Check ((Get-FileHash -LiteralPath $savedReport).Hash -eq $reportHash) 'historical report unchanged'
+                Check ((Get-FileHash -LiteralPath $inputFile).Hash -eq $inputHash) 'historical inputs unchanged'
+                Confirm-Unverified "$jobUrl/map" 'GET'
+                Confirm-Unverified "$jobUrl/repeat" 'POST'
+                Confirm-Unverified "$jobUrl/again" 'POST'
+                Write-Output 'Unverified schema 1: map, repeat and again returned HTTP 409'
+                $again = Done $a.url (@(Post "$($a.url)/sections/$($s.id)/process" @{ pipeline = 'myelin' })[0].id)
+                $current = (Get-Json "$($a.url)/jobs/$($again.id)/inputs").recorded
+                Check ($current.schema -eq 3 -and $current.params.specimen.uid -and $current.params.specimen.sha256 -eq $image.Hash) 'new result bound to the section and image'
+            } else {
+                $m = Get-Json "$jobUrl/map"
+                Check ($m.level.best_segment -eq $first.result.level) "прежняя карта открывается, уровень $($m.level.best_segment)"
+                $r = Done $a.url (Post "$jobUrl/repeat" @{}).id
+                Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.numbers) 'точный повтор прежнего расчёта дал те же числа'
+                $again = Done $a.url (Post "$jobUrl/again" @{}).id
+            }
         }
         Check ($again.result.level -eq $first.result.level) "новый расчёт назвал тот же сегмент: $($again.result.level)"
         $layers = Get-Json "$($a.url)/jobs/$($again.id)/sources"

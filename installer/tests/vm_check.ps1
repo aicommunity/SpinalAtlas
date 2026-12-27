@@ -23,8 +23,11 @@ $record = [ordered]@{
 }
 function Invoke-Check([string]$script, [string[]]$options) {
     $log = Join-Path $dir ($script + '.log')
-    & powershell.exe -NoProfile -File (Join-Path $PSScriptRoot $script) @options *> $log
-    $rc = $LASTEXITCODE
+    # Keep native stderr separate on Windows PowerShell 5.1. A warning is not an exit code.
+    $arguments = @('-NoProfile','-File',(Join-Path $PSScriptRoot $script)) + $options
+    $quoted = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $proc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -WindowStyle Hidden -ArgumentList $quoted -PassThru -Wait -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    $rc = $proc.ExitCode
     $record.steps += [ordered]@{ test = $script; exit = $rc; log = $log }
     if ($rc) { throw "$script exited $rc. See $log" }
 }

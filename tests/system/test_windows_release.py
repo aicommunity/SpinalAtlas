@@ -1,5 +1,9 @@
 """Проверки поставки без скачивания моделей, установки и изменения настроек Windows."""
+import hashlib
+import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +37,54 @@ def test_upgrade_checks_old_and_unverified_versions():
     source = (HERE / "upgrade_smoke.ps1").read_text(encoding="utf-8-sig")
     for token in ("0.1.0", "409", "species = 'кошка'", "veshchitskii2022-chat", "/points", "/conclusion", "inputs.json", "Get-FileHash"):
         assert token in source
+    for token in ("$frozen.schema -eq 1", "$reportHash", "$inputHash", "$current.params.specimen.uid", "$current.params.specimen.sha256"):
+        assert token in source
+    for action in ("map", "repeat", "again"):
+        assert f'Confirm-Unverified "$jobUrl/{action}"' in source
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell 5.1")
+def test_setup_arguments_round_trip(tmp_path):
+    args = ["-c", "import sys; sys.exit(0 if len(sys.argv)==4 else 3)", "/quiet", "/noarp", "/dir=C:\\Trial Path"]
+    options = tmp_path / "arguments.json"
+    options.write_text(json.dumps(args), encoding="utf-8")
+    receipt = tmp_path / "setup.json"
+    subprocess.run([
+        "powershell.exe", "-NoProfile", "-File", HERE / "run_setup_smoke.ps1",
+        "-SetupPath", sys.executable, "-ArgumentsFile", options, "-ReportFile", receipt,
+    ], check=True, timeout=30)
+    result = json.loads(receipt.read_text(encoding="utf-8-sig"))
+    assert result["exit_code"] == 0
+    assert result["arguments"] == args
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell 5.1")
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_vm_check_respects_exit_code_with_stderr(tmp_path, exit_code):
+    # Substitute both child checks. No real setup, admin rights or network changes.
+    bundle, evidence = tmp_path / "test bundle", tmp_path / "test evidence"
+    bundle.mkdir()
+    report = json.dumps(dict(version="0.0.1", commit="a" * 40, variants=["lite", "client", "full"], files=[])).encode()
+    (bundle / "build-report.json").write_bytes(report)
+    (bundle / "SHA256SUMS.txt").write_text(hashlib.sha256(report).hexdigest() + "  build-report.json\n")
+    runner = tmp_path / "vm_check.ps1"
+    shutil.copyfile(HERE / runner.name, runner)
+    for name in ("action_policy_smoke", "vcredist_smoke"):
+        (tmp_path / f"{name}.ps1").write_text(
+            "param($SetupPath, $ScratchDirectory)\n"
+            "if (-not (Test-Path -LiteralPath $ScratchDirectory)) { exit 9 }\n"
+            f"[Console]::Error.WriteLine('warning'); exit {exit_code}\n"
+        )
+    run = subprocess.run([
+        "powershell.exe", "-NoProfile", "-File", runner,
+        "-Bundle", bundle, "-Evidence", evidence, "-Case", "Prerequisites",
+    ], timeout=60)
+    case = next(evidence.glob("*/case.json"))
+    record = json.loads(case.read_text(encoding="utf-8-sig"))
+    assert (run.returncode == 0) == (exit_code == 0)
+    assert record["status"] == ("failed" if exit_code else "passed")
+    assert [s["exit"] for s in record["steps"]] == ([7] if exit_code else [0, 0])
+    assert b"warning" in (case.parent / "action_policy_smoke.ps1.log.err").read_bytes()
 
 
 def test_installed_map_preserves_coordinates_and_counts():
