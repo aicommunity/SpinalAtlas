@@ -42,7 +42,12 @@ def main():
 
     img, _ = synthetic.section("L4_M", "myelin", 3)
     io.imwrite(root / "myelin.png", img)
-    myelin = run("section.myelin", "myelin", image="myelin.png", um_per_px=4)
+    missing = run("section.myelin", "unknown", image="myelin.png", um_per_px=4)
+    if not missing["refused"] or missing["level"] is not None or not missing.get("reason") or (root / "unknown/labels.tif").exists():
+        raise RuntimeError("отсутствие вида не остановило перенос")
+    evidence["unknown_species"] = missing
+    specimen = {"species": "кошка", "age_group": "unknown"}
+    myelin = run("section.myelin", "myelin", specimen=specimen, image="myelin.png", um_per_px=4)
     if myelin["refused"] or myelin["level"] != "L4":
         raise RuntimeError(f"не получена контрольная карта L4: {myelin}")
     evidence["myelin"] = myelin
@@ -61,7 +66,7 @@ def main():
     if not 20 <= len(centers) <= 2 * len(truth["neurons"]) or not np.isfinite(centers).all():
         raise ValueError(f"число или координаты найденных профилей вне технических пределов: {len(centers)}")
     # Уровень рисунка задан протоколом. Задача проверки — отнесение автоматически найденных профилей.
-    result = run("section.neurons", "neun", image="neun.png", um_per_px=4, cells="cells/cells.npz", level_from="L5", level_to="L5")
+    result = run("section.neurons", "neun", specimen=specimen, image="neun.png", um_per_px=4, cells="cells/cells.npz", level_from="L5", level_to="L5")
     if result["refused"] or result["level"] != "L5":
         raise RuntimeError(f"не получена контрольная карта L5: {result}")
     counts = json.loads((root / "neun/result.json").read_text(encoding="utf-8"))
