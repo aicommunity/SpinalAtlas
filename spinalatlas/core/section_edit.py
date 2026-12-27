@@ -44,6 +44,7 @@ class Base:
     main: str
     mm: float  # миллиметров атласа в пикселе снимка
     halves: list[Half]
+    original: list[dict] | None = None  # измеренная карта NeuN, включая незаполненные промежутки между областями
 
 
 def _polygons(g) -> list[Polygon]:
@@ -132,7 +133,10 @@ def load(geometry: str | Path, numbers: str | Path) -> Base:
         raise NoBorders("этот расчёт сделан прежней сборкой: пересчитайте срез, и границы можно будет править")
     mm = float(np.sqrt(atlas.load()[main]["gray_matter"].area / np.mean([p.area for p in outline.values()])))
     regs = {s: [(f["properties"]["name"], shape(f["geometry"])) for f in fs if f["properties"].get("candidate") == main and f["properties"]["side"] == s] for s in outline}
-    return Base(main, mm, [_half(s, p, regs[s], mm) for s, p in outline.items()])
+    original = None
+    if "neurons" in result:
+        original = [{"side": side, "name": n, "polygon": q, "origin": "atlas"} for side, rr in regs.items() for n, p in rr for q in _polygons(p)]
+    return Base(main, mm, [_half(s, p, regs[s], mm) for s, p in outline.items()], original)
 
 
 def drawing(base: Base) -> dict:
@@ -146,8 +150,8 @@ def _side(base: Base, points: np.ndarray) -> int:
     return int(np.argmin([shapely.distance(h.outline, p).sum() for h in base.halves]))
 
 
-def build(base: Base, lines: list, labels: list) -> dict:
-    """Области из правки человека. Возвращает области с происхождением, границы, замечания и долю ручных границ."""
+def _assemble(base: Base, lines: list, labels: list) -> dict:
+    """Замкнутые грани из линий редактора. При сборке могут исчезать узкие щели и осколки."""
     known = {json.dumps(s): q for h in base.halves for s, q in zip(h.simple, h.lines)}
     parts: list[dict] = [{"lines": [], "labels": []} for _ in base.halves]
     for q in lines:
@@ -179,6 +183,55 @@ def build(base: Base, lines: list, labels: list) -> dict:
     return {"regions": regions, "borders": borders, "problems": problems, "spots": spots if problems else [], "changed": changed, "manual_share": size[True] / max(size[True] + size[False], 1e-9)}
 
 
+def _local_edit(original: list[dict], before: list[dict], after: list[dict]) -> list[dict]:
+    """Переносим на измеренную карту только места, где правка действительно изменила подпись."""
+    # Обе сборки проходят одинаковые округления и заполнение щелей. Разность исключает их общий эффект.
+    changes: dict[tuple[str, str], list] = {}
+    for a in before:
+        for b in after:
+            if a["side"] == b["side"] and a["name"] != b["name"]:
+                patch = a["polygon"].intersection(b["polygon"])
+                if patch.area > 1e-9:
+                    changes.setdefault((a["side"], a["name"]), []).append((b["name"], patch))
+    remaining = {(r["side"], r["name"]) for r in after}
+    pieces: dict[tuple[str, str], list] = {}
+    touched = set()
+    for r in original:
+        side, name, p = r["side"], r["name"], r["polygon"]
+        key = (side, name)
+        patches = changes.get(key, [])
+        if key not in remaining and len({n for n, _ in patches}) == 1:
+            # Переименована вся область. Не оставляем полоску со старым именем на суженной кромке редактора.
+            patches = [(patches[0][0], p)]
+        for new, patch in patches:
+            moved = p.intersection(patch)
+            if moved.area > 1e-9:
+                pieces.setdefault((side, new), []).extend(_polygons(moved))
+                touched.update((key, (side, new)))
+                p = p.difference(patch)
+        pieces.setdefault(key, []).extend(_polygons(p))
+    out = []
+    for key, parts in pieces.items():
+        manual = key in touched
+        for p in (_polygons(unary_union(parts)) if manual else parts):
+            out.append({"name": key[1], "side": key[0], "polygon": p, "origin": "manual" if manual else "atlas"})
+    return out
+
+
+def build(base: Base, lines: list, labels: list) -> dict:
+    """Области из правки человека. Возвращает области с происхождением, границы, замечания и долю ручных границ."""
+    made = _assemble(base, lines, labels)
+    if base.original is not None and not made["problems"]:
+        if not made["changed"]:
+            made["regions"] = base.original
+        else:
+            before = _assemble(base, **drawing(base))
+            if before["problems"]:
+                raise NoBorders("исходные границы не удалось собрать без изменения областей")
+            made["regions"] = _local_edit(base.original, before["regions"], made["regions"])
+    return made
+
+
 def run(cfg: dict, out: Path, say) -> dict:
     """Пересчитывает результат по границам человека. Сегмент, контур и нейроны остаются из исходного расчёта."""
     from .pipeline import consensus, feat, turned
@@ -198,7 +251,7 @@ def run(cfg: dict, out: Path, say) -> dict:
     maps[base.main] = made["regions"]
     if ("neurons" in old) != bool(cfg.get("neurons")):
         raise NoBorders("таблица нейронов не соответствует исходному расчёту")
-    if cfg.get("neurons"):
+    if cfg.get("neurons") and "measurement_position" not in old:  # новые карты NeuN уже разбиты без перекрытий
         maps = {i: partition(regs, gray) for i, regs in maps.items()}
 
     say(0.3, "Площади")

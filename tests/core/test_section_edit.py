@@ -3,7 +3,8 @@ import json
 
 import numpy as np
 import pytest
-from shapely.geometry import LineString, shape
+from shapely.geometry import LineString, box, shape
+from shapely.ops import unary_union
 
 from spinalatlas.core import io, pipeline, section_edit, synthetic
 from spinalatlas.core.paths import init_workspace, use_workspace
@@ -88,3 +89,31 @@ def test_line_belongs_to_its_half(base):
     for n, h in enumerate(b.halves):
         assert all(section_edit._side(b, np.array(q)) == n for q in h.simple)
         assert all(section_edit._side(b, np.array([q[1:]])) == n for q in h.labels)
+
+
+def test_neun_border_only_moves_the_swept_area(tmp_path):
+    """По краю карты есть неприсвоенная полоса. Перенос одной линии не должен заполнять её."""
+    initial = {"III": box(1, 1, 80, 119), "IV": box(80, 1, 130, 119), "V": box(130, 1, 199, 119)}
+    fs = [pipeline.feat(box(0, 0, 200, 120), name="half", side="left")]
+    fs += [pipeline.feat(p, name=n, origin="atlas", side="left", candidate="L4_R") for n, p in initial.items()]
+    geom, nums = tmp_path / "geometry.json", tmp_path / "numbers.json"
+    io.write_json(geom, {"features": fs})
+    io.write_json(nums, {"neurons": 3, "candidates": {"L4_R": 1.0}, "measurement_position": "L4_R"})
+    b = section_edit.load(geom, nums)
+    d = section_edit.drawing(b)
+    untouched = section_edit.build(b, **d)
+    assert not untouched["changed"] and not untouched["problems"]
+    assert areas(untouched["regions"]) == {n: p.area for n, p in initial.items()}
+    for r in untouched["regions"]:
+        assert r["polygon"].equals(initial[r["name"]])
+    i = next(i for i, line in enumerate(d["lines"]) if all(x == 80 for x, _ in line))
+    line = d["lines"][i]
+    d["lines"][i] = [line[0], [88, 60], line[-1]]
+    edited = section_edit.build(b, **d)
+    assert edited["changed"] and not edited["problems"]
+    got = {n: unary_union([r["polygon"] for r in edited["regions"] if r["name"] == n]) for n in initial}
+    assert got["V"].equals(initial["V"])
+    assert got["III"].area > initial["III"].area and got["IV"].area < initial["IV"].area
+    assert got["III"].union(got["IV"]).symmetric_difference(initial["III"].union(initial["IV"])).area < 1e-8
+    assert got["III"].intersection(got["IV"]).area == 0
+    assert {q["name"] for q in edited["regions"] if q["origin"] == "manual"} == {"III", "IV"}

@@ -216,7 +216,8 @@ def edited(out, cfg, res, img, gray, made) -> str:
     v = cv2.resize(img, None, fx=z, fy=z, interpolation=cv2.INTER_AREA)
     fill = v.copy()
     for r in made["regions"]:
-        cv2.fillPoly(fill, [np.round(np.array(r["polygon"].exterior.coords) * z).astype(np.int32)], _bgr(COLORS[r["name"]]))
+        p = r["polygon"]
+        cv2.fillPoly(fill, [np.round(np.array(ring.coords) * z).astype(np.int32) for ring in (p.exterior, *p.interiors)], _bgr(COLORS[r["name"]]))
     v = cv2.addWeighted(v, 0.45, fill, 0.55, 0)
     for b in sorted(made["borders"], key=lambda b: b["origin"] == "manual"):
         cv2.polylines(v, [np.round(b["line"] * z).astype(np.int32)], False, (91, 24, 194) if b["origin"] == "manual" else (20, 20, 20), 3 if b["origin"] == "manual" else 1, cv2.LINE_AA)
