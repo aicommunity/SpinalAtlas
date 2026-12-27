@@ -68,6 +68,8 @@ try {
         Check ((Get-FileHash (Join-Path $ws "runs\$($first.id)\result.json")).Hash -eq $before.Hash) 'прежний результат не изменён'
         $m = Get-Json "$($a.url)/jobs/$($first.id)/map"
         Check ($m.level.best_segment -eq $first.result.level) "прежняя карта открывается, уровень $($m.level.best_segment)"
+        $k = Get-Json "$($a.url)/jobs/$($first.id)/sources"
+        Check (@($k.sources | Where-Object builtin).Count -ge 1 -and $k.moved) 'на прежней карте виден встроенный источник: где лежат мотонейроны'
         # Способ расчёта между сборками может меняться, поэтому числа сверяются на точном повторе, а новый расчёт должен назвать тот же сегмент
         $r = Done $a.url (Post "$($a.url)/jobs/$($first.id)/repeat" @{}).id
         Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.numbers) 'точный повтор прежнего расчёта дал те же числа'
