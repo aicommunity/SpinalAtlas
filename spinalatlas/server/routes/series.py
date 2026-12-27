@@ -96,7 +96,13 @@ def _accepted(st, project: dict, excluded: list[dict] | None = None) -> list[dic
         if r is None:
             continue
         got = st.results.frozen(c["job"])
-        out.append({"section": s["id"], "name": s["name"], "project": project["name"], "animal": project["animal"], "animal_group": project["group"], "stain": s["stain"], "order": order.get(s["id"]), "level": c["level"], "note": c["note"],
+        original = got[0]
+        if original["type"] == "section.borders":
+            original = st.results.frozen(original["params"]["base"])[0]
+        out.append({"project_uid": project["uid"], "section_uid": s["uid"], "image_sha256": s["sha256"],
+                    "atlas_sha256": original["resources"]["atlas"], "source_snapshot": c.get("source_snapshot"), "conclusion_revision": c["revision"],
+                    "age_source": original["age_source"], "age_group": original["params"].get("age_group"), "section_unassigned_area_share": r.get("unassigned_area_share"),
+                    "section": s["id"], "name": s["name"], "project": project["name"], "animal": project["animal"], "animal_group": project["group"], "stain": s["stain"], "order": order.get(s["id"]), "level": c["level"], "note": c["note"],
                     "author": c["author"], "job": c["job"], "build": got[0]["program"]["build"] if got else "", "stale": False, "scaled": r.get("gray_mm2") is not None,
                     "gray_mm2": r.get("gray_mm2"), "neurons": r.get("inside"), "assigned": r.get("assigned"), "unassigned": r.get("unassigned"), "outside": r.get("outside"),
                     "manual_share": (r.get("manual") or {}).get("share"), "regions": summary.regions(r)})

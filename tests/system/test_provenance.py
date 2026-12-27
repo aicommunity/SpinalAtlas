@@ -149,6 +149,15 @@ def test_corrected_map_keeps_automatic_neuron_source(specimen, monkeypatch):
     assert c.post(again, json=request).status_code == 409
 
 
+def test_wrong_pipeline_does_not_label_a_different_stain(specimen):
+    c, s, job, run = specimen
+    meta = json.loads((run / "inputs.json").read_text(encoding="utf-8"))
+    meta.update(provenance("section.neurons", {}), type="section.neurons")
+    io.write_json(run / "inputs.json", meta)
+    response = accept(c, s)
+    assert response.status_code == 409 and "окраска" in response.text
+
+
 def test_refusal_prevents_acceptance(specimen):
     c, s, job, run = specimen
     job["result"]["refused"] = True

@@ -102,6 +102,12 @@ class Results:
                 return "не подтверждены входы прежнего расчёта"
             if stale:
                 return "изменились входы расчёта, пересчитайте карту"
+            task = self.frozen(job_id)[0]
+            if task["type"] == "section.borders":
+                task = self.frozen(task["params"]["base"])[0]
+            expected = {"section.myelin": "myelin", "section.neurons": "neun"}.get(task["type"])
+            if not expected or expected != section["stain"]:
+                return "окраска среза не соответствует расчёту, уточните окраску и запустите подходящий расчёт"
             result = json.loads((self.folder(job_id) / "result.json").read_text(encoding="utf-8"))
             if result["level"].get("refused", True):
                 return result.get("reason") or "отказ от карты: проверьте контур и уровень, затем пересчитайте"

@@ -8,8 +8,9 @@ from .regions import A1, ORDER
 from .segments import SEGMENTS
 
 METRICS = {"density": "плотность нейронов, на мм²", "neurons": "нейронов на срезе", "area_mm2": "площадь, мм²", "share": "доля серого вещества"}
+TRACE = ("project_uid", "section_uid", "image_sha256", "atlas_sha256", "source_snapshot", "conclusion_revision", "age_source", "age_group", "section_unassigned_area_share")
 COLUMNS = ("project", "animal", "animal_group", "section", "order", "level", "stain", "region", "region_group", "neurons", "area_mm2", "density_per_mm2", "area_share", "borders_by_human", "job", "build",
-           "measurement_position", "density_status", "sure", "section_assigned", "section_unassigned", "section_outside")
+           "measurement_position", "density_status", "sure", "section_assigned", "section_unassigned", "section_outside", *TRACE)
 
 
 def regions(result: dict) -> list[dict]:
@@ -36,7 +37,7 @@ def table(rows: list[dict]) -> str:
                         "region_group": r["group"], "neurons": blank(r["neurons"]), "area_mm2": blank(r["area_mm2"]), "density_per_mm2": blank(r["density"]), "area_share": blank(r["share"]),
                         "borders_by_human": int(r["manual"]), "job": s["job"], "build": s["build"], "measurement_position": r.get("measurement_position"),
                         "density_status": r.get("density_status"), "sure": blank(r.get("sure")), "section_assigned": s.get("assigned"),
-                        "section_unassigned": s.get("unassigned"), "section_outside": s.get("outside")})
+                        "section_unassigned": s.get("unassigned"), "section_outside": s.get("outside"), **{k: blank(s.get(k)) for k in TRACE}})
     return "\ufeff" + f.getvalue()  # с меткой кодировки Excel открывает кириллицу сразу
 
 

@@ -79,6 +79,11 @@ def test_only_accepted_results_reach_the_summary(lab, tmp_path):
     r = c.get(f"{A}/projects/{p}/summary.csv")
     rows = list(csv.DictReader(stdio.StringIO(r.content.decode("utf-8-sig"))))
     assert [q["neurons"] for q in rows] == ["90", "10"] and rows[0]["animal_group"] == "опыт" and rows[0]["build"] == "сборка" and "filename" in r.headers["content-disposition"]
+    original = c.app.state.sections.get(b)
+    assert rows[0]["section_uid"] == original["uid"] and rows[0]["project_uid"] == c.app.state.projects.get(p)["uid"]
+    assert rows[0]["image_sha256"] == original["sha256"] and rows[0]["age_source"] == "not_applied"
+    assert len(rows[0]["atlas_sha256"]) == len(rows[0]["source_snapshot"]) == 64
+    assert rows[0]["conclusion_revision"] == "1"
     z = zipfile.ZipFile(stdio.BytesIO(c.get(f"{A}/archive", params={"project": p}).content))
     names = z.namelist()
     assert any(n.endswith("/итоги.csv") for n in names) and any(n.endswith("/series.json") for n in names) and sum(n.endswith("/result.json") for n in names) == 3 and sum("/снимок/original.png" in n for n in names) == 3
