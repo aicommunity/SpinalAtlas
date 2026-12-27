@@ -4,12 +4,14 @@ import json
 import zipfile
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from spinalatlas.core import io, synthetic
 from spinalatlas.core.paths import init_workspace
 from spinalatlas.server.app import create_app
 from spinalatlas.server.archive import needed
+from spinalatlas.server.sections import write_json
 from spinalatlas.service.settings import Settings
 from tests.system.test_frozen import finished, live, ws  # noqa: F401
 from tests.system.test_server import png, upload
@@ -133,6 +135,88 @@ def test_only_needed_runs_are_packed():
     j = lambda i, t="section.neurons", s="a", cells=None, **extra: {"id": f"{i:016x}", "type": t, "section": s, "params": {"cells": cells and f"runs/{cells:016x}/cells.npz"}, "depends_on": [], "extra": extra}
     all_ = [j(6, repeat_of=f"{5:016x}"), j(5, cells=2), j(4, cells=3), j(3, "cells.segment"), j(2, "cells.segment"), j(1, cells=2)]
     assert [int(q["id"], 16) for q in needed(all_, {f"{1:016x}"})] == [5, 2, 1]
+
+
+@pytest.fixture
+def source(tmp_path):
+    with TestClient(create_app(init_workspace(tmp_path / "source"), Settings(orchestrator_port=1))) as c:
+        c.ws = c.app.state.workspace
+        c.pid = c.post(f"{A}/projects", json={"name": "Опыт", "animal": "А"}).json()["id"]
+        c.sid = upload(c, png(tmp_path), project=c.pid, stain="myelin").json()["id"]
+        c.rows = []
+
+        async def queue(method, path, body=None, params=None):
+            assert path == "/jobs"
+            return [j for j in c.rows if j["seq"] < params.get("before", 10 ** 6)][:params["limit"]]
+
+        c.app.state.queue.call = queue
+        yield c
+
+
+def export(c, mode="last"):
+    r = c.get(f"{A}/archive", params={"project": c.pid, "runs": mode})
+    assert r.status_code == 200, r.text if r.status_code != 200 else ""
+    return r.content
+
+
+def manifest(data):
+    with zipfile.ZipFile(stdio.BytesIO(data)) as z:
+        return json.loads(z.read("manifest.json"))
+
+
+def history(c, n):
+    """Имитируем готовые задания, не запуская сотни одинаковых вычислений."""
+    s = c.app.state.sections.get(c.sid)
+    for i in range(1, n + 1):
+        j = {"id": f"{i:016x}", "seq": i, "section": c.sid, "type": "section.myelin", "title": "Карта", "attempt": 1,
+             "params": {"image": s["image"]}, "depends_on": [], "created_at": i, "extra": {}, "result": {}}
+        c.rows.insert(0, j)
+        root = c.ws / "runs" / j["id"]
+        write_json(root / "result.json", {})
+        write_json(root / "contours.geojson", {})
+        write_json(root / "inputs.json", {"params": j["params"], "type": j["type"], "program": {"build": ""}, "files": {"image": {"path": s["image"], "sha256": s["sha256"]}}})
+
+
+def test_same_title_different_animals(source, other, tmp_path):
+    old = other.post(f"{A}/projects", json={"name": "Опыт", "animal": "Б"}).json()["id"]
+    own = upload(other, png(tmp_path, "own.png", 4), project=old).json()["id"]
+    data = export(source)
+    r = load(other, data)
+    assert r.status_code == 201, r.text
+    pid = r.json()["projects"][0]["id"]
+    assert pid != old and other.app.state.projects.get(pid)["animal"] == "А"
+    assert [s["id"] for s in other.app.state.sections.all() if s["project"] == old] == [own]
+    assert load(other, data).json()["projects"][0]["id"] == pid
+    assert len(other.app.state.projects.all()) == 2
+
+
+def test_adoption_failure_leaves_no_changes(source, other):
+    history(source, 1)
+    data = export(source)
+    call = other.app.state.queue.call
+
+    async def unavailable(method, path, body=None, params=None):
+        if path == "/jobs/adopt":
+            raise HTTPException(422, "не удалось зарегистрировать")
+        return await call(method, path, body, params)
+
+    other.app.state.queue.call = unavailable
+    assert load(other, data).status_code == 422
+    assert not other.app.state.projects.all() and not other.app.state.sections.all()
+    assert not (other.ws / "runs" / source.rows[0]["id"]).exists()
+    other.app.state.queue.call = call
+    assert load(other, data).json()["jobs"] == 1
+    assert len(other.app.state.projects.all()) == len(other.app.state.sections.all()) == len(other.rows) == 1
+
+
+@pytest.mark.parametrize("n", [0, 1, 500, 501])
+def test_all_history_pages(source, n, monkeypatch):
+    history(source, n)
+    if n:
+        source.app.state.sections.save_annotation(source.sid, "conclusion", {"job": source.rows[-1]["id"], "level": "L4", "note": "OK"}, "author", 0)
+    monkeypatch.setattr("spinalatlas.server.routes.archive._accepted", lambda *_: [])
+    assert len(manifest(export(source, "all"))["jobs"]) == n
+    assert {j["id"] for j in manifest(export(source))["jobs"]} == ({f"{1:016x}", f"{n:016x}"} if n else set())
 
 
 
