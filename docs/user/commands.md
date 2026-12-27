@@ -16,7 +16,7 @@
 ## Работа
 
 ```bash
-spinalatlas project add "Кошка 12" --animal 12 --group контроль
+spinalatlas project add "Кошка 12" --animal 12 --species кошка --age adult --group контроль
 spinalatlas section add срез.png --name "Опыт 12" --project koshka-12 --stain myelin --um-per-px 0.65
 spinalatlas section list --project koshka-12
 spinalatlas project export koshka-12 --out koshka.zip   # для другой установки

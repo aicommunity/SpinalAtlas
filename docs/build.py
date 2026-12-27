@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import html
+import posixpath
 import re
 import shutil
 import sys
@@ -45,6 +46,7 @@ def build(out: Path) -> int:
         raise SystemExit(f"pages.toml и папка docs расходятся: {sorted(known ^ set(pages))}")
     out.mkdir(parents=True, exist_ok=True)
     text = {p: source(p).read_text(encoding="utf-8") for p in pages}
+    destinations = {source(p).resolve(): p for p in pages}
     title = {p: re.search(r"^# (.+)$", t, re.M).group(1) for p, t in text.items()}
     bodies, anchors = {}, {}
     for p in pages:
@@ -58,17 +60,14 @@ def build(out: Path) -> int:
         if re.match(r"[a-z]+:", url):
             return m.group(0)
         path, _, anchor = url.partition("#")
-        target = page if not path else (Path(page).parent / path).as_posix()
-        parts: list[str] = []
-        for q in target.split("/"):
-            parts = parts[:-1] if q == ".." and parts and parts[-1] != ".." else parts if q == "." else [*parts, q]
-        target = "/".join(parts)
-        if target in text:
+        # Markdown ссылается на настоящие исходники в Git. В HTML у справки отдельная папка help/.
+        file = (source(page).parent / path if path else source(page)).resolve()
+        if target := destinations.get(file):
             if anchor and anchor not in anchors[target]:
                 bad.append(f"{page}: нет раздела {url}")
-            return f'{m.group(1)}="{path[:-3] + ".html" if path else ""}{"#" + anchor if anchor else ""}"'
-        file = (source(page).parent / path).resolve()
-        if not file.is_file():
+            to = posixpath.relpath(target[:-3] + ".html", posixpath.dirname(page) or ".") if path else ""
+            return f'{m.group(1)}="{to}{"#" + anchor if anchor else ""}"'
+        if not file.is_file() or file.suffix == ".md":
             bad.append(f"{page}: нет файла {url}")
             return m.group(0)
         pictures.add(file)  # рисунки общие с курсом: в собранной документации лежат рядом
