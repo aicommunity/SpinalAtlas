@@ -27,7 +27,7 @@ export const sideOf = (rings: XY[][]) => Math.sqrt(Math.max(0, ...rings.map(area
 /** Уменьшенная карта лучшего варианта: видно без перехода на страницу результата. */
 export function MiniMap({ map, section }: { map: ResultMap; section: Section }) {
   const color = Object.fromEntries(map.names.map((n) => [n.name, n.color]));
-  const regions = map.regions[map.candidates[0].id] ?? [], size = map.width / 60;
+  const regions = !map.level.refused && map.candidates.length ? (map.regions[map.candidates[0].id] ?? []) : [], size = map.width / 60;
   return <svg className="photo minimap" viewBox={`0 0 ${map.width} ${map.height}`} role="img" aria-label={section.name}>
     <image href={url(`/sections/${section.id}/image?width=1200&turns=${map.quarter_turns}`)} width={map.width} height={map.height} preserveAspectRatio="none" />
     {regions.map((r, i) => <path key={i} d={shapeOf(r.rings)} style={{ fill: color[r.name] }} fillOpacity={0.45} fillRule="evenodd" className="border" />)}

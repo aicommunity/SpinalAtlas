@@ -67,7 +67,7 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
 /** Снимок среза во всё доступное место; если карта уже есть, пластины видны поверх. Приближать и двигать — как на странице карты. */
 function Picture({ section, map }: { section: Section; map?: ResultMap | null }) {
   const color = useMemo(() => Object.fromEntries((map?.names ?? []).map((n) => [n.name, n.color])), [map]);
-  const shapes = useMemo(() => (map?.regions[map.candidates[0].id] ?? []).map((r) => ({ ...r, d: shapeOf(r.rings), side: sideOf(r.rings) })), [map]);
+  const shapes = useMemo(() => (map?.candidates.length && !map.level.refused ? (map.regions[map.candidates[0].id] ?? []) : []).map((r) => ({ ...r, d: shapeOf(r.rings), side: sideOf(r.rings) })), [map]);
   const turns = map?.quarter_turns ?? section.quarter_turns, size = map ? { width: map.width, height: map.height } : turned(section);
   return <Canvas {...size} image={url(`/sections/${section.id}/image?width=4000&turns=${turns}`)}>{(v) => <>
     {shapes.map((r, i) => <path key={i} d={r.d} style={{ fill: color[r.name] }} fillOpacity={0.45} fillRule="evenodd" className="border" />)}
@@ -113,7 +113,8 @@ export function SectionPage() {
       <Button kind={last ? 'plain' : 'main'} onClick={() => setOpen('process')}>{t('section.process')}</Button></>}</>}>
     <Steps s={s} jobs={jobs.data} last={last} />
     {inputs.data?.stale && inputs.data.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.data.stale) })}</p>}
-    <Workspace kind="whole" canvas={<Picture section={s} map={last ? map.data : null} />}>
+    {last && map.data?.level.refused && <p className="warning">{map.data.reason ?? t('result.notMapped')}</p>}
+    <Workspace kind="whole" canvas={<Picture section={s} map={last && inputs.data?.stale?.length === 0 ? map.data : null} />}>
         <dl className="facts">
           <dt>{t('section.stain')}</dt><dd>{t(`stain.${s.stain}` as Key)}</dd>
           <dt>{t('section.segment')}</dt><dd>{s.segment || t('unknown')}</dd>

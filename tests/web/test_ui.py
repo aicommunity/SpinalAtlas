@@ -58,9 +58,9 @@ def browser():
         b.close()
 
 
-@pytest.fixture(scope="module")
-def local(tmp_path_factory):
-    ws = init_workspace(tmp_path_factory.mktemp("ui") / "ws")
+@pytest.fixture
+def local(tmp_path):
+    ws = init_workspace(tmp_path / "ws")
     p, url = start(ws)
     yield ws, url
     p.kill()
@@ -78,6 +78,10 @@ def page(browser):
     yield pg
     c.close()
     assert not errors, errors
+
+
+def cat_project(url):
+    return httpx.post(f"{url}/api/v1/projects", json={"name": "Кошка", "species": "кошка"}).json()["id"]
 
 
 def shot(page, name):
@@ -153,7 +157,7 @@ def test_many_pictures_at_once(local, page, tmp_path):
     for n, pos in enumerate(("C6_M", "T8_R", "L6_M")):
         files.append(tmp_path / f"срез {n + 1}.png")
         io.imwrite(files[-1], synthetic.section(pos, "myelin", 20 + n)[0])
-    pid = httpx.post(f"{url}/api/v1/projects", json={"name": "Кошка 13", "stain": "myelin"}).json()["id"]
+    pid = httpx.post(f"{url}/api/v1/projects", json={"name": "Кошка 13", "species": "кошка", "stain": "myelin"}).json()["id"]
     page.goto(f"{url}/projects/{pid}/sections")
     page.get_by_role("button", name="Загрузить снимки").click()
     page.get_by_label("Файлы снимков").set_input_files(files)
@@ -181,7 +185,7 @@ def test_mode_a_fixes_a_wrong_map(local, page, tmp_path):
     _, url = local
     img = synthetic.section("L4_M", "myelin", 31)[0]
     io.imwrite(tmp_path / "a.png", img[::-1, ::-1].copy())
-    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("a.png", (tmp_path / "a.png").read_bytes())}, data={"meta": '{"name": "Перевёрнутый", "stain": "myelin", "um_per_px": 4}'}).json()
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("a.png", (tmp_path / "a.png").read_bytes())}, data={"meta": json.dumps({"name": "Перевёрнутый", "stain": "myelin", "um_per_px": 4, "project": cat_project(url)})}).json()
     j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 2}}).json()[0]
     page.goto(f"{url}/jobs/{j['id']}")
     warning = page.locator(".warning", has_text="Проверьте поворот снимка")
@@ -228,8 +232,10 @@ def test_mode_a_fixes_a_wrong_map(local, page, tmp_path):
     page.mouse.click(b["x"] + b["width"] / 2 - 60, b["y"] + b["height"] / 2 + 40)
     expect(page.locator(".about-spot")).to_contain_text(re.compile("Что говорят варианты|нет серого"))
     page.get_by_role("button", name="Линейка").click()
-    page.mouse.click(b["x"] + 200, b["y"] + 200)
-    page.mouse.click(b["x"] + 300, b["y"] + 200)
+    # При открытии линейки браузер может прокрутить панель и изменить положение холста.
+    canvas = page.locator(".canvas svg")
+    canvas.click(position={"x": 200, "y": 200})
+    canvas.click(position={"x": 300, "y": 200})
     expect(page.locator(".about-spot")).to_contain_text(re.compile(r"Длина .* мкм"))
     page.goto(f"{url}/sections/{s['id']}/gray")
     page.get_by_text("История", exact=True).click()
@@ -240,7 +246,7 @@ def test_mode_b_moves_a_border(local, page, tmp_path):
     """Границу двигают мышью на снимке: таблица меняется, в результате видно, что провёл человек, правку можно найти в истории."""
     _, url = local
     io.imwrite(tmp_path / "b.png", synthetic.section("L5_M", "myelin", 41)[0])
-    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("b.png", (tmp_path / "b.png").read_bytes())}, data={"meta": '{"name": "Для границ", "stain": "myelin", "um_per_px": 4}'}).json()
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("b.png", (tmp_path / "b.png").read_bytes())}, data={"meta": json.dumps({"name": "Для границ", "stain": "myelin", "um_per_px": 4, "project": cat_project(url)})}).json()
     j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 2}}).json()[0]
     page.goto(f"{url}/jobs/{j['id']}")
     page.get_by_role("button", name="Исправить", exact=True).click(timeout=60000)
@@ -286,7 +292,7 @@ def test_accept_compare_and_draw(local, page, tmp_path):
     """Принять карту, сравнить с другим расчётом, сохранить рисунок для статьи."""
     _, url = local
     io.imwrite(tmp_path / "c.png", synthetic.section("L4_M", "myelin", 51)[0])
-    pid = httpx.post(f"{url}/api/v1/projects", json={"name": "Кошка 21", "stain": "myelin"}).json()["id"]
+    pid = httpx.post(f"{url}/api/v1/projects", json={"name": "Кошка 21", "species": "кошка", "stain": "myelin"}).json()["id"]
     s = httpx.post(f"{url}/api/v1/sections", files={"file": ("c.png", (tmp_path / "c.png").read_bytes())}, data={"meta": json.dumps({"name": "Принятый", "stain": "myelin", "um_per_px": 4, "project": pid})}).json()
     go = lambda **p: httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1, **p}}).json()[0]["id"]
     a, b = go(), go(level_from="L6", level_to="L7")
@@ -294,9 +300,11 @@ def test_accept_compare_and_draw(local, page, tmp_path):
     page.get_by_role("button", name="Принять карту").click(timeout=60000)
     expect(page.get_by_label("Окончательный сегмент")).to_have_value("L4")
     page.get_by_label("Окончательный сегмент").select_option("L5")
-    page.get_by_label("Замечание").fill("виден столб Кларка")
+    expect(page.get_by_role("button", name="Принять карту")).to_be_disabled()
+    page.get_by_label("Окончательный сегмент").select_option("L4")
+    page.get_by_label("Замечание").fill("проверено по протоколу")
     page.get_by_role("button", name="Принять карту").click()
-    expect(page.locator(".conclusion")).to_contain_text("сегмент L5 — виден столб Кларка")
+    expect(page.locator(".conclusion")).to_contain_text("сегмент L4 — проверено по протоколу")
     shot(page, "accepted")
     # рисунок: предпросмотр и оба файла
     page.get_by_role("button", name="Рисунок для статьи").click()
@@ -315,7 +323,7 @@ def test_accept_compare_and_draw(local, page, tmp_path):
         d.get_by_role("button", name="Сохранить SVG").click()
     svg = Path(f.value.path()).read_text(encoding="utf-8")
     words = " ".join(re.sub("<[^>]+>", " ", svg).split())
-    assert [w for w in ("Сегмент L5", "Veshchitskii", "край серого вещества") if w not in words] == [] and re.search(r"\b\d+ (мкм|мм)\b", words)
+    assert [w for w in ("Сегмент L4", "Veshchitskii", "край серого вещества") if w not in words] == [] and re.search(r"\b\d+ (мкм|мм)\b", words)
     if SHOTS:
         Path(SHOTS, "figure_file.png").write_bytes(png)
     page.keyboard.press("Escape")
@@ -337,7 +345,7 @@ def test_areas_and_cells_from_a_table(local, page, tmp_path):
     _, url = local
     img, truth = synthetic.section("L5_M", "neun", 52)
     io.imwrite(tmp_path / "n.png", img)
-    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("n.png", (tmp_path / "n.png").read_bytes())}, data={"meta": '{"name": "Для таблицы", "stain": "neun", "um_per_px": 2}'}).json()
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("n.png", (tmp_path / "n.png").read_bytes())}, data={"meta": json.dumps({"name": "Для таблицы", "stain": "neun", "um_per_px": 2, "project": cat_project(url)})}).json()
     page.goto(f"{url}/sections/{s['id']}")
     page.get_by_role("link", name="Проверка поиска нейронов").click()
     b = page.locator(".canvas svg").bounding_box()
@@ -370,7 +378,7 @@ def test_series_of_ten_to_the_summary(local, page, tmp_path):
     """Десять срезов одного мозга: загрузка пачкой, расчёт, порядок, принятие, сводка, сравнение с другим животным."""
     _, url = local
     api = httpx.Client(base_url=f"{url}/api/v1", timeout=30)
-    pid = api.post("/projects", json={"name": "Кошка 31", "animal": "31", "group": "контроль", "stain": "myelin", "um_per_px": 4}).json()["id"]
+    pid = api.post("/projects", json={"name": "Кошка 31", "species": "кошка", "animal": "31", "group": "контроль", "stain": "myelin", "um_per_px": 4}).json()["id"]
     levels = ("C5_M", "C6_M", "C8_M", "T3_R", "T8_R", "T12_R", "L2_R", "L4_M", "L5_M", "L6_M")
     files = []
     for n, pos in enumerate(levels, 1):
@@ -401,6 +409,10 @@ def test_series_of_ten_to_the_summary(local, page, tmp_path):
     near = [abs(SEGMENTS.index(q["joint"]) - SEGMENTS.index(p.split("_")[0])) <= 1 for q, p in zip(r, levels)]
     assert sum(near) >= 9, [(q["own"], q["joint"], p) for q, p in zip(r, levels)]
     for q in r:
+        if q["joint"] != q["own"]:
+            params = {"level_from": q["joint"], "level_to": q["joint"], "candidates": 1}
+            q["job"] = api.post(f"/jobs/{q['job']}/again", json={"params": params}).json()["id"]
+            wait(lambda j=q["job"]: api.get(f"/jobs/{j}").json()["state"] == "done", 60)
         api.put(f"/sections/{q['section']}/conclusion", json={"job": q["job"], "level": q["joint"]}).raise_for_status()
     page.get_by_role("link", name="Итоги").click()
     expect(page.locator("table.numbers tbody tr")).to_have_count(10)
@@ -411,11 +423,11 @@ def test_series_of_ten_to_the_summary(local, page, tmp_path):
     text = Path(f.value.path()).read_text(encoding="utf-8-sig")
     assert f.value.suggested_filename == "Кошка 31.csv" and text.count("Кошка 31") > 60
     # второе животное: два среза другой группы
-    other = api.post("/projects", json={"name": "Кошка 32", "animal": "32", "group": "опыт"}).json()["id"]
+    other = api.post("/projects", json={"name": "Кошка 32", "species": "кошка", "animal": "32", "group": "опыт"}).json()["id"]
     for n, pos in enumerate(("L4_M", "L5_M")):
         io.imwrite(tmp_path / "o.png", synthetic.section(pos, "myelin", 80 + n)[0])
         s = api.post("/sections", files={"file": ("o.png", (tmp_path / "o.png").read_bytes())}, data={"meta": json.dumps({"name": f"о{n}", "stain": "myelin", "um_per_px": 4, "project": other})}).json()
-        j = api.post(f"/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
+        j = api.post(f"/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1, "level_from": pos[:2], "level_to": pos[:2]}}).json()[0]["id"]
         wait(lambda j=j: api.get(f"/jobs/{j}").json()["state"] == "done", 60)
         api.put(f"/sections/{s['id']}/conclusion", json={"job": j, "level": pos[:2]}).raise_for_status()
     page.get_by_role("link", name="Сравнение животных").click()
@@ -448,7 +460,7 @@ def test_scale_from_the_bar_on_the_picture(local, page, tmp_path):
 
 def drawn(url, tmp_path, pos="L4_M", name="Срез 7"):
     io.imwrite(tmp_path / "drawn.png", synthetic.section(pos, "myelin", 0)[0])
-    return httpx.post(f"{url}/api/v1/sections", files={"file": ("drawn.png", (tmp_path / "drawn.png").read_bytes())}, data={"meta": json.dumps({"name": name, "stain": "myelin"})}).json()
+    return httpx.post(f"{url}/api/v1/sections", files={"file": ("drawn.png", (tmp_path / "drawn.png").read_bytes())}, data={"meta": json.dumps({"name": name, "stain": "myelin", "project": cat_project(url)})}).json()
 
 
 def test_section_in_its_own_window(local, page, tmp_path):
@@ -583,9 +595,10 @@ def test_steps_tell_what_is_done_and_by_whom(local, page, tmp_path):
 def test_thoracic_level_comes_with_a_warning(local, page, tmp_path):
     """В грудном отделе уверенный ответ бывает неверным: об этом сказано рядом с сегментом, а в утолщениях строки нет."""
     _, url = local
+    project = cat_project(url)
     for pos, count in (("T6_R", 1), ("L5_M", 0)):
         io.imwrite(tmp_path / f"{pos}.png", synthetic.section(pos, "myelin", 0)[0])
-        s = httpx.post(f"{url}/api/v1/sections", files={"file": (f"{pos}.png", (tmp_path / f"{pos}.png").read_bytes())}, data={"meta": '{"stain": "myelin"}'}).json()
+        s = httpx.post(f"{url}/api/v1/sections", files={"file": (f"{pos}.png", (tmp_path / f"{pos}.png").read_bytes())}, data={"meta": json.dumps({"stain": "myelin", "project": project})}).json()
         j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
         page.goto(f"{url}/jobs/{j}")
         expect(page.get_by_text("вместе с соседними сегментами")).to_be_visible(timeout=60_000)
@@ -593,7 +606,7 @@ def test_thoracic_level_comes_with_a_warning(local, page, tmp_path):
 
 
 def test_other_species_comes_with_a_warning(local, page, tmp_path):
-    """Атлас сделан по кошке: у проекта с крысой об этом сказано и до расчёта, и на карте. Без вида — молчание."""
+    """Атлас сделан по кошке: у проекта с крысой об этом сказано и до расчёта, и при отказе от переноса."""
     _, url = local
     io.imwrite(tmp_path / "r.png", synthetic.section("L4_M", "myelin", 41)[0])
     page.goto(f"{url}/projects")
@@ -613,6 +626,8 @@ def test_other_species_comes_with_a_warning(local, page, tmp_path):
     j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]
     page.goto(f"{url}/jobs/{j['id']}")
     expect(page.locator(".warning", has_text="Животное — крыса")).to_be_visible(timeout=60000)
+    expect(page.locator(".verdict")).to_contain_text("Перенос с другого вида отключён")
+    expect(page.locator(".conclusion, .result .region-name")).to_have_count(0)
 
 
 def test_age_or_species_changes_the_map(local, page, tmp_path):
@@ -634,7 +649,7 @@ def test_age_or_species_changes_the_map(local, page, tmp_path):
     expect(warning).to_be_visible()
     shot(page, "result_age")
     warning.get_by_role("button", name="Исправить").click()
-    expect(page.get_by_role("dialog").get_by_label("Возраст животного")).to_have_value("young")
+    expect(page.get_by_role("dialog").get_by_label("Возраст животного")).to_have_value("")  # выбор для одного расчёта не переносится на следующий
     page.get_by_role("dialog").get_by_role("button", name="Отмена").click()
 
     page.goto(f"{url}/projects/{pid}")
@@ -779,7 +794,7 @@ def test_leaving_with_changes_asks(local, page):
 def test_contour_and_points_on_section(local, page, tmp_path):
     ws, url = local
     io.imwrite(tmp_path / "neun.png", synthetic.section("L5_M", "neun", 1)[0])
-    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("neun.png", (tmp_path / "neun.png").read_bytes())}, data={"meta": '{"name": "Клетки", "stain": "neun"}'}).json()
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("neun.png", (tmp_path / "neun.png").read_bytes())}, data={"meta": json.dumps({"name": "Клетки", "stain": "neun", "project": cat_project(url)})}).json()
     page.goto(f"{url}/sections/{s['id']}/gray")
     b = page.locator(".canvas svg").bounding_box()
     c = (b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
@@ -934,11 +949,12 @@ def test_slow_start_of_a_training_lesson(local, page):
 def test_project_goes_to_another_installation(local, browser, page, tmp_path):
     """Архив скачивают на одной установке и загружают на другой: проект, карта и заключение на месте."""
     _, url = local
-    p = httpx.post(f"{url}/api/v1/projects", json={"name": "Переезд", "animal": "К9"}).json()["id"]
+    p = httpx.post(f"{url}/api/v1/projects", json={"name": "Переезд", "species": "кошка", "animal": "К9"}).json()["id"]
     io.imwrite(tmp_path / "m.png", synthetic.section("L6_C", "myelin", 9)[0])
     s = httpx.post(f"{url}/api/v1/sections", files={"file": ("m.png", (tmp_path / "m.png").read_bytes())}, data={"meta": json.dumps({"name": "Срез А", "stain": "myelin", "project": p})}).json()
     j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
     wait(lambda: httpx.get(f"{url}/api/v1/jobs/{j}").json()["state"] == "done", 60)
+    assert httpx.get(f"{url}/api/v1/jobs/{j}").json()["result"]["refused"]
     page.goto(f"{url}/projects/{p}")
     page.get_by_role("button", name="Выгрузить").click()
     with page.expect_download() as got:
@@ -950,6 +966,8 @@ def test_project_goes_to_another_installation(local, browser, page, tmp_path):
         page.goto(f"{there}/projects")
         page.get_by_role("button", name="Загрузить архив").click()
         page.get_by_label("Файл архива").set_input_files(tmp_path / "п.zip")
+        expect(page.get_by_text("Предварительная проверка")).to_be_visible()
+        assert httpx.get(f"{there}/api/v1/projects").json() == []
         page.get_by_role("dialog").get_by_role("button", name="Загрузить", exact=True).click()
         d = page.get_by_role("dialog")
         expect(d.get_by_text("Новых срезов: 1")).to_be_visible()
@@ -957,8 +975,23 @@ def test_project_goes_to_another_installation(local, browser, page, tmp_path):
         shot(page, "import")
         d.get_by_role("link", name="Переезд").click()
         page.locator(".tile", has_text="Срез А").click()
+        expect(page.locator(".warning").filter(has_text="Сегмент определён неуверенно")).to_be_visible()
+        expect(page.locator(".region-name")).to_have_count(0)
         page.get_by_role("link", name="Открыть карту").first.click()
-        expect(page.locator(".result .region-name").first).to_be_visible()
+        expect(page.locator(".verdict")).to_contain_text("Сегмент определён неуверенно")
+        assert not page.locator(".conclusion").count()
+        current = page.url.split("/")[-1]
+        new = httpx.post(f"{there}/api/v1/jobs/{current}/again", json={"params": {"level_from": "L6", "level_to": "L6"}}).raise_for_status().json()
+        page.goto(f"{there}/jobs/{new['id']}")
+        expect(page.locator(".result .region-name").first).to_be_visible(timeout=60_000)
+        page.get_by_role("button", name="Принять карту").click()
+        page.get_by_role("button", name="Принять карту").click()
+        expect(page.locator(".conclusion")).to_contain_text("сегмент L6")
+        expect(page.locator(".known")).to_contain_text("Слои на момент принятия карты")
+        page.get_by_role("button", name="Сравнить с текущими источниками").click()
+        expect(page.locator(".known")).to_contain_text("Текущие версии")
+        page.get_by_role("button", name="Вернуться к слоям заключения").click()
+        expect(page.locator(".known")).to_contain_text("Слои на момент принятия карты")
     finally:
         q.kill()
         q.wait()
@@ -1075,7 +1108,7 @@ def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
     (tmp_path / "пулы.json").write_text(json.dumps(made(), ensure_ascii=False), encoding="utf-8")
     (tmp_path / "разброс.json").write_text(json.dumps(spread(), ensure_ascii=False), encoding="utf-8")
     io.imwrite(tmp_path / "p.png", synthetic.section("L6_M", "myelin", 5)[0])
-    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("p.png", (tmp_path / "p.png").read_bytes())}, data={"meta": '{"name": "Срез с пулами", "stain": "myelin", "animal": "пулы"}'}).json()
+    s = httpx.post(f"{url}/api/v1/sections", files={"file": ("p.png", (tmp_path / "p.png").read_bytes())}, data={"meta": json.dumps({"name": "Срез с пулами", "stain": "myelin", "animal": "пулы", "project": cat_project(url)})}).json()
     j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
     page.goto(f"{url}/atlas")
     page.get_by_label("Файл источника").set_input_files(tmp_path / "пулы.json")
@@ -1091,6 +1124,7 @@ def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
     page.mouse.click(x, y)
     expect(page.locator(".about-spot")).to_contain_text("лежат мотонейроны")
     page.get_by_label("Где лежат мотонейроны").uncheck()
+    page.get_by_label("Источник наложения").select_option("made-up")
     page.get_by_label("Мотонейронные пулы").check()
     expect(page.locator(".canvas .pool")).to_have_count(2)
     expect(page.locator(".canvas .pool-name").first).to_have_text("1")  # не римская: римскими подписаны пластины
@@ -1109,6 +1143,7 @@ def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
     page.get_by_label("Файл источника").set_input_files(tmp_path / "разброс.json")  # источник с разбросом между животными
     expect(page.locator(".sources")).to_contain_text("Пулы с разбросом")
     page.goto(f"{url}/jobs/{j}")
+    page.get_by_label("Источник наложения").select_option("made-spread", timeout=60_000)
     page.get_by_label("Мотонейронные пулы").check(timeout=60_000)
     expect(page.locator(".canvas .pool-wide")).to_have_count(0)  # у групп одна область
     page.get_by_label("Какие пулы показать").select_option(label="придуманная — у 70 % кошек")
