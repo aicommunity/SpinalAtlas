@@ -90,6 +90,22 @@ def test_marked_neurons_are_counted(ws):
     assert "Плотность" in (out / "report.html").read_text(encoding="utf-8")
 
 
+def test_neun_all_outside_keeps_empty_regions(ws):
+    img, truth = synthetic.section("L5_M", "neun", 11)
+    io.imwrite("images/n.png", img)
+    gm = shape(truth["gray_matter"])
+    points = [{"x": x, "y": y, "sure": True} for x in range(20, 100, 10) for y in range(20, 100, 10)]
+    (ws / "p.json").write_text(json.dumps({"points": points}), encoding="utf-8")
+    (ws / "g.json").write_text(json.dumps({"xy": list(gm.exterior.coords), "status": "manual"}), encoding="utf-8")
+    r, out = run(ws, "n", image="images/n.png", stain="neun", points="p.json", gray="g.json",
+                 um_per_px=4.0, quarter_turns=0, notes=[], candidates=1, position="L5_M")
+    assert r["outside"] == r["neurons"] == len(points)
+    assert r["assigned"] == r["unassigned"] == r["inside"] == 0 and r["sure_share"] is None
+    assert "VII" in {q["region"] for q in r["regions"]}
+    assert all(q["area_mm2"] > 0 and q["neurons"] == q["density_per_mm2"] == 0 and q["sure"] is None for q in r["regions"])
+    assert "вне контура" in (out / "report.html").read_text(encoding="utf-8")
+
+
 def test_empty_picture_says_what_to_do(ws):
     io.imwrite("images/e.png", np.full((600, 800, 3), 200, np.uint8))
     with pytest.raises(segment.NotFound, match="обведите серое вещество вручную|канал"):

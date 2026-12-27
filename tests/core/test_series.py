@@ -73,6 +73,18 @@ def test_density_of_an_animal_is_all_cells_over_all_area():
     assert summary.animal([section("L4", ("VIII", "x", 10, None))], "density") == {}  # без масштаба плотности нет
 
 
+def test_zero_missing_and_absent_region_are_distinct():
+    first = section("L4", ("VIII", "x", 10, 1.0))
+    empty = section("L5", ("VIII", "x", 0, 1.0))
+    missing = section("L5", ("VIII", "x", 0, None))
+    absent = section("L5", ("IX", "x", 5, 1.0))
+    assert summary.animal([first, empty], "density")["VIII"] == {"value": 5.0, "sections": 2}
+    assert summary.animal([first, missing], "density")["VIII"] == {"value": 10.0, "sections": 1, "missing": 1}
+    assert summary.animal([first, absent], "density")["VIII"] == {"value": 10.0, "sections": 1}
+    rows = list(csv.DictReader(stdio.StringIO(summary.table([empty, missing]).lstrip("\ufeff"))))
+    assert float(rows[0]["density_per_mm2"]) == 0 and rows[1]["density_per_mm2"] == ""
+
+
 def test_long_table_opens_in_excel():
     text = summary.table([section("L4", ("VIII", "вентральный рог", 10, 1.23456789), ("X", "центральная область", None, None))])
     rows = list(csv.DictReader(stdio.StringIO(text.lstrip("\ufeff"))))

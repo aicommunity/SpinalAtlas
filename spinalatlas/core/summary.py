@@ -45,17 +45,24 @@ def animal(sections: list[dict], metric: str, first: str | None = None, last: st
     lo, hi = order.index(first) if first else 0, order.index(last) if last else len(order) - 1
     lo, hi = min(lo, hi), max(lo, hi)
     found: dict[str, list[dict]] = {}
+    missing: dict[str, int] = {}
+    need = ("neurons", "area_mm2") if metric == "density" else (metric,)
     for s in sections:
         if not lo <= order.index(s["level"]) <= hi:
             continue
         here: dict[str, dict] = {}
+        incomplete = set()
         for r in s["regions"]:
-            need = ("neurons", "area_mm2") if metric == "density" else (metric,)
-            if any(r[k] is None for k in need):
+            name = r["group"] if grouped else r["region"]
+            if any(r[k] is None for k in need) or (metric == "density" and r["area_mm2"] <= 0):
+                incomplete.add(name)
                 continue
-            q = here.setdefault(r["group"] if grouped else r["region"], dict.fromkeys(need, 0.0))
+            q = here.setdefault(name, dict.fromkeys(need, 0.0))
             for k in need:
                 q[k] += r[k]
+        for name in incomplete:  # нельзя выдавать часть крупной области за целую
+            missing[name] = missing.get(name, 0) + 1
+            here.pop(name, None)
         for name, q in here.items():
             found.setdefault(name, []).append(q)
     out = {}
@@ -67,4 +74,6 @@ def animal(sections: list[dict], metric: str, first: str | None = None, last: st
             value = sum(r[metric] for r in rows) / len(rows)
         if name and value is not None:
             out[name] = {"value": value, "sections": len(rows)}
+            if name in missing:
+                out[name]["missing"] = missing[name]
     return out

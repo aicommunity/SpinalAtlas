@@ -8,6 +8,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import shapely
 from shapely.geometry import Polygon, mapping
 
 from . import assign, atlas, harnie, io, level, measure, neurons, orient, regions, register, report, segment, segments
@@ -76,6 +77,40 @@ def vote(labels: list[list[str]], weights: list[float], main: int | None = None)
     return out
 
 
+def profile_labels(regs: list[dict], pts: np.ndarray, gray: Polygon) -> list[str]:
+    """Внутри контура точка без подписи остаётся неопределённой, вне него не относится к пластине."""
+    inside = shapely.contains_xy(gray, pts[:, 0], pts[:, 1])
+    return [(v or regions.UNNAMED) if ok else OUT for v, ok in zip(assign.label_points(regs, pts), inside)]
+
+
+def profile_totals(rows: list[dict], areas: dict[str, float], gray_area: float, scale: float | None) -> dict:
+    """Измеряем только именованные области положительной площади, в том числе пустые."""
+    by_name = {n: [] for n in regions.ORDER if n != regions.UNNAMED and areas.get(n, 0) > 0}
+    outside = unassigned = sure = 0
+    for r in rows:
+        if r["region"] == OUT:
+            outside += 1
+        elif r["region"] == regions.UNNAMED:
+            unassigned += 1
+        else:
+            by_name[r["region"]].append(r)
+            sure += r["sure"]
+    table = []
+    for n, group in by_name.items():
+        count = len(group)
+        sizes = [float(r["area_px"]) for r in group if r["area_px"] != ""]
+        table.append({"region": n, "neurons": count, "left": sum(r["side"] == "left" for r in group),
+                      "right": sum(r["side"] == "right" for r in group), "area_share": areas[n] / gray_area,
+                      "sure": sum(r["sure"] for r in group) / count if count else None,
+                      "median_area_px": float(np.median(sizes)) if sizes else None})
+    size = measure.add(table, "area_share", gray_area, scale, "neurons")
+    inside = len(rows) - outside
+    assigned = inside - unassigned
+    return {"neurons": len(rows), "inside": inside, "assigned": assigned, "unassigned": unassigned, "outside": outside,
+            "sure_share": sure / assigned if assigned else None, "regions": table,
+            "density_status": "measured" if size else "no_scale", **size}
+
+
 def run(cfg: dict, out: Path, say=silent) -> dict:
     edits = read_edits(cfg)
     say(0.02, "Чтение снимка и нейронов")
@@ -122,7 +157,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
                 q = g["polygon"].intersection(halves[side])
                 if not q.is_empty:
                     maps[i].append({**g, "polygon": poly_map(q, fr.to_image), "side": side})
-    votes = vote([assign.label_points(maps[i], pts) for i in traced], weights, 0 if cfg.get("position") else None)
+    votes = vote([profile_labels(maps[i], pts, gm) for i in traced], weights, 0 if cfg.get("position") else None)
 
     say(0.85, "Таблица нейронов и отчёт")
     half = {k: fr.to_half(pts) for k, fr in frames.items()}
@@ -135,7 +170,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         rows.append({"id": n + 1, "x_px": round(centers[n, 0], 1), "y_px": round(centers[n, 1], 1), "side": side,
                      "x_rel": round(x, 4), "y_rel": round(y, 4), "area_px": int(area[n]) if np.isfinite(area[n]) else "", "source": SOURCES[source[n]],
                      "region": name, "weight": round(p, 3), "alternative": alt, "alternative_weight": round(q, 3),
-                     "group": regions.A1.get(name, name), "sure": int(p >= cfg["min_agreement"])})
+                     "group": regions.A1.get(name, name), "sure": int(name not in (OUT, regions.UNNAMED) and p >= cfg["min_agreement"])})
     with open(out / "neurons.csv", "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, list(rows[0]))
         w.writeheader()
@@ -146,27 +181,19 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     fs += [feat(poly_map(halves[side], fr.to_image), name="half", side=side) for side, fr in frames.items()]
     (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px повёрнутого снимка", "quarter_turns": cfg["quarter_turns"],
                                                       "features": fs}, ensure_ascii=False), encoding="utf-8")
-    names = [n for n in [*regions.ORDER, OUT] if any(r["region"] == n for r in rows)]
-    share = {}
-    for n in names:
-        a = sum(w * sum(r["polygon"].area for r in maps[i] if r["name"] == n) for i, w in zip(traced, weights))
-        share[n] = a / gm.area
-    table = [{"region": n, "neurons": (k := [r for r in rows if r["region"] == n]) and len(k), "left": sum(r["side"] == "left" for r in k),
-              "right": sum(r["side"] == "right" for r in k), "sure": sum(r["sure"] for r in k) / len(k), "area_share": share[n],
-              "median_area_px": float(np.median(a)) if (a := [r["area_px"] for r in k if r["area_px"] != ""]) else None} for n in names]
-    size = measure.add([t for t in table if t["region"] != OUT], "area_share", gm.area, cfg.get("um_per_px"), "neurons")
-    inside = [r for r in rows if r["region"] != OUT]
-    res = {"id": cfg["id"], "neurons": len(rows), "inside": len(inside), "sure_share": sum(r["sure"] for r in inside) / len(inside),
+    areas = {n: sum(w * sum(r["polygon"].area for r in maps[i] if r["name"] == n) for i, w in zip(traced, weights)) for n in regions.ORDER}
+    res = {"id": cfg["id"], **profile_totals(rows, areas, gm.area, cfg.get("um_per_px")),
            "auto_contour_dice": auto_dice, "symmetry": frames["left"].symmetry,
            "level": {"best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]), "refused": bool(lev["refused"]),
                      "by_side": lev["sides"], "segments": lev["segments"], "positions": prob, **lev["extra"]},
-           "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, "regions": table, **size, **told(cfg, hint)}
+           "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, **told(cfg, hint)}
     io.write_json(out / "result.json", res)
     io.write_json(out / "transforms.json", moves)
     page = _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm)
     text = (f"сегмент: {'отказ' + zoned(lev['extra']) if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
             + ", ".join(f"{i} {w:.0%}" for i, w in zip(traced, weights))
-            + f"\nнейронов: {len(rows)}, в сером веществе {len(inside)}, метка уверенная у {res['sure_share']:.0%}")
+            + f"\nпрофилей: {len(rows)}, отнесено к областям {res['assigned']}, без области {res['unassigned']}, вне контура {res['outside']}"
+            + (f", уверенных среди отнесённых {res['sure_share']:.0%}" if res["sure_share"] is not None else ""))
     if auto_dice is not None:
         text += f"\nавтоматический контур против ручного: Dice {auto_dice:.2f}"
     say(1.0, "Готово")
@@ -188,7 +215,7 @@ def _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm) -> str:
             cv2.circle(pale, c, 5, report._bgr(color[r["region"]]), 2, cv2.LINE_AA)
     report._draw(pale, gm, z, (0, 140, 0), 2)
     report._names(pale, maps[traced[0]], z)
-    pct = lambda v: f"{100 * v:.0f} %"
+    pct = lambda v: "—" if v is None else f"{100 * v:.0f} %"
     scale = "gray_mm2" in res
     mm = lambda t: "" if not scale else f"<td>{report.ru(t['area_mm2'], 3)}<td>{report.ru(t['density_per_mm2'], 0)}" if "area_mm2" in t else "<td>—<td>—"
     L = res["level"]
@@ -212,9 +239,10 @@ def _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm) -> str:
 img{{width:100%;height:auto;display:block;border:1px solid #ddd}}figure{{margin:0 0 14px}}figcaption{{font-size:14px;color:#444;margin-top:6px}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:5px 18px 5px 0;border-bottom:1px solid #e3e3e3}}
 th{{font-size:14px}}td i{{display:inline-block;width:14px;height:14px;border-radius:7px;margin-right:8px;vertical-align:-2px}}li{{margin-bottom:6px}}.three{{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}}</style>
 <h1>{escape(cfg['id'])}: нейроны по пластинам</h1>
-<p class="lead">Найдено {res['neurons']} нейронов, из них {res['inside']} в сером веществе. Пластина определена уверенно у {pct(res['sure_share'])}. {head}</p>
+<p class="lead">Учтено {res['neurons']} профилей, из них {res['assigned']} отнесено к областям, {res['unassigned']} без области внутри серого вещества, {res['outside']} вне контура. Доля уверенных среди отнесённых — {pct(res['sure_share'])}. {head}</p>
 {said}<figure>{report._img(pale, 'Нейроны по пластинам')}<figcaption>Каждая точка — нейрон, цвет — пластина. Кольцо вместо точки: варианты уровня расходятся, метка неуверенная. Зелёная линия — край серого вещества ({'обведён вручную' if res['auto_contour_dice'] is not None else 'найден автоматически'}), серые — границы лучшего варианта, {report.pos_name(traced[0])}. Снимок повёрнут дорсальной стороной вверх; какая сторона животного слева, неизвестно.</figcaption></figure>
 <table><tr><th>Область<th>Нейронов<th>Слева<th>Справа<th>Доля площади{'<th>Площадь, мм²<th>Плотность, на мм²' if scale else ''}<th>Уверенная метка{tr}</table>
+{'' if scale else '<p>Масштаб неизвестен. Площадь в мм² и плотность не рассчитаны.</p>'}
 <h2>Сегмент</h2><table><tr><th>Сегмент<th>Вероятность{''.join(f'<tr><td>{k}<td>{pct(v)}' for k, v in seg)}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}. Использована только форма: внешний контур среза обрезан.</p>
 <h2>Варианты совмещения</h2><div class="three">{''.join(figs)}</div><h2>Ограничения</h2><ul>{notes}</ul><p>Таблица всех нейронов: neurons.csv рядом с отчётом.</p></html>"""
     p = out / "report.html"

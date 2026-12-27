@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, box
 
 from spinalatlas.core import assign
 from spinalatlas.core import pipeline_neun as pn
@@ -26,6 +26,17 @@ def test_turn_matches_pixels():
     r, p = pn.turn(img, np.array([(41.0, 7.0)]), 1)
     x, y = p[0].astype(int)
     assert r[y, x, 0] == 255
+
+
+def test_unassigned_profiles_are_neither_outside_nor_confident():
+    pts = np.array([(1, 1), (3, 1), (5, 1), (8, 1)])
+    labels = pn.profile_labels([{"name": "VII", "polygon": box(0, 0, 2, 2)}, {"name": "?", "polygon": box(2, 0, 4, 2)}], pts, box(0, 0, 6, 2))
+    assert labels == ["VII", "?", "?", pn.OUT]
+    rows = [{"region": n, "side": "right", "sure": 1, "area_px": ""} for n in labels]
+    result = pn.profile_totals(rows, {"VII": 4.0, "?": 4.0}, 12.0, None)
+    assert (result["assigned"], result["unassigned"], result["outside"]) == (1, 2, 1)
+    assert result["inside"] == 3 and result["sure_share"] == 1
+    assert result["density_status"] == "no_scale" and "density_per_mm2" not in result["regions"][0]
 
 
 def test_vote_and_nested_region():
