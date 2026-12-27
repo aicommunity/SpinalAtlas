@@ -113,10 +113,21 @@ def test_lesson_actions_require_correct_objects():
 
 def test_first_lesson_requires_adult_project():
     s = {"id": "test", "name": "Кошка", "stain": "myelin", "um_per_px": 4, "age_group": "unknown"}
-    c = SimpleNamespace(find=lambda _: s, get=lambda _: s, last=lambda _: {"id": "ok"})
+    job = {"id": "ok", "result": {"refused": False}}
+    inputs = {"stale": [], "recorded": {"schema": 3}}
+    paths = {"/sections/test": s, "/jobs/ok/inputs": inputs, "/jobs/ok/map": {"regions": [{"name": "VII"}]}}
+    c = SimpleNamespace(find=lambda _: s, get=paths.get, last=lambda _: job)
     assert not all(q["ok"] for q in First.check(c))
     s["age_group"] = "adult"
     assert all(q["ok"] for q in First.check(c))
+    job["result"]["refused"] = True
+    assert not First.check(c)[-1]["ok"]
+    job["result"]["refused"] = False
+    inputs["stale"] = [{"what": "species"}]
+    assert not First.check(c)[-1]["ok"]
+    inputs["stale"] = []
+    paths["/jobs/ok/map"] = {"regions": []}
+    assert not First.check(c)[-1]["ok"]
 
 
 def test_exercises_use_the_assigned_atlas_position_and_range():
@@ -151,13 +162,17 @@ def test_two_learners_on_one_server(tmp_path):
             c.post("/api/v1/auth/login", json={"name": name, "password": "верный пароль"})
             begin(c, "m1_first")
             both[name] = dict(c.cookies)
-        assert [c.cookies.clear(), c.cookies.update(both["Анна"])] and c.post(f"{T}/projects", json={"name": "Проект Анны"}).status_code == 201
+        c.cookies.clear()
+        c.cookies.update(both["Анна"])
+        meta = {"name": "Проект Анны", "species": "кошка", "age_group": "adult"}
+        assert c.post(f"{T}/projects", json=meta).status_code == 201
         p = c.get(f"{T}/projects").json()[0]["id"]
         b = c.get(f"{L}/samples/cat1-1.png").content
         s = c.post(f"{T}/sections", files={"file": ("cat1-1.png", b)}, data={"meta": f'{{"name": "мой", "project": "{p}", "stain": "myelin", "um_per_px": 4}}'}).json()
         j = c.post(f"{T}/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"]
         wait(lambda: c.get(f"{T}/jobs/{j}").json()["state"] == "done", 60)
-        assert c.post(f"{L}/units/m1_first/check").json()["passed"]
+        result = c.post(f"{L}/units/m1_first/check").json()
+        assert result["passed"], result
         c.cookies.clear()
         c.cookies.update(both["Борис"])
         assert c.get(f"{T}/projects").json() == [] and not c.post(f"{L}/units/m1_first/check").json()["passed"]  # чужая работа зачётом не становится

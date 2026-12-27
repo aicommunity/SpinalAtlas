@@ -162,11 +162,18 @@ class First:
         if s is None:
             return [line(False, "", "Учебного снимка в проекте пока нет. Создайте проект и загрузите снимок из списка учебных.")]
         details = c.get("/sections/" + s["id"]) or s
+        job = c.last(s)
+        mapped = False
+        if job and not (job.get("result") or {}).get("refused"):
+            url = f"/jobs/{job['id']}"
+            inputs = c.get(url + "/inputs") or {}
+            if inputs.get("recorded") and inputs.get("stale") == []:
+                mapped = bool((c.get(url + "/map") or {}).get("regions"))
         return [line(True, f"Срез загружен в проект «{details.get('project_name', s['name'])}».", ""),
                 line(details.get("age_group") == "adult", "Возраст указан верно.", "В сведениях проекта укажите возраст животного «взрослое»."),
                 line(s["stain"] == "myelin", "Окраска указана верно.", "Окраска: белое вещество на снимке тёмное, это миелин. Исправьте её кнопкой «Изменить сведения»."),
                 line(s["um_per_px"] == 4, "Масштаб указан верно.", "Масштаб: в задании назван 4 мкм на пиксель."),
-                line(c.last(s), "Карта пластин построена.", "Карты пока нет: нажмите «Рассчитать» и дождитесь её.")]
+                line(mapped, "Карта пластин построена.", "Нужна карта пластин для текущих данных. Проверьте вид животного и сведения о срезе, нажмите «Рассчитать» и дождитесь результата.")]
 
 
 @lesson("m2_pictures", "{project}", ("cat2-1", "cat2-2"))
