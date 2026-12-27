@@ -12,7 +12,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from . import assign, atlas, evalneu, evalreg, harnie, io, level, lyakhov2025, neurons, segment
+from . import assign, atlas, evalneu, evalreg, harnie, io, level, lyakhov2025, neurons, regions, segment
 from .paths import config_path
 
 
@@ -135,8 +135,15 @@ CHECKS = {
 }
 
 
+EDITABLE = ("register", "assign")
+
+
+def _config(name: str) -> str:
+    return name if CHECKS[name].needs else f"pkg:configs/{name}.yaml"
+
+
 def available(name: str) -> bool:
-    return config_path(name).is_file()
+    return config_path(_config(name)).is_file()
 
 
 def judge(cfg: dict, metrics: dict) -> list[dict]:
@@ -149,13 +156,27 @@ def judge(cfg: dict, metrics: dict) -> list[dict]:
     return rows
 
 
-def run_check(name: str, out: Path | None = None, cfg: dict | None = None) -> dict:
-    cfg = cfg or io.load_config(name)
-    out = io.new_run(name, cfg) if out is None else io.stamp(out, cfg)
-    metrics = CHECKS[name].run(cfg, out)
+def run_check(name: str, out: Path | None = None, cfg: dict | None = None, *, edited_atlas: bool = False) -> dict:
+    """Эталонные проверки всегда используют настройки из пакета. Для оценки правок нужен отдельный запуск."""
+    if edited_atlas and name not in EDITABLE:
+        raise ValueError("правки областей применимы только к проверкам register и assign")
+    cfg = cfg if cfg is not None else io.load_config(_config(name))
+    out = io.new_run(f"{name}-edited" if edited_atlas else name, cfg) if out is None else io.stamp(out, cfg)
+    source = {}
+    if CHECKS[name].needs:  # дополнительные исследования используют свои настройки и рабочее пространство
+        metrics = CHECKS[name].run(cfg, out)
+    else:
+        edits = regions.current_edits() if edited_atlas else {}
+        source["atlas_source"] = "edited" if edited_atlas else "builtin"
+        if edited_atlas:
+            snapshot = out / "atlas_edits.json"
+            io.write_json(snapshot, edits)
+            source["atlas_edits_sha256"] = io.sha256(snapshot.resolve())
+        with regions.use_snapshot(edits):
+            metrics = CHECKS[name].run(cfg, out)
     io.write_json(out / "metrics.json", metrics)
     rows = judge(cfg, metrics)
-    summary = {"check": name, "title": CHECKS[name].title, "rows": rows, "failed": sum(r["ok"] is False for r in rows), "limits": sum(r["ok"] is not None for r in rows)}
+    summary = {"check": name, "title": CHECKS[name].title, "rows": rows, "failed": sum(r["ok"] is False for r in rows), "limits": sum(r["ok"] is not None for r in rows), **source}
     io.write_json(out / "check.json", summary)
     return {**summary, "out": str(out)}
 
@@ -163,4 +184,5 @@ def run_check(name: str, out: Path | None = None, cfg: dict | None = None) -> di
 def text(summary: dict) -> str:
     rows = [(r["name"], f"{r['value']:.4g}" if isinstance(r["value"], float) else r["value"],
              "" if r["ok"] is None else f"{'да' if r['ok'] else 'НЕТ'} [{r['low']}; {r['high']}]") for r in summary["rows"]]
-    return table(rows, ("показатель", "значение", "в ожидаемых пределах")) + f"\n\nрезультаты: {summary['out']}\nвне пределов: {summary['failed']}"
+    source = f"Атлас с правками, SHA-256 {summary['atlas_edits_sha256']}\n" if "atlas_edits_sha256" in summary else ""
+    return source + table(rows, ("показатель", "значение", "в ожидаемых пределах")) + f"\n\nрезультаты: {summary['out']}\nвне пределов: {summary['failed']}"

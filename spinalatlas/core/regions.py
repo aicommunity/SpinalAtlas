@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import numpy as np
 from shapely.geometry import Polygon, box, shape
@@ -19,6 +21,17 @@ A1 = {**{k: "дорсальный рог" for k in ("I", "II", "III", "IV", "V",
       **{k: "центральная область" for k in ("X", "DGC")}}
 
 ORDER = [*LAMINAE, *NUCLEI, UNNAMED]
+_snapshot: ContextVar[dict[str, dict] | None] = ContextVar("atlas_regions_snapshot", default=None)
+
+
+@contextmanager
+def use_snapshot(edits: dict[str, dict]):
+    """Фиксирует обводки на время проверки. Пустая копия означает встроенный атлас без правок."""
+    token = _snapshot.set(edits)
+    try:
+        yield
+    finally:
+        _snapshot.reset(token)
 
 
 def current_edits() -> dict[str, dict]:
@@ -28,6 +41,8 @@ def current_edits() -> dict[str, dict]:
 
 def load(pid: str, edits: dict[str, dict] | None = None, atlas_dir: str = BUILTIN) -> list[dict] | None:
     """Области позиции: правка пользователя, а если её нет — обводка из атласа. edits — правки, записанные вместе с расчётом."""
+    if edits is None:
+        edits = _snapshot.get()
     if edits is None:
         p = resolve("atlas_edits/regions") / f"{pid}.geojson"
         got = json.loads(p.read_text(encoding="utf-8")) if p.exists() else None

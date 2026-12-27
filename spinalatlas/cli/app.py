@@ -47,7 +47,8 @@ def run(config: str = typer.Argument(..., help="Имя настройки из c
 
 
 @app.command("eval")
-def evaluate(name: Optional[str] = typer.Argument(None, help="Имя проверки. Без имени — список.")) -> None:
+def evaluate(name: Optional[str] = typer.Argument(None, help="Имя проверки. Без имени — список."),
+             edited_atlas: bool = typer.Option(False, "--edited-atlas", help="Оценить собственные правки атласа в проверках register и assign.")) -> None:
     """Запустить проверку качества здесь же, без очереди."""
     from ..core import evals
     if name is None:
@@ -55,9 +56,11 @@ def evaluate(name: Optional[str] = typer.Argument(None, help="Имя прове�
         return
     if name not in evals.CHECKS:
         raise typer.BadParameter(f"нет такой проверки: {name}")
+    if edited_atlas and name not in evals.EDITABLE:
+        raise typer.BadParameter("--edited-atlas применим только к проверкам register и assign")
     if not evals.available(name):
         raise typer.BadParameter(f"нет настройки configs/{name}.yaml; нужно: {evals.CHECKS[name].needs}")
-    r = evals.run_check(name)
+    r = evals.run_check(name, edited_atlas=edited_atlas)
     typer.echo(evals.text(r))
     raise typer.Exit(int(r["failed"] > 0))
 
