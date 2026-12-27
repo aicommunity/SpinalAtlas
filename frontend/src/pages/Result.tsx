@@ -45,7 +45,7 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
   const [spot, setSpot] = useState<Spot>();
   const [ruler, setRuler] = useState(false);
   const [line, setLine] = useState<XY[]>([]);
-  const known = useKnown(job.id);
+  const known = useKnown(job.id, section.conclusion_revision);
   const name = useMemo(() => Object.fromEntries(map.names.map((n) => [n.name, n])), [map]);
   const regions = map.regions[variant] ?? [];
   const limit = Number(job.params.min_agreement ?? 0.7);

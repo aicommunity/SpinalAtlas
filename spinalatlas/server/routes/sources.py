@@ -30,7 +30,7 @@ def delete(request: Request, sid: str):
 
 
 @router.get("/jobs/{job_id}/sources", dependencies=[Depends(observer)])
-async def on_map(request: Request, job_id: str):
+async def on_map(request: Request, job_id: str, current: bool = False):
     """Что источники говорят об этом уровне: пулы и пластины в пикселях снимка, по вариантам уровня."""
     st = request.app.state
     j = await st.queue.call("GET", f"/jobs/{_id(job_id)}")
@@ -43,5 +43,13 @@ async def on_map(request: Request, job_id: str):
     data = json.loads((p / "result.json").read_text(encoding="utf-8"))
     if data["level"].get("refused") or not st.results.supported(s):
         return {"sources": [], "moved": False, "levels": {}}
-    names = list(data["candidates"])
-    return await run_in_threadpool(st.sources.on_map, p, names, st.projects.get(s["project"]).get("species") or "")
+    conclusion = s.get("conclusion") or {}
+    accepted = conclusion.get("job") == job_id
+    key = conclusion.get("source_snapshot") if accepted else None
+    if accepted and not current:
+        saved = await run_in_threadpool(st.sources.saved, key)
+        if saved is None:
+            return {"sources": [], "levels": {}, "moved": False, "mode": "missing", "accepted": True, "snapshot": key}
+        return {**saved, "mode": "saved", "accepted": True, "snapshot": key}
+    overlay = await run_in_threadpool(st.sources.on_map, p, list(data["candidates"]), st.results.specimen(s)["species"])
+    return {**overlay, "mode": "current", "accepted": accepted, "snapshot": key}

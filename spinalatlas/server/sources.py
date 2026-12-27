@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from functools import lru_cache
@@ -100,6 +101,11 @@ def _moves(run: Path, stamp: float) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     return {k: (np.array(v["points_atlas_mm"]), np.array(v["points_image_px"])) for k, v in d.items() if "points_image_px" in v}
 
 
+def digest(data: dict) -> str:
+    payload = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
 class Sources:
     def __init__(self, workspace: Path):
         self.root = Path(workspace) / "sources"
@@ -120,7 +126,7 @@ class Sources:
 
     def _about(self, d: dict) -> dict:
         levels = d["positions"].values()
-        return {**{k: d.get(k) for k in ("id", "title", "source", "rights", "about", "check", "species", "age", "groups", "muscles")}, "positions": list(d["positions"]),
+        return {"sha256": digest(d), **{k: d.get(k) for k in ("id", "title", "source", "rights", "about", "check", "species", "age", "groups", "muscles")}, "positions": list(d["positions"]),
                 "builtin": (BUILTIN / f"{d['id']}.json").is_file(), "motor": any(q.get("motor") for q in levels), "pools": any(q.get("pools") for q in levels), "regions": any(q.get("regions") for q in levels)}
 
     def all(self) -> list[dict]:
@@ -154,10 +160,27 @@ class Sources:
             raise SectionError("источник входит в программу, удалить его нельзя", 409)
         p.unlink()
 
+    def freeze(self, run: Path, species: str) -> str:
+        """Храним наложение только в этом пространстве. В архив уходит один отпечаток."""
+        result = json.loads((run / "result.json").read_text(encoding="utf-8"))
+        overlay = self.on_map(run, list(result.get("candidates") or []), species)
+        key = digest(overlay)
+        write_json(self.root / "overlays" / f"{key}.json", overlay)
+        return key
+
+    def saved(self, key: str) -> dict | None:
+        if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key):
+            return None
+        try:
+            overlay = json.loads((self.root / "overlays" / f"{key}.json").read_text(encoding="utf-8"))
+            return overlay if digest(overlay) == key else None
+        except (OSError, ValueError):
+            return None
+
     def on_map(self, run: Path, candidates: list[str], species: str = "") -> dict:
         """Мотонейроны, пулы и пластины источников в пикселях снимка для каждого варианта уровня."""
         kin = species.strip().casefold()
-        used = [d for d in self._every() if not kin or d["species"].casefold() == kin]
+        used = [d for d in self._every() if kin and d["species"].strip().casefold() == kin]
         out = {"sources": [self._about(d) for d in used], "moved": True, "levels": {c: {} for c in candidates}}
         if not used:
             return out

@@ -10,16 +10,28 @@ const shape = (rings: XY[][]) => rings.map((r) => path(r, true)).join('');
 const percent = (v: number) => (v > 0.94 ? 'почти 100' : String(Math.round(v * 10) * 10));
 const middle = (r: XY[]): XY => [r.reduce((s, p) => s + p[0], 0) / r.length, r.reduce((s, p) => s + p[1], 0) / r.length];
 
-export interface Known { data?: OnMap; motor: boolean; pools: boolean; plates: boolean; pick: string; setMotor: (v: boolean) => void; setPools: (v: boolean) => void; setPlates: (v: boolean) => void; setPick: (v: string) => void }
+export interface Known { data?: OnMap; choices: Source[]; select: (id: string) => void; setCurrent: (b: boolean) => void; motor: boolean; pools: boolean; plates: boolean; pick: string; setMotor: (v: boolean) => void; setPools: (v: boolean) => void; setPlates: (v: boolean) => void; setPick: (v: string) => void }
 
 /** Что другие работы говорят об этом уровне: где мотонейроны, чьи они, и второй атлас. В расчёт это не входит. */
-export function useKnown(job: string): Known {
-  const state = useLoad((s) => get<OnMap>(`/jobs/${job}/sources`, s), [job]);
+export function useKnown(job: string, revision: number): Known {
+  const [current, setCurrent] = useState(false);
+  const [selected, setSelected] = useState('');
+  const state = useLoad((s) => get<OnMap>(`/jobs/${job}/sources?current=${current}`, s), [job, revision, current]);
   const [motor, setMotor] = useState(false);
   const [pools, setPools] = useState(false);
   const [plates, setPlates] = useState(false);
   const [pick, setPick] = useState('');
-  return { data: state.data, motor, pools, plates, pick, setMotor, setPools, setPlates, setPick };
+  const data = useMemo(() => {
+    const all = state.data;
+    const source = all?.sources.find((s) => s.id === selected) ?? all?.sources[0];
+    if (!all || !source) return all;
+    const levels = Object.fromEntries(Object.entries(all.levels).map(([v, row]) =>
+      [v, row[source.id] ? { [source.id]: row[source.id] } : {}]));
+    return { ...all, sources: [source], levels };
+  }, [state.data, selected]);
+  const select = (id: string) => { setSelected(id); setPick(''); setMotor(false); setPools(false); setPlates(false); };
+  return { data, choices: state.data?.sources ?? [], select, setCurrent: (b) => { select(''); setCurrent(b); },
+    motor, pools, plates, pick, setMotor, setPools, setPlates, setPick };
 }
 
 /** Группы мышц в источниках пронумерованы римскими цифрами, как пластины. На карте им даны обычные номера, иначе «VII» читается как пластина. */
@@ -43,12 +55,18 @@ export function KnownLayer({ known, variant, k }: { known: Known; variant: strin
 /** Переключатели и легенда рядом с картой. Нет источников — нет и переключателей. */
 export function KnownPanel({ known, variant, title, young }: { known: Known; variant: string; title: string; young: boolean }) {
   const t = useT();
-  if (!known.data?.sources.length) return null;
+  if (!known.data) return null;
+  const source = known.data.sources[0];
   const motor = rows(known, variant, 'motor'), pools = rows(known, variant, 'pools'), plates = rows(known, variant, 'regions'), groups = rows(known, variant, 'groups').filter((g, i, all) => all.findIndex((q) => q.group === g.group) === i);
   const look = Object.assign({}, ...known.data.sources.map((s) => s.groups)) as Source['groups'];
   const names = [...new Map(pools.map((p) => [p.muscle!, p])).values()].sort((a, b) => a.title!.localeCompare(b.title!, 'ru')), spread = pools.some((p) => p.chance != null), used = known.data.sources.filter((s) => known.data!.levels[variant]?.[s.id]);
   return <fieldset className="layers known"><legend>{t('known.title')}</legend>
-    {!known.data.moved ? <p className="hint">{t('known.old')}</p> : !used.length ? <p className="hint">{t('known.none', { v: title })}</p> : <>
+    {known.data.accepted && <label className="check"><input type="checkbox" checked={known.data.mode === 'current'} onChange={(e) => known.setCurrent(e.target.checked)} />{t('known.compare')}</label>}
+    <p className="hint">{t(known.data.mode === 'saved' ? 'known.saved' : known.data.mode === 'missing' ? 'known.missing' : 'known.current')}</p>
+    {known.choices.length > 1 && <select aria-label={t('known.choose')} value={source.id} onChange={(e) => known.select(e.target.value)}>
+      {known.choices.map((s) => <option key={s.id} value={s.id}>{s.title} · {s.sha256.slice(0, 10)}</option>)}</select>}
+    {source && <p className="hint" title={source.sha256}>{source.title} · {source.species} · {source.sha256.slice(0, 10)}<br />{source.source}<br />{t('known.coverage', { n: source.positions.length })}</p>}
+    {!source ? known.data.mode !== 'missing' && <p className="hint">{t('known.none', { v: title })}</p> : !known.data.moved ? <p className="hint">{t('known.old')}</p> : !used.length ? <p className="hint">{t('known.none', { v: title })}</p> : <>
       {motor.length > 0 && <label className="check"><input type="checkbox" checked={known.motor} onChange={(e) => known.setMotor(e.target.checked)} /> <i className="swatch" style={{ background: motor[0].color }} />{t('known.motor')}</label>}
       {known.motor && motor.length > 0 && <p className="hint">{t('known.motorHint')}{young && ` ${t('known.motorYoung')}`}</p>}
       {pools.length > 0 && <label className="check"><input type="checkbox" checked={known.pools} onChange={(e) => known.setPools(e.target.checked)} /> {t('known.pools')}</label>}

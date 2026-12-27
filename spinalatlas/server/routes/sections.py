@@ -202,7 +202,11 @@ async def conclude(request: Request, sid: str, body: Conclusion, user: dict = De
             current = st.sections.get(sid)
             if body.job and (why := st.results.exclusion(body.job, current, body.level)):
                 raise HTTPException(409, why)
-            return st.sections.save_annotation(sid, "conclusion", body.model_dump(exclude={"base"}), user["name"], body.base)
+            data = body.model_dump(exclude={"base"})
+            if body.job:
+                run = st.results.folder(st.results.base(j))
+                data["source_snapshot"] = st.sources.freeze(run, st.results.specimen(current)["species"])
+            return st.sections.save_annotation(sid, "conclusion", data, user["name"], body.base)
     return await run_in_threadpool(save)
 
 

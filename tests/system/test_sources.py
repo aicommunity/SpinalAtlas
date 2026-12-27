@@ -93,6 +93,29 @@ def test_pools_lie_on_a_finished_map(live, ws):  # noqa: F811
     other = next(k for k in got["levels"] if k != "L6_M")
     assert set(got["levels"][other]) == {CHAT}  # про другой уровень загруженный источник молчит
 
+    url = f"{A}/jobs/{j['id']}/sources"
+    accepted = c.put(f"{A}/sections/{s['id']}/conclusion", json={"job": j["id"], "level": "L6"})
+    assert accepted.is_success, accepted.text
+    key = accepted.json()["source_snapshot"]
+    assert len(key) == 64
+    saved = c.get(url).json()
+    assert saved["mode"] == "saved" and saved["levels"]["L6_M"]["made-up"] == here
+    changed = made()
+    changed["title"] = "Новая версия"
+    assert send(c, changed).is_success
+    assert c.get(url).json() == saved
+    fresh = c.get(url, params={"current": True}).json()
+    assert fresh["mode"] == "current"
+    assert {v["sha256"] for v in fresh["sources"]} != {v["sha256"] for v in saved["sources"]}
+    assert c.delete(A + "/sources/made-up").is_success
+    assert c.get(url).json() == saved
+    assert "made-up" not in c.get(url + "?current=true").json()["levels"]["L6_M"]
+    local = ws / "sources" / "overlays" / f"{key}.json"
+    local.write_text("{}", encoding="utf-8")
+    assert c.get(url).json()["mode"] == "missing" and not c.get(url).json()["levels"]
+    local.unlink()
+    assert c.get(url).json()["mode"] == "missing"
+
     c.put(f"{A}/projects/{s['project']}", json={"name": "7", "species": "крыса"})
     assert c.get(f"{A}/jobs/{j['id']}/sources").json()["sources"] == []  # источник по кошке к крысе не относится
     names = zipfile.ZipFile(stdio.BytesIO(c.get(f"{A}/archive", params={"project": s["project"]}).content)).namelist()
