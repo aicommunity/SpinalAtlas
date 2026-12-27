@@ -133,7 +133,7 @@ def make_router(app: FastAPI, root: Path, user: Callable, code: bool, env: Calla
             c = training.copy(me["name"])
             if not c.alive:
                 raise HTTPException(409, "учебная копия остановлена: откройте урок заново, сделанное сохранилось")
-            lines = await run_in_threadpool(lambda: LESSONS[uid].check(Copy(c.url, root, seen=lambda: training.seen(me["name"]))))
+            lines = await run_in_threadpool(lambda: LESSONS[uid].check(Copy(c.url, root, seen=lambda: training.seen(me["name"], uid))))
         elif u["kind"] == "code":
             p = practice()
             if p.running:
@@ -210,11 +210,23 @@ def make_router(app: FastAPI, root: Path, user: Callable, code: bool, env: Calla
         if path.startswith(("learn", "remote/", "help")):
             raise HTTPException(404, "нет такого адреса")
         q = request.scope["query_string"].decode("latin-1")
-        training.note(c, request.method, f"/{path}{'?' + q if q else ''}")
+        stage, c.used = c.stage, time.monotonic()
         try:
-            return await relay(http, request, c.url, "/training")
+            response = await relay(http, request, c.url, "/training")
         except httpx.TransportError as e:
             raise HTTPException(503, "учебная копия не отвечает") from e
+        if 200 <= response.status_code < 300:
+            stream = response.body_iterator
+
+            async def completed():
+                async for block in stream:
+                    yield block
+                # Ошибку, оборванную передачу или ответ из прошлого урока не засчитываем.
+                if stage is c.stage:
+                    training.note(c, request.method, f"/{path}{'?' + q if q else ''}")
+
+            response.body_iterator = completed()
+        return response
 
     @r.get("/samples/{name}")
     def sample(name: str, _: dict = Depends(user)):

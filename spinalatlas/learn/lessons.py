@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import numpy as np
@@ -125,6 +126,18 @@ def line(ok, good: str, bad: str) -> dict:
     return {"ok": bool(ok), "text": good if ok else bad}
 
 
+def performed(events: list[str], path: str, method: str = "GET", **params: str) -> bool:
+    """Засчитываем действие с нужным объектом и параметрами, даже если изменился порядок параметров."""
+    for event in events:
+        verb, _, url = event.partition(" ")
+        target = urlsplit(url)
+        if verb == method and target.path == path:
+            query = parse_qs(target.query)
+            if all(query.get(k) == [v] for k, v in params.items()):
+                return True
+    return False
+
+
 def near(level: str | None, want: str, by: int = 1) -> bool:
     return level in SEGMENTS and abs(SEGMENTS.index(level) - SEGMENTS.index(want)) <= by
 
@@ -146,7 +159,9 @@ class First:
         s = c.find("cat1-1")
         if s is None:
             return [line(False, "", "Учебного снимка в проекте пока нет. Создайте проект и загрузите снимок из списка учебных.")]
-        return [line(True, f"Срез загружен в проект «{(c.get('/sections/' + s['id']) or s).get('project_name', s['name'])}».", ""),
+        details = c.get("/sections/" + s["id"]) or s
+        return [line(True, f"Срез загружен в проект «{details.get('project_name', s['name'])}».", ""),
+                line(details.get("age_group") == "adult", "Возраст указан верно.", "В сведениях проекта укажите возраст животного «взрослое»."),
                 line(s["stain"] == "myelin", "Окраска указана верно.", "Окраска: белое вещество на снимке тёмное, это миелин. Исправьте её кнопкой «Изменить сведения»."),
                 line(s["um_per_px"] == 4, "Масштаб указан верно.", "Масштаб: в задании назван 4 мкм на пиксель."),
                 line(c.last(s), "Карта пластин построена.", "Карты пока нет: нажмите «Рассчитать» и дождитесь её.")]
@@ -235,10 +250,13 @@ class Map:
     def check(c: Copy) -> list[dict]:
         all_ = c.maps(c.find("cat5-1"))
         mine = [j for j in all_ if j["params"].get("position")]
-        first = (c.get(f"/jobs/{all_[-1]['id']}/map") or {}).get("candidates", [{}]) if all_ else [{}]
+        first = ((c.get(f"/jobs/{all_[-1]['id']}/map") or {}).get("candidates") or [{}]) if all_ else [{}]
+        seen = c.seen()
+        compared = any(performed(seen, f"/compare/{a}/{b}") for j in mine for a, b in
+                       ((all_[-1]["id"], j["id"]), (j["id"], all_[-1]["id"])) if a != b)
         return [line(mine, "Есть карта по варианту, который выбрали вы.", "Постройте карту по второму варианту: «Исправить» → «По какой позиции атласа строить карту»."),
                 line(any(j["params"]["position"] != first[0].get("id") for j in mine), "Это не тот вариант, который программа поставила первым.", "Выберите не первый вариант, а другой: иначе сравнивать нечего.") if mine else line(False, "", "Сравнивать пока нечего."),
-                line(any("/compare/" in q for q in c.seen()), "Карты сравнены.", "Сравните карты: список «Сравнить с…» над картой.")]
+                line(compared, "Карты сравнены.", "Сравните выбранную карту с исходной через список «Сравнить с…» над картой.")]
 
 
 @lesson("m6_modes", "{result}")
@@ -315,8 +333,8 @@ class Conclude:
         e = c.get(f"/sections/{s['id']}")["conclusion"] if s else None
         return [line(e, "Карта принята.", "Примите карту: блок «Заключение» под картой."),
                 line(e and near(e["level"], "L6"), "Сегмент в заключении верный.", "Сегмент в заключении далёк от настоящего."),
-                line(any("figure.svg" in q and "save=" in q for q in seen), "Рисунок сохранён.", "Сохраните рисунок: «Рисунок для статьи» над картой, затем «Сохранить PNG»."),
-                line(any("summary.csv" in q for q in seen), "Таблица скачана.", "Скачайте таблицу: раздел «Итоги» проекта.")]
+                line(e and performed(seen, f"/jobs/{e['job']}/figure.svg", save="png"), "Рисунок PNG запрошен для принятой карты.", "Сохраните рисунок принятой карты через «Рисунок для статьи» → «Сохранить PNG»."),
+                line(s and performed(seen, f"/projects/{s['project']}/summary.csv"), "Таблица скачана.", "Скачайте таблицу в разделе «Итоги» этого проекта.")]
 
 
 @lesson("m9_series", "{series}")
@@ -348,7 +366,7 @@ class Series:
                 line(now == want, "Порядок верный: от головы к хвосту.", "Порядок пока неверный. Номера стёкол растут от головы к хвосту."),
                 line(fixed, "Срез со стекла 23 пересчитан с сегментом из серии.", "Стекло 23: ответ по одному срезу не согласуется с соседями. Нажмите у него «Пересчитать как…»."),
                 line(fixed and e and near(e["level"], "T3", 1) and e["job"] == j["id"], "Новая карта принята.", "Откройте новую карту стекла 23 и примите её."),
-                line(any("summary.csv" in q for q in c.seen()), "Сводная таблица скачана.", "Скачайте таблицу в разделе «Итоги».")]
+                line(s and performed(c.seen(), f"/projects/{s['project']}/summary.csv"), "Сводная таблица скачана.", "Скачайте таблицу в разделе «Итоги» проекта серии.")]
 
 
 @lesson("m10_animals", "/projects")
@@ -377,10 +395,10 @@ class Animals:
     @staticmethod
     def check(c: Copy) -> list[dict]:
         p = next((q for q in c.get("/projects") or [] if q["name"] == "Кошка 13"), {})
-        asked = [q for q in c.seen() if "/animals?" in q]
+        asked = c.seen()
         return [line(p.get("group", "").strip().lower() == "опыт", "Кошка 13 в группе «опыт».", "У кошки 13 не указана группа. Откройте её проект, «Изменить сведения», и впишите: опыт."),
-                line(any("metric=density" in q for q in asked), "Вы смотрели плотность нейронов.", "Откройте «Сравнение животных» и выберите показатель «Плотность нейронов»."),
-                line(any("metric=density" in q and "level_from=L" in q for q in asked), "Сравнение ограничено поясничными сегментами.", "Ограничьте сегменты: от L5. Иначе в сравнение вошли бы и другие отделы, будь они в проектах.")]
+                line(performed(asked, "/animals", metric="density"), "Вы смотрели плотность нейронов.", "Откройте «Сравнение животных» и выберите показатель «Плотность нейронов»."),
+                line(performed(asked, "/animals", metric="density", level_from="L5", level_to="L6"), "Сравнение ограничено сегментами L5 и L6.", "Укажите диапазон от L5 до L6.")]
 
 
 @lesson("m11_trust", "{control}")
@@ -408,7 +426,7 @@ class Trust:
         return [line(len(real) >= 15, f"На участке {len(real)} нейронов.", f"На участке только {len(real)} нейронов, нужно хотя бы 15. Выделите участок побольше или в другом месте."),
                 line(len(real) and hit >= 0.85 * len(real), f"Отмечено {hit} из {len(real)}.", f"Отмечено {hit} из {len(real)} нейронов участка. Оценка честная, только если на участке отмечены все."),
                 line(wrong <= max(1, 0.12 * len(b)), "Лишних точек почти нет.", f"Точек не на нейронах: {wrong}. Ставьте точку в центр тела клетки."),
-                line(any("/score" in q for q in c.seen()), "Оценка посчитана.", "Сохраните разметку: оценка появится справа.")]
+                line(performed(c.seen(), f"/sections/{s['id']}/score"), "Оценка посчитана.", "Сохраните разметку: оценка появится справа.")]
 
 
 @lesson("m12_atlas", "{result}")
@@ -425,11 +443,14 @@ class Atlas:
     @staticmethod
     def check(c: Copy) -> list[dict]:
         seen = c.seen()
-        edited = [r["id"] for r in c.get("/atlas") or [] if r["edited"]]
-        with_edits = any(c.get(f"/jobs/{j['id']}/files/inputs/atlas.json") for j in c.maps(c.find("cat15-1")))
-        return [line(any(q.startswith("PUT") and "/atlas/" in q for q in seen), "Правка атласа сохранена.", "Сдвиньте любую границу позиции и нажмите «Сохранить черновик»."),
+        maps = c.maps(c.find("cat15-1"))
+        original = (c.get(f"/jobs/{maps[-1]['id']}/map") or {}) if maps else {}
+        position = (original.get("candidates") or [{}])[0].get("id")
+        edited = any(r["id"] == position and r["edited"] for r in c.get("/atlas") or [])
+        with_edits = any(position in (c.get(f"/jobs/{j['id']}/files/inputs/atlas.json") or {}) for j in maps[:-1])
+        return [line(position and performed(seen, f"/atlas/{position}", "PUT"), "Правка атласа сохранена.", "Сдвиньте любую границу позиции и нажмите «Сохранить черновик»."),
                 line(with_edits, "Срез пересчитан с правкой атласа.", "Вернитесь к карте: на ней появилась пометка «Карта устарела». Пересчитайте срез."),
-                line(any(q.startswith("DELETE") and "/atlas/" in q for q in seen) and not edited, "Встроенная обводка возвращена.", "Верните встроенную обводку: кнопка внизу панели редактора атласа" + (f", позиция {', '.join(e.replace('_', ' ') for e in edited)}." if edited else "."))]
+                line(position and performed(seen, f"/atlas/{position}", "DELETE") and not edited, "Встроенная обводка возвращена.", "Верните встроенную обводку: кнопка внизу панели редактора атласа" + (f", позиция {position.replace('_', ' ')}." if position else "."))]
 
 
 @lesson("m13_team", "/jobs")
@@ -471,5 +492,6 @@ class Final:
         for k, (n, want) in enumerate(Final.WANT.items(), 1):
             e = c.get(f"/sections/{rows[n]['id']}")["conclusion"] if rows[n] else None
             out.append(line(e and near(e["level"], want), f"Срез {k}: принятый сегмент верен.", f"Срез {k}: " + ("заключения пока нет." if not e else "принятый сегмент далёк от настоящего. Проверьте поворот и контур.")))
-        out.append(line(any("summary.csv" in q for q in c.seen()), "Сводка скачана.", "Скачайте таблицу из «Итогов» проекта."))
+        same = len(have) == 3 and len({s["project"] for s in have}) == 1
+        out.append(line(same and performed(c.seen(), f"/projects/{have[0]['project']}/summary.csv"), "Сводка скачана.", "Скачайте таблицу из «Итогов» проекта с тремя срезами."))
         return out

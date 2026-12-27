@@ -1,15 +1,17 @@
 """Учебная копия: запуск по требованию, у каждого своя, наружу не открывается, останавливается сама."""
 import re
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
 from spinalatlas.client.app import create_app as client_app
 from spinalatlas.core import io
 from spinalatlas.core.paths import init_workspace
 from spinalatlas.learn import catalog, demo_nets, samples
-from spinalatlas.learn.lessons import LESSONS
+from spinalatlas.learn.lessons import LESSONS, Animals, Atlas, Copy, Final, First, Map, Series
 from spinalatlas.server.app import create_app
 from spinalatlas.service.settings import Settings
 from tests.system.test_worker import wait
@@ -58,6 +60,83 @@ def test_lesson_runs_without_any_server(client):
     # начать заново: проектов нет, зачёт остаётся
     assert c.post(f"{L}/training/reset").status_code == 204
     assert c.get(f"{L}/units/m2_pictures").json()["task_done"] and not c.get(f"{L}/training").json()["alive"]
+
+
+def test_download_credit_stays_with_its_lesson_and_project(client, monkeypatch):
+    """Запросы проходят настоящие учебные маршруты. Ответы копии заменены коротким потоком."""
+    lab = client.app.state.sandboxes
+    c = lab.copy("локально")
+    init_workspace(c.ws)
+    c.url = "http://127.0.0.1:1"
+    monkeypatch.setattr(type(c), "alive", property(lambda self: True))
+    monkeypatch.setattr(Copy, "find", lambda self, sample: {"id": "cut", "project": "p8"})
+    monkeypatch.setattr(Copy, "get", lambda self, path: {"conclusion": {"job": "map8", "level": "L6"}})
+    status = 200
+
+    async def proxy(*_):
+        return StreamingResponse(iter([b"body"]), status_code=status)
+
+    monkeypatch.setattr("spinalatlas.learn.routes.relay", proxy)
+
+    def check():
+        return [r["ok"] for r in client.post(f"{L}/units/m8_conclusion/check").json()["lines"]][-2:]
+
+    table, png = f"{T}/projects/p8/summary.csv", f"{T}/jobs/map8/figure.svg?save=png"
+    c.stage = {"state": "ready", "unit": "m9_series"}
+    assert client.get(table).is_success and client.get(png).is_success
+    c.stage = {"state": "ready", "unit": "m8_conclusion"}
+    assert check() == [False, False]  # совпали даже адреса, но это был другой урок
+    status = 404
+    assert client.get(table).status_code == client.get(png).status_code == 404
+    assert check() == [False, False]
+    status = 200
+    for path in ("/projects/p9/summary.csv", "/jobs/map8/figure.svg?save=svg", "/jobs/map9/figure.svg?save=png"):
+        assert client.get(T + path).is_success
+    assert check() == [False, False]
+    assert client.get(png).is_success and check() == [True, False]
+    assert client.get(table).is_success and check() == [True, True]
+    lab.reset("локально")
+    init_workspace(c.ws)
+    assert check() == [False, False]
+
+
+def test_lesson_actions_require_correct_objects():
+    events = ["GET /projects/foreign/summary.csv", "GET /compare/other/another"]
+    c = SimpleNamespace(seen=lambda: events,
+                        find=lambda name: {"id": name, "project": "mine"},
+                        get=lambda _: {"conclusion": None, "rows": [], "candidates": [{"id": "first"}]},
+                        last=lambda _: None, maps=lambda _: [{"id": "new", "params": {"position": "second"}}, {"id": "old", "params": {}}])
+    assert not any(test.check(c)[-1]["ok"] for test in (Series, Final, Map))
+    events += ["GET /projects/mine/summary.csv", "GET /compare/old/new"]
+    assert all(test.check(c)[-1]["ok"] for test in (Series, Final, Map))
+
+
+def test_first_lesson_requires_adult_project():
+    s = {"id": "test", "name": "Кошка", "stain": "myelin", "um_per_px": 4, "age_group": "unknown"}
+    c = SimpleNamespace(find=lambda _: s, get=lambda _: s, last=lambda _: {"id": "ok"})
+    assert not all(q["ok"] for q in First.check(c))
+    s["age_group"] = "adult"
+    assert all(q["ok"] for q in First.check(c))
+
+
+def test_exercises_use_the_assigned_atlas_position_and_range():
+    events = ["PUT /atlas/C3_M", "DELETE /atlas/C3_M", "GET /animals?metric=density&level_from=L5&level_to=S1"]
+
+    def get(path):
+        if path.endswith("/map"):
+            return {"candidates": [{"id": "L4_M"}]}
+        if path.endswith("/atlas.json"):
+            return {position: {"features": []}}
+        return []
+
+    c = SimpleNamespace(seen=lambda: events, get=get, maps=lambda _: [{"id": "new"}, {"id": "original"}], find=lambda _: {})
+    position = "C3_M"
+    assert not any(r["ok"] for r in Atlas.check(c))
+    assert not Animals.check(c)[-1]["ok"]
+    events += ["PUT /atlas/L4_M", "DELETE /atlas/L4_M", "GET /animals?level_to=L6&metric=density&level_from=L5"]
+    position = "L4_M"
+    assert all(r["ok"] for r in Atlas.check(c))
+    assert Animals.check(c)[-1]["ok"]
 
 
 def test_two_learners_on_one_server(tmp_path):

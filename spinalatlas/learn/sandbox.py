@@ -190,21 +190,25 @@ class Sandboxes:
     # --- что ученик сделал: видно по запросам, которых по данным не узнать ---
     def note(self, c: _Copy, method: str, path: str) -> None:
         c.used = time.monotonic()
+        unit = c.stage.get("unit")
+        if not unit or c.stage.get("state") != "ready":
+            return
         if method == "GET" and not re.search(r"figure\.svg|\.csv|/animals|/score|/archive|/compare/", path):
             return
-        p = c.folder / "seen.jsonl"
+        # При сбросе учебной копии действия уходят вместе с прежним рабочим пространством.
+        p = c.ws / "state" / "seen.jsonl"
         try:
             if p.exists() and p.stat().st_size > 1_000_000:
                 p.unlink()
             with open(p, "a", encoding="utf-8") as f:
-                f.write(json.dumps({"at": time.time(), "do": f"{method} {path}"}, ensure_ascii=False) + "\n")
+                f.write(json.dumps({"at": time.time(), "unit": unit, "do": f"{method} {path}"}, ensure_ascii=False) + "\n")
         except OSError:
             pass
 
-    def seen(self, learner: str, since: float = 0) -> list[str]:
-        p = self.copy(learner).folder / "seen.jsonl"
+    def seen(self, learner: str, unit: str) -> list[str]:
+        p = self.copy(learner).ws / "state" / "seen.jsonl"
         try:
             rows = [json.loads(t) for t in p.read_text(encoding="utf-8").splitlines() if t.strip()]
         except (OSError, ValueError):
             return []
-        return [r["do"] for r in rows if r["at"] >= since]
+        return [r["do"] for r in rows if r.get("unit") == unit]
