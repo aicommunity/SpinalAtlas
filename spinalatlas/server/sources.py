@@ -1,8 +1,8 @@
-"""Источники знаний: мотонейронные пулы и пластины из других работ. Загружаются файлом и показываются поверх карты, в расчёт не входят.
+"""Источники знаний: места мотонейронов, мышечные пулы и пластины из других работ. Показываются поверх карты, в расчёт не входят.
 
 Файл описывает пулы и пластины в координатах позиций встроенного атласа (мм, одна половина, начало в канале). На срез они переезжают
-тем же совмещением, что и пластины атласа, поэтому пересчитывать готовые карты не нужно. Права у источников разные: закрытые хранятся
-только в рабочем пространстве, в архив проекта и в поставку программы не попадают.
+тем же совмещением, что и пластины атласа, поэтому пересчитывать готовые карты не нужно. Открытые источники входят в программу
+(`resources/sources`), остальные загружают файлом: они хранятся только в рабочем пространстве и в архив проекта не попадают.
 """
 from __future__ import annotations
 
@@ -16,12 +16,14 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from scipy.interpolate import RBFInterpolator
 
+from ..core.paths import RESOURCES
 from ..core.report import COLORS
 from ..core.segments import about
 from .sections import SectionError, write_json
 
 FORMAT = "spinalatlas-source"
 LIMIT = 20 << 20
+BUILTIN = RESOURCES / "sources"
 Ring = list[tuple[float, float]]
 
 
@@ -51,7 +53,12 @@ class Region(_Strict):
     ring: Ring = Field(..., min_length=3)
 
 
+class Motor(_Strict):
+    rings: list[Ring] = Field(..., min_length=1, max_length=20)
+
+
 class Level(_Strict):
+    motor: list[Motor] = Field(default_factory=list, max_length=1)  # где лежат мотонейроны, без деления на мышцы
     pools: list[Pool] = Field(default_factory=list, max_length=300)
     groups: list[Group] = Field(default_factory=list, max_length=100)
     regions: list[Region] = Field(default_factory=list, max_length=300)
@@ -98,10 +105,14 @@ class Sources:
         self.root = Path(workspace) / "sources"
 
     def path(self, sid: str) -> Path:
-        p = self.root / f"{sid}.json"
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", sid) or not p.is_file():
-            raise SectionError("нет такого источника", 404)
-        return p
+        if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", sid):
+            for p in (BUILTIN / f"{sid}.json", self.root / f"{sid}.json"):
+                if p.is_file():
+                    return p
+        raise SectionError("нет такого источника", 404)
+
+    def _every(self) -> list[dict]:
+        return [self.get(p.stem) for root in (BUILTIN, self.root) for p in sorted(root.glob("*.json"))]
 
     def get(self, sid: str) -> dict:
         p = self.path(sid)
@@ -110,10 +121,10 @@ class Sources:
     def _about(self, d: dict) -> dict:
         levels = d["positions"].values()
         return {**{k: d.get(k) for k in ("id", "title", "source", "rights", "about", "check", "species", "age", "groups", "muscles")}, "positions": list(d["positions"]),
-                "pools": any(q.get("pools") for q in levels), "regions": any(q.get("regions") for q in levels)}
+                "builtin": (BUILTIN / f"{d['id']}.json").is_file(), "motor": any(q.get("motor") for q in levels), "pools": any(q.get("pools") for q in levels), "regions": any(q.get("regions") for q in levels)}
 
     def all(self) -> list[dict]:
-        return [self._about(self.get(p.stem)) for p in sorted(self.root.glob("*.json"))]
+        return [self._about(d) for d in self._every()]
 
     def add(self, data: bytes) -> dict:
         if len(data) > LIMIT:
@@ -132,16 +143,21 @@ class Sources:
         here = about()
         if d["atlas"] != here["id"] or set(d["positions"]) - set(here["positions"]):
             raise SectionError(f"источник сделан для другого атласа: {d['atlas'][:40]}", 422)
+        if (BUILTIN / f"{d['id']}.json").is_file():
+            raise SectionError("такой источник уже входит в программу", 409)
         write_json(self.root / f"{d['id']}.json", d)
         return self._about(d)
 
     def delete(self, sid: str) -> None:
-        self.path(sid).unlink()
+        p = self.path(sid)
+        if p.parent == BUILTIN:
+            raise SectionError("источник входит в программу, удалить его нельзя", 409)
+        p.unlink()
 
     def on_map(self, run: Path, candidates: list[str], species: str = "") -> dict:
-        """Пулы и пластины источников в пикселях снимка для каждого варианта уровня."""
+        """Мотонейроны, пулы и пластины источников в пикселях снимка для каждого варианта уровня."""
         kin = species.strip().casefold()
-        used = [d for d in (self.get(p.stem) for p in sorted(self.root.glob("*.json"))) if not kin or d["species"].casefold() == kin]
+        used = [d for d in self._every() if not kin or d["species"].casefold() == kin]
         out = {"sources": [self._about(d) for d in used], "moved": True, "levels": {c: {} for c in candidates}}
         if not used:
             return out
@@ -156,8 +172,8 @@ class Sources:
             flat, slots = [], []
             for d in found:
                 q = d["positions"][c]
-                for kind, items in (("pools", q["pools"]), ("groups", q["groups"]), ("regions", q["regions"])):
-                    for n, v in enumerate(items):
+                for kind in ("motor", "pools", "groups", "regions"):
+                    for n, v in enumerate(q.get(kind) or []):
                         for part in ("rings", "wide"):
                             for ring in v.get(part) or ([v["ring"]] if "ring" in v and part == "rings" else []):
                                 slots.append((d["id"], kind, n, part, len(flat), len(ring)))
@@ -175,7 +191,9 @@ class Sources:
                     d = next(q for q in found if q["id"] == sid)
                     v = d["positions"][c][kind][n]
                     row = {"side": side, "rings": r["rings"]}
-                    if kind == "regions":
+                    if kind == "motor":
+                        row |= {"color": "#c2571a"}
+                    elif kind == "regions":
                         row |= {"name": v["name"], "color": COLORS.get(v["name"], "#888888")}
                     else:
                         row |= {"group": v["group"], "cells": v["cells"], "color": (d["groups"].get(v["group"]) or {}).get("color", "#c0392b")}

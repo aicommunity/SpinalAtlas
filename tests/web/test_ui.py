@@ -1043,8 +1043,18 @@ def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
     page.goto(f"{url}/atlas")
     page.get_by_label("Файл источника").set_input_files(tmp_path / "пулы.json")
     expect(page.locator(".sources")).to_contain_text("Придуманные пулы")
+    expect(page.locator(".sources")).to_contain_text("входит в программу")
     page.goto(f"{url}/jobs/{j}")
-    page.get_by_label("Мотонейронные пулы").check(timeout=60_000)
+    page.get_by_label("Где лежат мотонейроны").check(timeout=60_000)  # встроенный слой, файл для него не нужен
+    expect(page.locator(".canvas .motor-zone")).to_have_count(2)
+    shot(page, "motor")
+    # область изогнута, её середина может лежать снаружи: берём любую точку внутри
+    x, y = page.locator(".canvas .motor-zone").first.evaluate("""e => { const b = e.getBBox(), s = e.ownerSVGElement, m = e.getScreenCTM();
+        for (let i = 1; i < 20; i++) for (let j = 1; j < 20; j++) { const p = s.createSVGPoint(); p.x = b.x + b.width * i / 20; p.y = b.y + b.height * j / 20; if (e.isPointInFill(p)) { const q = p.matrixTransform(m); return [q.x, q.y]; } } }""")
+    page.mouse.click(x, y)
+    expect(page.locator(".about-spot")).to_contain_text("лежат мотонейроны")
+    page.get_by_label("Где лежат мотонейроны").uncheck()
+    page.get_by_label("Мотонейронные пулы").check()
     expect(page.locator(".canvas .pool")).to_have_count(2)
     expect(page.locator(".canvas .pool-name").first).to_have_text("1")  # не римская: римскими подписаны пластины
     page.get_by_label("Придуманные пулы").check()
@@ -1058,7 +1068,7 @@ def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
     page.goto(f"{url}/atlas")
     page.once("dialog", lambda d: d.accept())
     page.locator(".sources").get_by_role("button", name="Удалить").click()
-    expect(page.get_by_text("Источников пока нет.")).to_be_visible()
+    expect(page.locator(".sources").get_by_role("button", name="Удалить")).to_have_count(0)
     page.get_by_label("Файл источника").set_input_files(tmp_path / "разброс.json")  # источник с разбросом между животными
     expect(page.locator(".sources")).to_contain_text("Пулы с разбросом")
     page.goto(f"{url}/jobs/{j}")
@@ -1074,4 +1084,4 @@ def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
     page.goto(f"{url}/atlas")
     page.once("dialog", lambda d: d.accept())
     page.locator(".sources").get_by_role("button", name="Удалить").click()
-    expect(page.get_by_text("Источников пока нет.")).to_be_visible()
+    expect(page.locator(".sources").get_by_role("button", name="Удалить")).to_have_count(0)

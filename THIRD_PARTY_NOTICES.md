@@ -6,7 +6,7 @@ SpinalAtlas распространяется по лицензии MIT (файл
 
 | Что | Источник | Лицензия | Что изменено |
 |---|---|---|---|
-| Схемы и границы атласа (`resources/atlas`), рисунки курса на их основе | Veshchitskii A., Shkorbatova P., Merkulyeva N. Neurochemical atlas of the cat spinal cord. Front. Neuroanat. 2022;16:1034395, doi:10.3389/fnana.2022.1034395 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | Схемы вырезаны из приложений и сжаты; границы пластин и ядер оцифрованы программой и пока не просмотрены гистологом |
+| Схемы и границы атласа (`resources/atlas`), карта мотонейронов по его фотографиям (`resources/sources`), рисунки курса на их основе | Veshchitskii A., Shkorbatova P., Merkulyeva N. Neurochemical atlas of the cat spinal cord. Front. Neuroanat. 2022;16:1034395, doi:10.3389/fnana.2022.1034395 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | Схемы вырезаны из приложений и сжаты; границы пластин и ядер оцифрованы программой и пока не просмотрены гистологом |
 | Поправка определения уровня (`resources/calibration/level.json`) | Lyakhovetskii V. et al., 2025, doi:10.31857/S0869813925060101, рис. 1c | в пакете только числа, посчитанные по рисунку | Попарное сходство силуэтов |
 
 Авторы этих работ не участвовали в создании SpinalAtlas и не отвечают за ошибки оцифровки.

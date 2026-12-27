@@ -1,14 +1,18 @@
-"""Источники знаний: загрузка файла, права и наложение пулов на готовую карту. Источник здесь придуман: настоящие закрыты."""
+"""Источники знаний: встроенная карта мотонейронов, загрузка файла, права и наложение на готовую карту. Источник пулов здесь придуман: настоящие закрыты."""
 import io as stdio
 import json
 import zipfile
 
 import numpy as np
 from shapely.geometry import Polygon
+from shapely.ops import unary_union
 
 from spinalatlas.core import io, regions, synthetic
+from spinalatlas.server.sources import BUILTIN, Source
 from tests.system.test_frozen import A, c, finished, live, ws  # noqa: F401
 from tests.system.test_server import upload
+
+CHAT = "veshchitskii2022-chat"
 
 
 def made(position="L6_M", **more):
@@ -33,16 +37,29 @@ def send(c, data, name="источник.json"):  # noqa: F811
     return c.post(f"{A}/sources", files={"file": (name, data if isinstance(data, bytes) else json.dumps(data).encode(), "application/json")})
 
 
+def loaded(c):  # noqa: F811
+    return [s for s in c.get(f"{A}/sources").json() if not s["builtin"]]
+
+
 def test_source_is_checked_and_replaced(c, ws):  # noqa: F811
-    assert c.get(f"{A}/sources").json() == []
+    assert loaded(c) == []
     r = send(c, made())
     assert r.status_code == 201 and r.json()["pools"] and r.json()["regions"] and r.json()["positions"] == ["L6_M"]
-    assert send(c, made(title="Новое имя")).status_code == 201 and [s["title"] for s in c.get(f"{A}/sources").json()] == ["Новое имя"]
+    assert send(c, made(title="Новое имя")).status_code == 201 and [s["title"] for s in loaded(c)] == ["Новое имя"]
     for bad, why in ((b"\x00\x01", "не файл источника"), ({"format": "x"}, "не файл источника"), (made(atlas="rat"), "другого атласа"), (made(id="../../x"), "ошибка: id"), (made(rights=""), "ошибка: rights")):
         r = send(c, bad)
         assert r.status_code == 422 and why in r.json()["detail"], r.text
     assert send(c, {**made(), "positions": {"L9_M": {}}}).status_code == 422
     assert c.delete(f"{A}/sources/made-up").status_code == 204 and c.delete(f"{A}/sources/made-up").status_code == 404 and not list((ws / "sources").glob("*"))
+
+
+def test_motoneuron_map_comes_with_the_program(c, ws):  # noqa: F811
+    """Встроенный источник читается той же проверкой, что и загруженный; заменить или удалить его нельзя."""
+    every = [json.loads(p.read_text(encoding="utf-8")) for p in BUILTIN.glob("*.json")]
+    assert [Source.model_validate(d).id for d in every] == [CHAT]
+    s = next(s for s in c.get(f"{A}/sources").json() if s["builtin"])
+    assert s["id"] == CHAT and s["motor"] and not s["pools"] and len(s["positions"]) == 84 and s["rights"].startswith("CC BY 4.0")
+    assert c.delete(f"{A}/sources/{CHAT}").status_code == 409 and send(c, made(id=CHAT)).status_code == 409 and loaded(c) == []
 
 
 def test_pools_lie_on_a_finished_map(live, ws):  # noqa: F811
@@ -51,13 +68,16 @@ def test_pools_lie_on_a_finished_map(live, ws):  # noqa: F811
     io.imwrite(ws / "a.png", synthetic.section("L6_M", "myelin", 5)[0])
     s = upload(c, ws / "a.png", stain="myelin", animal="7").json()
     j = finished(c, c.post(f"{A}/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 2}}).json()[0]["id"])
-    assert c.get(f"{A}/jobs/{j['id']}/sources").json()["sources"] == []
+    own = c.get(f"{A}/jobs/{j['id']}/sources").json()
+    assert [s["id"] for s in own["sources"]] == [CHAT] and all(set(v) == {CHAT} for v in own["levels"].values())
     send(c, made())
     got, m = c.get(f"{A}/jobs/{j['id']}/sources").json(), c.get(f"{A}/jobs/{j['id']}/map").json()
     assert got["moved"] and m["candidates"][0]["id"] == "L6_M"
     here = got["levels"]["L6_M"]["made-up"]
     assert {(p["side"], p["title"], p["cells"]) for p in here["pools"]} == {("left", "придуманная", 7), ("right", "придуманная", 7)} and here["groups"][0]["color"] == "#112233"
     nine = [Polygon(r["rings"][0]) for r in m["regions"]["L6_M"] if r["name"] == "IX"]
+    zone = {s: unary_union([Polygon(r).buffer(0) for m_ in got["levels"]["L6_M"][CHAT]["motor"] if m_["side"] == s for r in m_["rings"]]) for s in ("left", "right")}
+    assert all(max(z.intersection(n).area / n.area for n in nine) > 0.8 for z in zone.values())  # самая большая группа IX почти вся внутри области мотонейронов
     for p in here["pools"]:
         q = Polygon(p["rings"][0]).buffer(0)
         assert max(q.intersection(n).area / q.union(n).area for n in nine) > 0.9  # пул лёг туда же, куда та же пластина атласа
@@ -70,7 +90,7 @@ def test_pools_lie_on_a_finished_map(live, ws):  # noqa: F811
     bad["positions"]["L6_M"]["pools"][0]["chance"] = 68
     assert send(c, bad).status_code == 422  # доля, а не проценты
     other = next(k for k in got["levels"] if k != "L6_M")
-    assert got["levels"][other] == {}  # про другой уровень источник молчит
+    assert set(got["levels"][other]) == {CHAT}  # про другой уровень загруженный источник молчит
 
     c.put(f"{A}/projects/{s['project']}", json={"name": "7", "species": "крыса"})
     assert c.get(f"{A}/jobs/{j['id']}/sources").json()["sources"] == []  # источник по кошке к крысе не относится
