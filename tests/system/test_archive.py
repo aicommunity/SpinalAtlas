@@ -1,4 +1,5 @@
 """Перенос проекта архивом: настоящие расчёты на одной установке, загрузка на другой."""
+import hashlib
 import io as stdio
 import json
 import zipfile
@@ -33,6 +34,11 @@ def other(tmp_path):
         async def queue(method, path, body=None, params=None):
             if path == "/jobs/adopt":
                 c.rows += body["jobs"]
+                return [j["id"] for j in body["jobs"]]
+            if path == "/jobs":
+                return [j for j in reversed(c.rows) if j["section"] == params["section"]]
+            if path.startswith("/jobs/"):
+                return next(j for j in c.rows if path == f"/jobs/{j['id']}")
             return {} if path == "/sections" else []
         c.app.state.queue.call = queue
         yield c
@@ -40,10 +46,10 @@ def other(tmp_path):
 
 def test_project_moves_with_results_and_markup(live, ws, other, tmp_path):  # noqa: F811
     c = live
-    p = c.post(f"{A}/projects", json={"name": "Кошка: 7/а", "animal": "7", "group": "опыт", "note": "что проверить"}).json()["id"]
+    p = c.post(f"{A}/projects", json={"name": "Кошка: 7/а", "animal": "7", "species": "кошка", "group": "опыт", "note": "что проверить"}).json()["id"]
     io.imwrite(tmp_path / "m.png", synthetic.section("L4_M", "myelin", 3)[0])
     sid = upload(c, tmp_path / "m.png", name="Срез 7", project=p, stain="myelin", um_per_px=4.0).json()["id"]
-    first = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin"}).json()[0]["id"])
+    first = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin", "params": {"level_from": "L4", "level_to": "L4"}}).json()[0]["id"])
     g = c.get(f"{A}/sections/{sid}/contour").json()
     c.put(f"{A}/sections/{sid}/gray", json={"xy": [[x + 1, y] for x, y in g["xy"]], "quarter_turns": 0})
     j = finished(c, c.post(f"{A}/jobs/{first['id']}/again", json={}).json()["id"])
@@ -84,14 +90,18 @@ def test_project_moves_with_results_and_markup(live, ws, other, tmp_path):  # no
 def test_imported_result_is_a_usual_result(live, ws, tmp_path):  # noqa: F811
     """Настоящая очередь принимает расчёт из архива: карта открывается, повтор совпадает."""
     c = live
-    p = c.post(f"{A}/projects", json={"name": "К1"}).json()["id"]
+    p = c.post(f"{A}/projects", json={"name": "К1", "species": "кошка"}).json()["id"]
     io.imwrite(tmp_path / "m.png", synthetic.section("L5_M", "myelin", 3)[0])
     sid = upload(c, tmp_path / "m.png", name="Срез", project=p, stain="myelin").json()["id"]
     j = finished(c, c.post(f"{A}/sections/{sid}/process", json={"pipeline": "myelin"}).json()[0]["id"])
     data = c.get(f"{A}/archive", params={"project": p}).content
     assert c.delete(f"{A}/jobs/{j['id']}").status_code == 204 and c.delete(f"{A}/sections/{sid}").status_code == 204 and c.delete(f"{A}/projects/{p}").status_code == 204
+    assert load(c, data).status_code == 409  # не создаём двойника записи в корзине
+    trash = {q["kind"]: q["id"] for q in c.get(f"{A}/trash").json()}
+    for kind in ("project", "section"):
+        assert c.post(f"{A}/trash/{trash[kind]}/restore").status_code == 200
     r = load(c, data).json()
-    assert r["jobs"] == 1 and r["projects"][0]["state"] == "new"
+    assert r["jobs"] == 1 and r["projects"][0]["state"] == "known"
     here = r["sections"][0]["id"]
     assert c.get(f"{A}/jobs/{j['id']}").json()["state"] == "done" and c.get(f"{A}/jobs/{j['id']}/map").json()["level"]["best_segment"] == j["result"]["level"]
     assert c.get(f"{A}/projects/{r['projects'][0]['id']}").json()["sections"][0]["work"]["done"]["id"] == j["id"]
@@ -164,6 +174,76 @@ def manifest(data):
         return json.loads(z.read("manifest.json"))
 
 
+def rewrite(data, change):
+    dest = stdio.BytesIO()
+    m = manifest(data)
+    change(m)
+    with zipfile.ZipFile(stdio.BytesIO(data)) as src, zipfile.ZipFile(dest, "w") as out:
+        for name in src.namelist():
+            out.writestr(name, json.dumps(m) if name == "manifest.json" else src.read(name))
+    return dest.getvalue()
+
+
+def test_preview_and_uid_integrity(source, other):
+    history(source, 1)
+    data = export(source)
+    r = other.post(f"{A}/archive?preview=true", files={"file": ("example.zip", data, "application/zip")})
+    assert r.status_code == 201 and r.json()["jobs"] == 1
+    assert not other.rows and not other.app.state.sections.all() and not other.app.state.projects.all()
+    m = manifest(data)
+    assert m["schema"] == 3 and m["projects"][0]["uid"] == source.app.state.projects.get(source.pid)["uid"]
+    assert m["sections"][0]["uid"] == source.app.state.sections.get(source.sid)["uid"]
+    for bad in [
+        rewrite(data, lambda x: x["sections"][0].update(uid="0" * 32)),
+        rewrite(data, lambda x: x["jobs"][0].update(dependencies=["0" * 16])),
+        rewrite(data, lambda x: x["files"].pop(next(k for k in x["files"] if k.endswith("/inputs.json")))),
+        rewrite(data, lambda x: x.update(schema=0)),
+    ]:
+        assert load(other, bad).status_code == 422
+        assert not other.rows and not other.app.state.sections.all() and not other.app.state.projects.all()
+
+
+def test_same_pixels_do_not_identify_an_animal(source, other, tmp_path):
+    own = upload(other, png(tmp_path), animal="Б").json()
+    r = load(other, export(source))
+    assert r.status_code == 409 and "снимок" in r.json()["detail"]
+    assert len(other.app.state.projects.all()) == 1 and other.app.state.sections.get(own["id"])["project"] == own["project"]
+
+
+@pytest.mark.parametrize("legacy", [1, 2])
+def test_legacy_archive_identifiers_are_stable(source, other, legacy):
+    data = export(source)
+    m = manifest(data)
+    m["schema"] = legacy
+    for row in m["sections"] + m["projects"]:
+        row.pop("uid")
+        row.pop("project_uid", None)
+    dest = stdio.BytesIO()
+    with zipfile.ZipFile(stdio.BytesIO(data)) as src, zipfile.ZipFile(dest, "w") as out:
+        for name, info in m["files"].items():
+            contents = src.read(name)
+            if name.endswith(("/section.json", "/project.json")):
+                body = json.loads(contents)
+                body.pop("uid")
+                contents = json.dumps(body).encode()
+                info.update(size=len(contents), sha256=hashlib.sha256(contents).hexdigest())
+            out.writestr(name, contents)
+        out.writestr("manifest.json", json.dumps(m))
+    for expected in ("new", "known"):
+        r = load(other, dest.getvalue())
+        assert r.status_code == 201 and r.json()["sections"][0]["state"] == expected
+    assert len(other.app.state.projects.all()) == len(other.app.state.sections.all()) == 1
+
+
+def test_orphan_run_never_counts_as_an_imported_job(source, other):
+    history(source, 1)
+    data = export(source)
+    assert load(other, data).status_code == 201
+    other.rows.clear()
+    r = load(other, data)
+    assert r.status_code == 409 and source.rows[0]["id"] in r.json()["detail"]
+
+
 def history(c, n):
     """Имитируем готовые задания, не запуская сотни одинаковых вычислений."""
     s = c.app.state.sections.get(c.sid)
@@ -230,6 +310,8 @@ def test_lost_response_and_restart(source, other, committed):
             if path == "/jobs/adopt":
                 receipts[body["operation"]] = body["jobs"]
                 return [j["id"] for j in body["jobs"]]
+            if path == "/jobs":
+                return [j for rows in receipts.values() for j in rows]
             return {} if path == "/sections" else []
 
         restarted.app.state.queue.call = recovery
@@ -302,20 +384,20 @@ def test_available_attempt_logs_are_restored(source, other):
 
 
 
-def test_age_needs_a_newer_build(live, ws, other, tmp_path):  # noqa: F811
-    """Прежние сборки не знают возраста. Чтобы они сказали «обновите программу», а не показали ошибку, у такого архива другой номер формата."""
+def test_archives_carry_age_and_identity(live, ws, other, tmp_path):  # noqa: F811
+    """Версия 3 нужна и без поправки на возраст: прежние сборки не знают постоянных ключей."""
     c = live
     io.imwrite(tmp_path / "m.png", synthetic.section("L4_M", "myelin", 3)[0])
     made = {}
     for name, age in (("Без возраста", ""), ("Взрослая", "adult")):
-        p = c.post(f"{A}/projects", json={"name": name, "age_group": age}).json()["id"]
+        p = c.post(f"{A}/projects", json={"name": name, "age_group": age, "species": "кошка"}).json()["id"]
         if made:
             c.put(f"{A}/sections/{made['id']}", json={"name": "Срез", "project": p, "stain": "myelin"})
         else:
             made = upload(c, tmp_path / "m.png", name="Срез", project=p, stain="myelin").json()
         finished(c, c.post(f"{A}/sections/{made['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]["id"])
         data = c.get(f"{A}/archive", params={"project": p}).content
-        assert json.loads(zipfile.ZipFile(stdio.BytesIO(data)).read("manifest.json"))["schema"] == (2 if age else 1)
+        assert manifest(data)["schema"] == 3
     r = load(other, data)
     assert r.status_code == 201 and other.rows[0]["params"]["age_group"] == "adult"
     assert other.get(f"{A}/projects/{r.json()['projects'][0]['id']}").json()["age_group"] == "adult"

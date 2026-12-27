@@ -20,12 +20,12 @@ from fastapi.responses import JSONResponse
 
 from ..orchestrator.store import replace_dir
 from . import archive
-from .atlas_edit import AtlasEdits
+from .atlas_edit import AtlasEdits, EditError
 from .projects import Projects
 from .sections import SectionError, Sections, write_json
 
 
-def _stage(st, data: archive.Unpacked, author: str, root: Path) -> tuple[dict, list[dict]]:
+def _stage(st, data: archive.Unpacked, author: str, root: Path) -> tuple[dict, list[dict], dict]:
     """Копируем только описания и правки. Исходные изображения и старые runs не дублируем."""
     ws = st.workspace
     root.mkdir(parents=True)
@@ -48,12 +48,12 @@ def _stage(st, data: archive.Unpacked, author: str, root: Path) -> tuple[dict, l
             copied.append((src, dst))
     sections = Sections(root)
     stage = SimpleNamespace(workspace=root, sections=sections, projects=Projects(root, sections),
-                            atlas=AtlasEdits(root), existing=ws)
+                            atlas=AtlasEdits(root), existing=ws, known={})
     report, rows = archive.place(stage, data, author)
     for src, dst in copied:
         if dst.read_bytes() == src.read_bytes():
             dst.unlink()
-    return report, rows
+    return report, rows, stage.known
 
 
 class Transfer:
@@ -130,6 +130,20 @@ class Transfer:
             op["committed"] = None
             write_json(self.journal, op)
 
+    async def _check_known(self, known: dict) -> None:
+        """Одной одноимённой папки runs недостаточно, в очереди тоже должна быть запись."""
+        for sid, missing in known.items():
+            query = {"section": sid, "state": "done", "limit": 500}
+            while missing:
+                page = await self.st.queue.call("GET", "/jobs", params=query)
+                for j in page:
+                    if j["section"] == sid and missing.get(j["id"]) == j["type"]:
+                        missing.pop(j["id"])
+                if missing and (len(page) < query["limit"] or query.get("before") == page[-1]["seq"]):
+                    raise SectionError(f"для расчёта {next(iter(missing))} есть файлы, но нет соответствующего задания", 409)
+                if missing:
+                    query["before"] = page[-1]["seq"]
+
     async def apply(self, data: archive.Unpacked, author: str, preview: bool) -> dict:
         async with self.entry:
             await self.idle.wait()
@@ -138,7 +152,10 @@ class Transfer:
             root = self.folder / token
             try:
                 try:
-                    report, rows = await run_in_threadpool(_stage, self.st, data, author, root)
+                    report, rows, known = await run_in_threadpool(_stage, self.st, data, author, root)
+                    await self._check_known(known)
+                except (SectionError, EditError):
+                    raise
                 except (KeyError, TypeError, ValueError, AttributeError) as e:
                     raise SectionError(f"описание в архиве неполное: {str(e)[:200]}", 422) from e
                 if preview:

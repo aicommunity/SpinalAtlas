@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from pydantic import ValidationError
 
-from .. import __version__
+from .. import __version__, tasks
 from .._build import build
 from ..core import io
 from ..orchestrator.store import replace_dir
@@ -23,9 +23,9 @@ from .projects import ProjectMeta
 from .routes.jobs import Borders
 from .routes.sections import Conclusion, Gray, Points
 from .sections import Meta as SectionMeta
-from .sections import SectionError, content, write_json
+from .sections import SectionError, content, identity, write_json
 
-FORMAT, SCHEMA = "spinalatlas-archive", 2  # 2 — в расчётах есть возраст животного: прежние сборки такого параметра не знают
+FORMAT, SCHEMA = "spinalatlas-archive", 3  # 2 — возраст животного, 3 — постоянные идентификаторы и граф расчётов
 MANIFEST = "manifest.json"
 KINDS = {"gray": Gray, "points": Points, "control": Points, "borders": Borders, "conclusion": Conclusion}
 TYPES = ("section.", "cells.segment")
@@ -74,7 +74,7 @@ def needed(jobs: list[dict], accepted: set[str], *, all_runs: bool = False) -> l
 
 def pack(st, out: Path, projects: list[dict], jobs: list[dict], author: str, tables: dict[str, str], atlas: bool = False, about: str = "") -> dict:
     """Пишет архив. jobs — готовые расчёты, которые в него войдут; tables — таблицы для людей по id проекта."""
-    m: dict = {"format": FORMAT, "schema": 2 if any(j["params"].get("age_group") for j in jobs) else 1, "about": about, "created_at": time.time(), "created_by": author, "program": {"version": __version__, "build": build()},
+    m: dict = {"format": FORMAT, "schema": SCHEMA, "about": about, "created_at": time.time(), "created_by": author, "program": {"version": __version__, "build": build()},
                "projects": [], "sections": [], "jobs": [], "snapshots": [], "atlas": [], "files": {}}
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
         def put(p: Path, at: str) -> str:
@@ -86,19 +86,26 @@ def pack(st, out: Path, projects: list[dict], jobs: list[dict], author: str, tab
             for p in sorted(root.rglob("*")) if root.is_dir() else []:
                 if p.is_file():
                     put(p, f"{at}/{p.relative_to(root).as_posix()}")
-        mine = {p["id"] for p in projects}
+        mine = {p["id"]: p["uid"] for p in projects}
         for p in projects:
             at = f"проекты/{safe(p['name'])} ({p['id']})"
             tree(st.projects.root / p["id"], at)
             if p["id"] in tables:
-                z.writestr(f"{at}/итоги.csv", tables[p["id"]])
-            m["projects"].append({"id": p["id"], "name": p["name"], "path": at})
-        for s in (q for q in st.sections.all() if q["project"] in mine):
+                csv = tables[p["id"]].encode("utf-8")
+                z.writestr(f"{at}/итоги.csv", csv)
+                m["files"][f"{at}/итоги.csv"] = {"size": len(csv), "sha256": hashlib.sha256(csv).hexdigest()}
+            m["projects"].append({"id": p["id"], "uid": p["uid"], "name": p["name"], "path": at})
+        sections = {q["id"]: q for q in st.sections.all() if q["project"] in mine}
+        for s in sections.values():
             at = f"срезы/{safe(s['name'])} ({s['id']})"
             tree(st.sections.root / s["id"], f"{at}/снимок")
             tree(st.workspace / "annotations" / s["id"], f"{at}/разметка")
-            m["sections"].append({"id": s["id"], "name": s["name"], "project": s["project"], "sha256": s["sha256"], "path": at})
+            if m["files"].get(f"{at}/снимок/{s['file']}", {}).get("sha256") != s["sha256"]:
+                raise SectionError(f"не совпадает контрольная сумма снимка «{s['name']}»", 409)
+            m["sections"].append({"id": s["id"], "uid": s["uid"], "name": s["name"], "project": s["project"], "project_uid": mine[s["project"]], "sha256": s["sha256"], "path": at})
         for j in jobs:
+            if j["section"] not in sections or not st.results.matches(j["id"], sections[j["section"]]):
+                raise SectionError(f"не подтверждена связь расчёта {j['id']} со снимком: проверьте сохранённые входы", 409)
             at = f"расчёты/{safe(j['title'])} ({j['id']})"
             run = st.workspace / "runs" / j["id"]
             output = "cells.npz" if j["type"] == "cells.segment" else "result.json"
@@ -111,7 +118,8 @@ def pack(st, out: Path, projects: list[dict], jobs: list[dict], author: str, tab
                 if log.is_file():
                     logs[str(attempt)] = put(log, f"журналы/{log.name}")
             row = {k: j.get(k) for k in ROW} | {"params": {k: v for k, v in j["params"].items() if v is not None}}  # пустого не пишем: прежняя сборка не знает новых имён
-            m["jobs"].append({**row, "path": at, "log": logs.get(str(j.get("attempt") or 1)), "logs": logs, "dependencies": dependencies(j)})
+            m["jobs"].append({**row, "path": at, "section_uid": sections[j["section"]]["uid"],
+                              "log": logs.get(str(j.get("attempt") or 1)), "logs": logs, "dependencies": dependencies(j)})
         for rel in sorted({j["params"].get("atlas") for j in jobs} - {None}):
             if rel.startswith("atlas_edits/snapshots/") and not (st.workspace / rel).is_file():
                 raise SectionError(f"неполная история: нет снимка атласа {rel}", 409)
@@ -143,13 +151,15 @@ class Unpacked:
                 raise SectionError("в архиве нет manifest.json: он создан не SpinalAtlas", 422) from e
             if not isinstance(self.m, dict) or self.m.get("format") != FORMAT:
                 raise SectionError("архив создан не SpinalAtlas", 422)
-            if self.m.get("schema", 0) > SCHEMA:
+            if type(self.m.get("schema")) is not int or self.m["schema"] < 1:
+                raise SectionError("неизвестная версия формата архива", 422)
+            if self.m["schema"] > SCHEMA:
                 raise SectionError("архив создан более новой сборкой: обновите программу", 422)
             names = {i.filename: i for i in z.infolist()}
             listed = self.m.get("files") or {}
             total = sum(int(f["size"]) for f in listed.values())
-            if total + (1 << 30) > shutil.disk_usage(folder).free:
-                raise SectionError(f"не хватит места: архиву нужно {total / 1e9:.1f} ГБ", 507)
+            if 2 * total + (1 << 30) > shutil.disk_usage(folder).free:
+                raise SectionError(f"не хватит места: для проверки и переноса нужно {2 * total / 1e9:.1f} ГБ и резерв в 1 ГБ", 507)
             for n, (name, f) in enumerate(listed.items()):
                 at = PurePosixPath(name)
                 if name not in names or names[name].file_size != f["size"] or at.is_absolute() or ".." in at.parts:
@@ -177,39 +187,131 @@ class Unpacked:
         return d
 
 
+def _inventory(a: Unpacked) -> None:
+    """Проверяем связи до подготовки изменений. В старых архивах нет постоянных ключей."""
+    m = a.m
+    for key in ("projects", "sections", "jobs", "atlas"):
+        if not isinstance(m[key], list) or len({entry["id"] for entry in m[key]}) != len(m[key]):
+            raise SectionError(f"неверный список или повторяющиеся записи: {key}", 422)
+    if not isinstance(m["snapshots"], list):
+        raise SectionError("неверный список снимков атласа", 422)
+    for key, kind, rel in (("projects", "project", "project.json"), ("sections", "section", "снимок/section.json")):
+        seen = set()
+        for item in m[key]:
+            d = a.json(f"{item['path']}/{rel}")
+            uid = identity(kind, item["id"], d)
+            if uid in seen or (m["schema"] >= 3 and item.get("uid") != uid):
+                raise SectionError(f"неоднозначный идентификатор: {item['name']}", 422)
+            item["uid"] = uid
+            seen.add(uid)
+    projects = {p["id"]: p for p in m["projects"]}
+    sections = {s["id"]: s for s in m["sections"]}
+    jobs = {j["id"]: j for j in m["jobs"]}
+    images = {}
+    for s in sections.values():
+        d = a.json(f"{s['path']}/снимок/section.json")
+        images[s["id"]] = f"images/{s['id']}/{d['file']}"
+        if s["project"] != d["project"] or (m["schema"] >= 3 and s["project_uid"] != projects[s["project"]]["uid"]):
+            raise SectionError(f"у среза «{s['name']}» не совпадает проект", 422)
+        if s["sha256"] != d["sha256"] or m["files"][f"{s['path']}/снимок/{d['file']}"]["sha256"] != d["sha256"]:
+            raise SectionError(f"не совпадает снимок среза «{s['name']}»", 422)
+        rel = f"{s['path']}/разметка/conclusion.json"
+        if rel in a.files and (job := a.json(rel).get("job")):
+            if job not in jobs or jobs[job]["section"] != s["id"] or not jobs[job]["type"].startswith("section."):
+                raise SectionError(f"нет принятой карты {job} для среза «{s['name']}»", 422)
+    for rel in m["snapshots"]:
+        name = PurePosixPath(rel).name
+        if not SNAPSHOT.fullmatch(name) or name[:16] != m["files"][rel]["sha256"][:16]:
+            raise SectionError(f"неверный снимок атласа {name}", 422)
+    for job, j in jobs.items():
+        s = sections[j["section"]]
+        if not JOB.fullmatch(job) or not j["type"].startswith(TYPES):
+            raise SectionError(f"неподдерживаемый расчёт {job}", 422)
+        try:
+            tasks.get(j["type"]).params.model_validate(j["params"])
+        except (KeyError, ValidationError) as e:
+            raise SectionError(f"параметры расчёта {job} не подходят этой сборке: {str(e)[:200]}", 422) from e
+        deps = dependencies(j)
+        if m["schema"] >= 3 and (j["section_uid"] != s["uid"] or j["dependencies"] != deps):
+            raise SectionError(f"противоречие в описании расчёта {job}", 422)
+        if any(dep not in jobs or jobs[dep]["section"] != s["id"] or dep == job for dep in deps):
+            raise SectionError(f"нет исходного расчёта для {job} на том же срезе", 422)
+        at = j["path"]
+        output = "cells.npz" if j["type"] == "cells.segment" else "result.json"
+        if f"{at}/{output}" not in a.files or f"{at}/inputs.json" not in a.files:
+            raise SectionError(f"у расчёта {job} не хватает результата или сохранённых входов", 422)
+        used = a.json(f"{at}/inputs.json")
+        specimen = used["params"].get("specimen")
+        image = images[s["id"]]
+        if (used["type"] != j["type"] or used["files"]["image"]["sha256"] != s["sha256"] or
+                used["files"]["image"]["path"] != image or j["params"]["image"] != image or
+                specimen != j["params"].get("specimen") or specimen and (specimen["uid"] != s["uid"] or specimen["sha256"] != s["sha256"])):
+            raise SectionError(f"входы расчёта {job} не относятся к этому срезу", 422)
+        for f in used["files"].values():
+            if f.get("copy") and m["files"][f"{at}/{f['copy']}"]["sha256"] != f["sha256"]:
+                raise SectionError(f"в архиве изменены входы расчёта {job}", 422)
+        for rel in (j.get("logs") or {}).values():
+            if rel not in a.files:
+                raise SectionError(f"отсутствует журнал расчёта {job}", 422)
+
+
 def unpack(archive: Path, folder: Path) -> Unpacked:
     try:
-        return Unpacked(archive, folder)
+        data = Unpacked(archive, folder)
+        _inventory(data)
+        return data
+    except SectionError:
+        raise
     except (KeyError, TypeError, ValueError, AttributeError, zipfile.BadZipFile) as e:
         raise SectionError(f"архив повреждён или неполон: {str(e)[:200]}", 422) from e
 
 
 def place(st, a: Unpacked, author: str) -> tuple[dict, list[dict]]:
     out: dict = {"about": str(a.m.get("about") or ""), "projects": [], "sections": [], "jobs": 0, "known_jobs": 0, "atlas": [], "notes": []}
-    present = {s["sha256"]: s for s in st.sections.all()}
+    present = {s["uid"]: s for s in st.sections.all()}
+    hashes = {s["sha256"]: s for s in present.values()}
+    projects = {p["uid"]: p for p in st.projects.all()}
+    names = {p["name"].casefold() for p in projects.values()}
+    if a.m["schema"] < 3:
+        out["notes"].append("Старый формат архива. Постоянные номера восстановлены по исходным записям.")
     where: dict[str, str] = {}  # срез в архиве → срез здесь
-    fresh = {s["id"] for s in a.m["sections"] if s["sha256"] not in present}
     homes: dict[str, str] = {}
     for p in a.m["projects"]:
-        mine = [s for s in a.m["sections"] if s["project"] == p["id"]]
         d = a.json(f"{p['path']}/project.json")
-        old = next((q for q in st.projects.all() if q["name"].casefold() == str(d["name"]).strip().casefold()), None)
-        if old is None and (not mine or any(s["id"] in fresh for s in mine)):
-            old = st.projects.add(ProjectMeta.model_validate({k: d[k] for k in ProjectMeta.model_fields if k in d}), str(d.get("created_by") or author), d.get("created_at"))
+        old = projects.get(p["uid"])
+        if old is None:
+            title = name = d["name"].strip()
+            n = 1
+            while name.casefold() in names:
+                n += 1
+                suffix = f" ({n})"
+                name = title[:120-len(suffix)] + suffix
+            if name != title:
+                out["notes"].append(f"Название «{title}» уже занято. Для другого животного выделен проект «{name}».")
+            names.add(name.casefold())
+            meta = ProjectMeta.model_validate({**{k: d[k] for k in ProjectMeta.model_fields if k in d}, "name": name})
+            old = st.projects.add(meta, str(d.get("created_by") or author), d.get("created_at"), uid=p["uid"])
             out["projects"].append({"id": old["id"], "name": old["name"], "state": "new"})
-        elif old:
+        else:
+            if any((old.get(k) or "").strip().casefold() != (d.get(k) or "").strip().casefold() for k in ("animal", "species", "sex", "age_group", "age", "group")):
+                raise SectionError(f"совпал идентификатор проекта «{old['name']}», но сведения о животном различаются", 409)
             out["projects"].append({"id": old["id"], "name": old["name"], "state": "known"})
-        if old:
-            homes[p["id"]] = old["id"]
+        homes[p["id"]] = old["id"]
     for s in a.m["sections"]:
         d = a.json(f"{s['path']}/снимок/section.json")
-        known = s["id"] not in fresh
+        known = s["uid"] in present
         if known:
-            here = present[s["sha256"]]
+            here = present[s["uid"]]
+            if here["sha256"] != s["sha256"] or here["project"] != homes[s["project"]]:
+                raise SectionError(f"у среза «{s['name']}» с таким номером другой снимок или проект", 409)
+            if not (st.existing / here["image"]).is_file() or io.sha256(st.existing / here["image"]) != s["sha256"]:
+                raise SectionError(f"здешний снимок «{here['name']}» изменился, перенос остановлен", 409)
         else:
+            if s["sha256"] in hashes:
+                raise SectionError(f"этот снимок уже есть под другим постоянным номером: «{hashes[s['sha256']]['name']}». Проверьте происхождение среза", 409)
             image = a.files[f"{s['path']}/снимок/{d['file']}"]
             meta = SectionMeta.model_validate({**{k: d[k] for k in SectionMeta.model_fields if k in d}, "project": homes[s["project"]]})
-            here = st.sections.add(image, str(d["original_name"]), meta, str(d.get("created_by") or author))
+            here = st.sections.add(image, str(d["original_name"]), meta, str(d.get("created_by") or author), uid=s["uid"])
             if here["sha256"] != s["sha256"]:
                 raise SectionError(f"снимок «{s['name']}» не тот, что описан в архиве", 422)
             p = st.sections.root / here["id"] / "section.json"
@@ -218,8 +320,15 @@ def place(st, a: Unpacked, author: str) -> tuple[dict, list[dict]]:
         out["sections"].append({"id": here["id"], "name": here["name"], "state": "known" if known else "new", "marks": _marks(st, a, s, here["id"], known, out["notes"])})
     for p in a.m["projects"]:
         order = f"{p['path']}/series.json"
-        if order in a.files and p["id"] in homes and not st.projects.series(homes[p["id"]])["order"]:
-            st.projects.save_series(homes[p["id"]], [where[i] for i in a.json(order)["order"] if i in where], author, 0)
+        if order in a.files:
+            current = st.projects.series(homes[p["id"]])
+            series = [where[i] for i in a.json(order)["order"] if i in where]
+            if len(series) != len(a.json(order)["order"]):
+                out["notes"].append(f"В порядке серии «{p['name']}» пропущены отсутствующие срезы.")
+            if not current["revision"]:
+                st.projects.save_series(homes[p["id"]], series, author, 0)
+            elif current["order"] != series:
+                out["notes"].append(f"Сохранён местный порядок серии «{p['name']}».")
     for rel in a.m["snapshots"]:
         name, text = PurePosixPath(rel).name, a.files[rel].read_bytes()
         to = st.workspace / "atlas_edits" / "snapshots" / name
@@ -273,11 +382,19 @@ def _runs(st, a: Unpacked, where: dict[str, str], author: str, out: dict) -> lis
         return v
     rows = []
     for j in a.m["jobs"]:
-        if not JOB.match(j["id"]) or not str(j["type"]).startswith(TYPES) or j["section"] not in where:
-            out["notes"].append(f"расчёт «{j['title']}» пропущен: такой вид расчёта не переносится")
-            continue
         to = st.workspace / "runs" / j["id"]
-        if (st.existing / "runs" / j["id"]).exists():
+        existing = st.existing / "runs" / j["id"]
+        d = a.json(f"{j['path']}/inputs.json")
+        d["params"] = {k: here(v) for k, v in d["params"].items()}
+        for f in d["files"].values():
+            f["path"] = here(f.get("path"))
+        if existing.exists():
+            inputs = existing / "inputs.json"
+            output = "cells.npz" if j["type"] == "cells.segment" else "result.json"
+            if (not inputs.is_file() or json.loads(inputs.read_text(encoding="utf-8")) != d or
+                    not (existing / output).is_file() or io.sha256(existing / output) != a.m["files"][f"{j['path']}/{output}"]["sha256"]):
+                raise SectionError(f"у существующего расчёта {j['id']} другие входы или результаты", 409)
+            st.known.setdefault(where[j["section"]], {})[j["id"]] = j["type"]
             out["known_jobs"] += 1
             continue
         work = st.workspace / "runs" / ".work" / f"import-{j['id']}"
@@ -288,12 +405,7 @@ def _runs(st, a: Unpacked, where: dict[str, str], author: str, out: dict) -> lis
                 raise SectionError(f"недопустимое имя файла: {name}", 422)
             (work / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p, work / name)
-        if (work / "inputs.json").is_file():
-            d = json.loads((work / "inputs.json").read_text(encoding="utf-8"))
-            d["params"] = {k: here(v) for k, v in d["params"].items()}
-            for f in d["files"].values():
-                f["path"] = here(f.get("path"))
-            write_json(work / "inputs.json", d)
+        write_json(work / "inputs.json", d)
         replace_dir(work, to)
         logs = j.get("logs") or ({str(j.get("attempt") or 1): j["log"]} if j.get("log") else {})
         for attempt, path in logs.items():

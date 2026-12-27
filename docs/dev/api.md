@@ -24,7 +24,7 @@ Authorization: Bearer sat_…
 | `/projects`, `/projects/{id}` | GET, POST, PUT, DELETE | наблюдатель, исследователь | проекты с числом срезов и расчётов |
 | `/projects/{id}/series` | GET, PUT | наблюдатель, исследователь | порядок срезов и уровни, определённые вместе |
 | `/projects/{id}/summary`, `/summary.csv` | GET | наблюдатель | итоги по принятым результатам |
-| `/archive` | GET, POST | наблюдатель, исследователь | выгрузить `?project=…&project=…&atlas=true&runs=last\|all`; загрузить `file` |
+| `/archive` | GET, POST | наблюдатель, исследователь | GET выгружает `?project=…&project=…&atlas=true&runs=last\|all`. POST с полем `file` и `?preview=true` проверяет состав без записи в коллекцию. POST с тем же файлом без параметра повторяет проверку и публикует данные |
 | `/network/servers` | GET | наблюдатель | другие серверы в этой сети |
 | `/pairing`, `/pairing/{id}/answer` | POST | без входа | просьба другого компьютера о подключении и ответ на неё |
 | `/pairing`, `/pairing/{id}/decision` | GET, POST | администратор | кто просит; разрешить или отказать |
