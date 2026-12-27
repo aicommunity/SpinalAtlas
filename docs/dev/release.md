@@ -45,10 +45,57 @@ if ($LASTEXITCODE) { throw 'Комплект не прошёл проверку'
 $report = Get-Content "$bundle\build-report.json" -Raw -Encoding UTF8 | ConvertFrom-Json
 $wheel = Join-Path $bundle $report.wheel.file
 $sdist = Join-Path $bundle "spinalatlas-$($report.version).tar.gz"
-python -m twine check $wheel $sdist
+python -m twine check --strict $wheel $sdist
 ```
 
 Для `twine check` нужен отдельный Python с Twine. Перед публикацией проверьте установку обоих архивов в чистых окружениях, состав открытых данных и весь диапазон изменений по `tools/check_open.py`. Команды подготовки кандидата ничего не публикуют.
+
+## Проверка Python на Windows и Linux
+
+Для каждой системы и версии CPython 3.10–3.13 проверьте оба архива из одного и того же комплекта. Нужны чистая копия его коммита с Git, отдельное окружение с `pip` версии 23.1 или новее и интерпретаторы с модулем `venv`. Результаты и кэш храните за пределами исходников. Перед приёмкой проверьте открытые файлы и текст всех изменений, подставив начальный коммит.
+
+```bash
+python tools/check_open.py
+python tools/check_open.py НАЧАЛЬНЫЙ_КОММИТ..HEAD
+```
+
+Для отдельной проверки сборки Python выполните `python -m build --outdir ../dist` и `python -m twine check --strict ../dist/*` в чистой копии. Для окончательной приёмки используйте архивы из комплекта кандидата. Сохраните их контрольные суммы.
+
+### Подготовка кэша
+
+Пример для Linux. Переменная `DIST` указывает на каталог с единственной парой архивов. На Windows выполните ту же команду `pip download` для каждого пути к `python.exe`. Для разных систем и архитектур нужны отдельные кэши. Кэш можно подготовить один раз на машине той же архитектуры с сетью и перенести на стенд.
+
+```bash
+set -eu
+DIST=../dist
+CACHE=../cache-linux
+for v in 3.10 3.11 3.12 3.13
+do
+  abi=$(echo "$v" | tr -d .)
+  python -I -m pip --python "$(command -v python$v)" download \
+    --only-binary=:all: --dest "$CACHE/wheels-$abi" \
+    'setuptools>=77' wheel packaging "$DIST"/spinalatlas-*.whl
+done
+```
+
+### Приёмка без сети
+
+Сценарий сверяет содержимое поставки с коммитом, суммы в `RECORD`, файлы лицензий, сведения об источниках и весах моделей. Он проверяет содержимое архивов правилами `check_open.py`. Для каждой комбинации создаётся новое окружение без доступа к системным пакетам. После установки проверяются зависимости, запуск консоли, загрузка курса и обработка рисованого среза L4 с получением карты и отчёта. Нужен новый каталог `--out` для каждого запуска. Параметр `--wheels` можно повторить, чтобы подключить несколько кэшей.
+
+```bash
+python -I tools/check_distribution.py "$DIST" --out ../checks-linux \
+  --wheels "$CACHE/wheels-{abi}" \
+  --python "$(command -v python3.10)" --python "$(command -v python3.11)" \
+  --python "$(command -v python3.12)" --python "$(command -v python3.13)"
+```
+
+```powershell
+python -I tools/check_distribution.py $bundle --out ..\checks-windows `
+  --wheels '..\cache-windows\wheels-{abi}' `
+  --python $py310 --python $py311 --python $py312 --python $py313
+```
+
+Условие приёмки на каждой системе — код возврата 0 и восемь успешно пройденных проверок в `report.json`. Для CI можно выполнять отдельный запуск с одним `--python` и объединять протоколы по полному коммиту и SHA-256 архивов. Сохраните `inventory.json`, `report.json` и журналы `test.log` с перечнями лицензий `licenses.json`. Отсутствие прогона на одной системе оставляет её статус непроверенным.
 
 ## Приёмка Windows
 
