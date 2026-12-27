@@ -62,6 +62,16 @@ def test_unknown_age_changes_nothing():
     assert estimate(kitten("L2_R"))["extra"] == {}  # прежняя настройка о возрасте не знает и ничего о нём не говорит
 
 
+def test_tiny_likelihood_survives_inside_protocol_only():
+    q = cat("C3_M")
+    r = estimate(q, fraction_log_sd=1e-8, limit=["L4", "L4"])
+    allowed = [i for i in REF if i.startswith("L4_")]
+    expected = min(allowed, key=lambda i: abs(np.log(q["fraction"] / REF[i]["fraction"])))
+    assert r["ids"][r["p"].argmax()] == expected
+    assert r["p"].sum() == pytest.approx(1.0)
+    assert [i for i, p in zip(r["ids"], r["p"]) if p > 0] == allowed
+
+
 def test_bad_outline_tells_nothing_about_age():
     q = estimate(kitten("L2_R"), trust=False, age="")
     assert q["refused"] and q["extra"] == {}

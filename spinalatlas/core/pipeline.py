@@ -92,6 +92,24 @@ def pick(order: list[str], prob: dict[str, float], cfg: dict, edits: dict | None
     return traced, skipped, {i: prob[i] / total for i in traced}, total
 
 
+def _conditional(shape: np.ndarray, fraction: float, ref: np.ndarray, usual: dict | None, sd: float, allowed: np.ndarray) -> np.ndarray:
+    """Нормируем внутри диапазона. Мягкое ограничение не должно превратиться в запрет при округлении exp к нулю."""
+    p = np.maximum(np.asarray(shape[allowed], dtype=float), np.finfo(float).tiny)
+    if not np.isnan(fraction):
+        if usual:
+            p = p * level.age_likelihood([fraction], ref[allowed], **usual)[0]
+        else:
+            # Снимаем общий штраф до деления на малый разброс, сохраняя различия даже на далёком диапазоне.
+            error = np.log(fraction / ref[allowed]) ** 2
+            with np.errstate(over="ignore"):
+                p = p * np.exp(-0.5 * (error - error.min()) / sd / sd)
+    if not np.isfinite(p).all() or p.sum() <= 0:
+        raise ValueError("не удалось оценить веса позиций в допустимом диапазоне")
+    out = np.zeros_like(shape, dtype=float)
+    out[allowed] = np.maximum(p / p.sum(), np.finfo(float).tiny)
+    return out
+
+
 def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True) -> dict:
     """trust — контур похож на бабочку. По негодному контуру не судят ни о сегменте, ни о возрасте.
 
@@ -100,21 +118,21 @@ def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True) -> dic
     ids, measure, age = list(ref), cfg.get("measure", "iou_shape"), cfg.get("age")
     cal, usual = level.load_calibration(measure), level.load_ages()[age] if age else None
     frac = np.array([r["fraction"] for r in ref.values()])
-    by_side, shape_only, allowed = {}, {}, np.ones(len(ids), bool)
+    by_side, shape_only, extra = {}, {}, {}
+    unrestricted = np.ones(len(ids), bool)
+    valid = set(segments.allowed(ids, cfg.get("limit")))
+    allowed = np.array([i in valid for i in ids])
+    sd = cfg.get("fraction_log_sd", 0.6)
     for k, q in sides.items():
         p = level.probabilities(level.scores(q, list(ref.values()), (measure,)), cal["temperature"])
         shape_only[k] = p
-        share = [q["fraction"]]
-        f = p if np.isnan(q["fraction"]) else p * (level.age_likelihood(share, frac, **usual) if usual else level.fraction_likelihood(share, frac, cfg["fraction_log_sd"]))[0]
-        by_side[k] = f / f.sum()
-    free, extra = np.mean(list(by_side.values()), 0), {}
+        by_side[k] = _conditional(p, q["fraction"], frac, usual, sd, allowed)
     if cfg.get("limit"):  # сегмент известен человеку: остальные позиции не рассматриваются
         order = segments.order(ids)
         lo, hi = sorted(order.index(s) for s in cfg["limit"])
-        allowed = np.array([lo <= order.index(i.split("_")[0]) <= hi for i in ids])
+        free = np.mean([_conditional(shape_only[k], q["fraction"], frac, usual, sd, unrestricted) for k, q in sides.items()], 0)
         best, mass = _best(level.by_segment(free, ids))
         extra = {"limit": [order[lo], order[hi]], "unlimited": {"best_segment": best, "mass_within_1": mass}}
-        by_side = {k: np.where(allowed, v, 0) / v[allowed].sum() for k, v in by_side.items()}
     whole = float(np.mean([q["fraction"] for q in sides.values()]))
     if age is not None and trust and measure == "iou_stretch" and np.isfinite(whole):
         looks = level.seems(np.mean(list(shape_only.values()), 0) * allowed, whole, frac, age)
