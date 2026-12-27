@@ -19,8 +19,8 @@ def from_git(root: Path) -> dict | None:
         def git(*a: str) -> str:
             # stdin закрыт: вход сервера читает отдельный поток, и на Windows программа с таким же входом зависла бы
             return subprocess.run(["git", "-C", str(root), "-c", f"safe.directory={root.as_posix()}", *a], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=True).stdout.strip()
-        commit, date = git("log", "-1", "--format=%h %cd", "--date=format:%Y-%m-%d").split()
-        return {"commit": commit[:7], "date": date, "changed": bool(git("status", "--porcelain", "--untracked-files=no", "--", "spinalatlas"))}
+        commit, date = git("log", "-1", "--format=%H %cd", "--date=format:%Y-%m-%d").split()
+        return {"commit": commit[:7], "full_commit": commit, "date": date, "changed": bool(git("status", "--porcelain", "--untracked-files=no", "--", "spinalatlas"))}
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 

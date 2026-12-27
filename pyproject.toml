@@ -47,6 +47,10 @@ spinalatlas = "spinalatlas.cli:main"
 
 [project.entry-points."spinalatlas.tasks"]
 
+[tool.setuptools]
+# Данные перечислены в package-data. Не подмешиваем файлы из старого SOURCES.txt.
+include-package-data = false
+
 [tool.setuptools.dynamic]
 version = { attr = "spinalatlas.__version__" }
 
