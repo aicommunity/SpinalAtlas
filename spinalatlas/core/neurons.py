@@ -102,9 +102,17 @@ def _relabel(lab: np.ndarray, min_area: int) -> np.ndarray:
 
 def centers(lab: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Центры (x, y) и площади объектов."""
-    n = np.bincount(lab.ravel())[1:]
+    xy, n, _ = labeled_centers(lab)
+    return xy, n
+
+
+def labeled_centers(lab: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Центры, площади и исходные номера. В старых масках не все номера представлены."""
+    counts = np.bincount(lab.ravel())
+    ids = np.flatnonzero(counts[1:]) + 1
+    n = counts[ids]
     y, x = np.indices(lab.shape)
-    return np.c_[np.bincount(lab.ravel(), x.ravel())[1:] / n, np.bincount(lab.ravel(), y.ravel())[1:] / n], n
+    return np.c_[np.bincount(lab.ravel(), x.ravel())[ids] / n, np.bincount(lab.ravel(), y.ravel())[ids] / n], n, ids
 
 
 def match(lab: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float = 15.0) -> dict:
@@ -112,11 +120,11 @@ def match(lab: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float = 15
 
     Спорные точки не считаются: найденный на такой точке объект — не ошибка, не найденный — не пропуск.
     """
-    c, _ = centers(lab)
+    c, _, ids = labeled_centers(lab)
     if not len(c) or not len(points):
         return {"tp": 0, "fp": len(c), "fn": int(sure.sum())}
     xy = np.clip(np.round(points).astype(int), 0, np.array(lab.shape[::-1]) - 1)
-    i, j = pairs(c, points, sure, tol, lab[xy[:, 1], xy[:, 0]][None] == np.arange(1, len(c) + 1)[:, None])
+    i, j = pairs(c, points, sure, tol, lab[xy[:, 1], xy[:, 0]][None] == ids[:, None])
     tp = int(sure[j].sum())
     return {"tp": tp, "fp": len(c) - len(i), "fn": int(sure.sum()) - tp}
 

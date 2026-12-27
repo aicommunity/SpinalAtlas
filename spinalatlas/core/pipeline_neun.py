@@ -50,9 +50,12 @@ def load_cells(cfg: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         xy = np.array([[p["x"], p["y"]] for p in q], float).reshape(-1, 2)
         area, source = np.full(len(q), np.nan), np.full(len(q), 2)
     else:
-        z = np.load(io.resolve(cfg["cells"]))
-        xy, area = neurons.centers(z["labels"].astype(np.int32))
-        source = z["source"]
+        with np.load(io.resolve(cfg["cells"])) as z:
+            xy, area, ids = neurons.labeled_centers(z["labels"].astype(np.int32))
+            sources = z["source"]
+            if len(ids) and ids[-1] > len(sources):
+                raise ValueError("в маске нет источника для части клеток, повторите поиск")
+            source = sources[ids - 1]
     if len(xy) < 20:
         raise segment.NotFound(f"нейронов только {len(xy)}: для карты нужно хотя бы 20. Проверьте размер клетки в параметрах поиска или дополните разметку")
     return xy, area, source

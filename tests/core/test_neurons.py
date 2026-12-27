@@ -21,6 +21,24 @@ def test_classic_splits_touching_and_ignores_dendrite():
         assert np.linalg.norm(c - p, axis=1).min() < 5
 
 
+def test_sparse_labels_have_no_phantom_centers_or_shifted_sources(tmp_path):
+    from spinalatlas.core.pipeline_neun import load_cells
+    labels = np.zeros((3, 25), np.int32)
+    ids = np.array([1, 3, *range(5, 23)])
+    labels[:, :len(ids)] = ids
+    source = np.arange(22) % 2
+    path = tmp_path / "cells.npz"
+    np.savez(path, labels=labels, source=source)
+    with np.errstate(divide="raise", invalid="raise"):
+        xy, area, origins = load_cells({"cells": str(path)})
+        counts = neurons.match(labels, np.array([[1, 0]]), np.array([True]), tol=0.1)
+    assert counts == {"tp": 1, "fp": 19, "fn": 0}
+    assert np.array_equal(xy[:, 0], np.arange(20)) and np.all(xy[:, 1] == 1)
+    assert np.all(area == 3) and np.array_equal(origins, source[ids - 1])
+    empty, areas = neurons.centers(np.zeros((2, 2), np.int32))
+    assert empty.shape == (0, 2) and len(areas) == 0
+
+
 def test_match_counts_doubtful_neither_way():
     lab = np.zeros((100, 200), np.int32)
     lab[20:40, 20:40], lab[20:40, 90:110], lab[60:80, 150:170] = 1, 2, 3
