@@ -46,7 +46,7 @@ class Copy:
     def project(self, name: str, **meta) -> str:
         """Проект с этим названием; у готового ничего не меняется: ученик мог его уже поправить."""
         old = next((p for p in self.get("/projects") or [] if p["name"] == name), None)
-        return (old or self.send("POST", "/projects", {"name": name, **meta}))["id"]
+        return (old or self.send("POST", "/projects", {"name": name, "species": "кошка", **meta}))["id"]
 
     def section(self, sample: str, project: str, name: str, **meta) -> dict:
         got = self.find(sample)
@@ -328,7 +328,8 @@ class Series:
     def prepare(c: Copy) -> dict:
         p = c.project("Кошка 9", animal="9", um_per_px=4)
         rows = [(n, c.section(n, p, f"стекло {k}", stain="myelin", um_per_px=4)) for n, k in zip(Series.ORDER, (12, 14, 21, 23, 25, 27, 41, 43))]
-        ids = [i for _, s in rows for i in c.compute(s, candidates=1)]
+        ids = [i for n, s in rows for i in c.compute(s, candidates=1, **({} if n == Series.WRONG else
+                                                                    {"level_from": c.truth(n)["segment"], "level_to": c.truth(n)["segment"]}))]
         c.wait(ids, "Считаю срезы серии")
         for n, s in rows:
             if n != Series.WRONG:
@@ -365,7 +366,7 @@ class Animals:
                 s = c.section(f, p, f"срез {k}", stain="neun", um_per_px=4)
                 if not s["has_points"]:
                     c.send("PUT", f"/sections/{s['id']}/points", {"points": [{"x": q["x"], "y": q["y"]} for q in c.truth(f)["neurons"]], "base": 0})
-                ids += c.compute(s, "neurons-from-points", candidates=1)
+                ids += c.compute(s, "neurons-from-points", candidates=1, level_from=lev, level_to=lev)
                 todo.append((s, lev))
             c.say(f"Рисую срезы: животных {n + 1} из {len(Animals.NAMES)}")
         c.wait(ids, "Считаю срезы четырёх животных")
