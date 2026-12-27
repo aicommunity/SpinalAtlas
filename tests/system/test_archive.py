@@ -249,12 +249,24 @@ def history(c, n):
     s = c.app.state.sections.get(c.sid)
     for i in range(1, n + 1):
         j = {"id": f"{i:016x}", "seq": i, "section": c.sid, "type": "section.myelin", "title": "Карта", "attempt": 1,
-             "params": {"image": s["image"]}, "depends_on": [], "created_at": i, "extra": {}, "result": {}}
+             "params": {"image": s["image"], "specimen": c.app.state.results.specimen(s)}, "depends_on": [], "created_at": i, "extra": {}, "result": {}}
         c.rows.insert(0, j)
         root = c.ws / "runs" / j["id"]
         write_json(root / "result.json", {})
         write_json(root / "contours.geojson", {})
         write_json(root / "inputs.json", {"params": j["params"], "type": j["type"], "program": {"build": ""}, "files": {"image": {"path": s["image"], "sha256": s["sha256"]}}})
+
+
+def test_legacy_job_with_only_an_image_hash_cannot_be_exported_as_verified(source):
+    history(source, 1)
+    job = source.rows[0]
+    path = source.ws / "runs" / job["id"] / "inputs.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["params"].pop("specimen")
+    job["params"].pop("specimen")
+    write_json(path, data)
+    response = source.get(f"{A}/archive", params={"project": source.pid})
+    assert response.status_code == 409 and job["id"] in response.json()["detail"]
 
 
 def test_same_title_different_animals(source, other, tmp_path):
