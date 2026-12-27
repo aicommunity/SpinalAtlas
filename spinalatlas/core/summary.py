@@ -8,7 +8,8 @@ from .regions import A1, ORDER
 from .segments import SEGMENTS
 
 METRICS = {"density": "плотность нейронов, на мм²", "neurons": "нейронов на срезе", "area_mm2": "площадь, мм²", "share": "доля серого вещества"}
-COLUMNS = ("project", "animal", "animal_group", "section", "order", "level", "stain", "region", "region_group", "neurons", "area_mm2", "density_per_mm2", "area_share", "borders_by_human", "job", "build")
+COLUMNS = ("project", "animal", "animal_group", "section", "order", "level", "stain", "region", "region_group", "neurons", "area_mm2", "density_per_mm2", "area_share", "borders_by_human", "job", "build",
+           "measurement_position", "density_status", "sure", "section_assigned", "section_unassigned", "section_outside")
 
 
 def regions(result: dict) -> list[dict]:
@@ -18,7 +19,8 @@ def regions(result: dict) -> list[dict]:
         name = r.get("name") or r.get("region")
         if name in ORDER:
             out.append({"region": name, "group": A1.get(name, ""), "neurons": r.get("neurons"), "area_mm2": r.get("area_mm2"), "share": r.get("area", r.get("area_share")),
-                        "density": r.get("density_per_mm2"), "manual": bool(r.get("manual"))})
+                        "density": r.get("density_per_mm2"), "manual": bool(r.get("manual")), "sure": r.get("sure"),
+                        "measurement_position": result.get("measurement_position"), "density_status": result.get("density_status")})
     return out
 
 
@@ -32,7 +34,9 @@ def table(rows: list[dict]) -> str:
         for r in s["regions"]:
             w.writerow({"project": s["project"], "animal": s["animal"], "animal_group": s["animal_group"], "section": s["name"], "order": blank(s["order"]), "level": s["level"], "stain": s["stain"], "region": r["region"],
                         "region_group": r["group"], "neurons": blank(r["neurons"]), "area_mm2": blank(r["area_mm2"]), "density_per_mm2": blank(r["density"]), "area_share": blank(r["share"]),
-                        "borders_by_human": int(r["manual"]), "job": s["job"], "build": s["build"]})
+                        "borders_by_human": int(r["manual"]), "job": s["job"], "build": s["build"], "measurement_position": r.get("measurement_position"),
+                        "density_status": r.get("density_status"), "sure": blank(r.get("sure")), "section_assigned": s.get("assigned"),
+                        "section_unassigned": s.get("unassigned"), "section_outside": s.get("outside")})
     return "\ufeff" + f.getvalue()  # с меткой кодировки Excel открывает кириллицу сразу
 
 

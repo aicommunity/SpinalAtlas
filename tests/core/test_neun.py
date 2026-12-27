@@ -39,6 +39,20 @@ def test_unassigned_profiles_are_neither_outside_nor_confident():
     assert result["density_status"] == "no_scale" and "density_per_mm2" not in result["regions"][0]
 
 
+def test_nested_geometry_uses_one_area_and_one_primary_assignment():
+    gray = box(0, 0, 10, 10)
+    maps = {"A": pn.partition([{"name": "VII", "polygon": box(-1, -1, 11, 11)}, {"name": "CN", "polygon": box(1, 1, 3, 3)}], gray),
+            "B": [{"name": "VII", "polygon": gray}]}
+    rows = [{"side": "left", "area_px": "30"}]
+    r = pn.measure_profiles(rows, np.array([[2, 2]]), gray, maps, {"A": 0.1, "B": 0.9}, "A", {"um_per_px": 100.0, "min_agreement": 0.7})
+    assert rows[0]["region"] == "CN" and rows[0]["sure"] == 0
+    assert rows[0]["alternative"] == "VII" and rows[0]["assignment"] == "assigned"
+    q = {t["region"]: t for t in r["regions"]}
+    assert q["CN"]["density_per_mm2"] == pytest.approx(25.0)
+    assert q["VII"]["area_share"] == 0.96 and q["VII"]["density_per_mm2"] == 0
+    assert r["candidate_regions"]["B"][0]["density_per_mm2"] == pytest.approx(1.0)
+
+
 def test_vote_and_nested_region():
     v = pn.vote([["VII", "", "IX"], ["VII", "VIII", "VIII"], ["VI", "", "VIII"]], [0.5, 0.3, 0.2])
     assert v[0][:3] == ("VII", pytest.approx(0.8), "VI")

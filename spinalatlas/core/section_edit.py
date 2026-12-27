@@ -17,7 +17,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon, shape
 from shapely.ops import nearest_points, polygonize, unary_union
 
-from . import assign, atlas, io, lamina, measure, regions, report
+from . import atlas, io, lamina, measure, regions, report
 
 GRID = 0.05  # пикселей: до этой точности сводятся общие границы соседних областей
 SIMPLE_MM = 0.008  # упрощение линий для правки
@@ -125,7 +125,8 @@ def _half(side: str, outline: Polygon, regs: list[tuple[str, Polygon]], mm: floa
 def load(geometry: str | Path, numbers: str | Path) -> Base:
     """geometry — contours.geojson расчёта, numbers — его result.json."""
     fs = json.loads(Path(geometry).read_text(encoding="utf-8"))["features"]
-    main = next(iter(json.loads(Path(numbers).read_text(encoding="utf-8"))["candidates"]))
+    result = json.loads(Path(numbers).read_text(encoding="utf-8"))
+    main = result.get("measurement_position") or next(iter(result["candidates"]))
     outline = {f["properties"]["side"]: shape(f["geometry"]) for f in fs if f["properties"]["name"] == "half"}
     if not outline:
         raise NoBorders("этот расчёт сделан прежней сборкой: пересчитайте срез, и границы можно будет править")
@@ -181,7 +182,7 @@ def build(base: Base, lines: list, labels: list) -> dict:
 def run(cfg: dict, out: Path, say) -> dict:
     """Пересчитывает результат по границам человека. Сегмент, контур и нейроны остаются из исходного расчёта."""
     from .pipeline import consensus, feat, turned
-    from .pipeline_neun import OUT, turn, vote
+    from .pipeline_neun import measure_profiles, partition, turn
     say(0.05, "Границы на срезе")
     drawn = json.loads(Path(cfg["borders"]).read_text(encoding="utf-8"))
     base, old = load(cfg["geometry"], cfg["numbers"]), json.loads(Path(cfg["numbers"]).read_text(encoding="utf-8"))
@@ -195,6 +196,10 @@ def run(cfg: dict, out: Path, say) -> dict:
     weights = old.get("weights") or old["candidates"]
     maps = {i: [{**f["properties"], "polygon": shape(f["geometry"])} for f in fs if f["properties"].get("candidate") == i] for i in weights}
     maps[base.main] = made["regions"]
+    if ("neurons" in old) != bool(cfg.get("neurons")):
+        raise NoBorders("таблица нейронов не соответствует исходному расчёту")
+    if cfg.get("neurons"):
+        maps = {i: partition(regs, gray) for i, regs in maps.items()}
 
     say(0.3, "Площади")
     img = turned(io.imread(cfg["image"]), cfg["quarter_turns"])
@@ -218,24 +223,25 @@ def run(cfg: dict, out: Path, say) -> dict:
         say(0.6, "Нейроны")
         with open(cfg["neurons"], encoding="utf-8-sig", newline="") as f:
             rows = list(csv.DictReader(f))
+        if not rows or len(rows) != old["neurons"]:
+            raise NoBorders("число профилей не совпадает с исходным расчётом")
         _, pts = turn(np.zeros((img.shape[1], img.shape[0], 3), np.uint8) if cfg["quarter_turns"] % 2 else np.zeros_like(img), np.array([[float(q["x_px"]), float(q["y_px"])] for q in rows]), cfg["quarter_turns"])
-        for q, (name, p, alt, w) in zip(rows, vote([assign.label_points(maps[i], pts) for i in weights], list(weights.values()), list(weights).index(base.main))):
-            q |= {"region": name, "weight": round(p, 3), "alternative": alt, "alternative_weight": round(w, 3), "group": regions.A1.get(name, name), "sure": int(p >= cfg["min_agreement"])}
+        res |= measure_profiles(rows, pts, gray, maps, weights, base.main, cfg)
+        manual = {r["name"] for r in maps[base.main] if r["origin"] == "manual"}
+        for r in res["regions"]:
+            r.update(name=r["region"], area=r["area_share"], level=regions.level_of(r["region"]), manual=r["region"] in manual)
         with open(out / "neurons.csv", "w", encoding="utf-8-sig", newline="") as f:
             w = csv.DictWriter(f, list(rows[0]))
             w.writeheader()
             w.writerows(rows)
-        inner = [q for q in rows if q["region"] != OUT]
-        for t in table:
-            q = [r for r in rows if r["region"] == t["name"]]
-            t |= {"region": t["name"], "neurons": len(q), "left": sum(r["side"] == "left" for r in q), "right": sum(r["side"] == "right" for r in q), "area_share": t["area"],
-                  "sure": sum(r["sure"] for r in q) / len(q) if q else None}
-        res |= {"neurons": len(rows), "inside": len(inner), "sure_share": sum(r["sure"] for r in inner) / max(1, len(inner))}
-    res |= measure.add(table, "area", gray.area, cfg.get("um_per_px"), "neurons" if cfg.get("neurons") else None)
+    else:
+        res |= measure.add(table, "area", gray.area, cfg.get("um_per_px"))
 
     say(0.85, "Отчёт")
-    keep = [f for f in fs if f["properties"].get("candidate") != base.main]
-    keep += [feat(q["polygon"], name=q["name"], level=regions.level_of(q["name"]), origin=q["origin"], side=q["side"], candidate=base.main, weight=weights[base.main]) for q in made["regions"]]
+    changed = maps if cfg.get("neurons") else {base.main: made["regions"]}
+    keep = [f for f in fs if f["properties"].get("candidate") not in changed]
+    keep += [feat(q["polygon"], name=q["name"], level=regions.level_of(q["name"]), origin=q["origin"], side=q["side"], candidate=i, weight=weights[i])
+             for i, regs in changed.items() for q in regs]
     keep += [feat(LineString(b["line"]), name="border", side=b["side"], origin=b["origin"], **({"author": drawn.get("author"), "at": drawn.get("updated_at")} if b["origin"] == "manual" else {})) for b in made["borders"]]
     turns = cfg["quarter_turns"]
     (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px повёрнутого снимка" if turns else "px", "quarter_turns": turns, "features": keep}, ensure_ascii=False), encoding="utf-8")

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from shapely.geometry import shape
 
-from spinalatlas.core import io, measure, pipeline, segment, synthetic
+from spinalatlas.core import io, measure, pipeline, section_edit, segment, synthetic
 from spinalatlas.core.paths import init_workspace, use_workspace
 
 LEVEL = {"fraction_log_sd": 0.25, "min_mass": 0.5}
@@ -140,7 +140,7 @@ def test_chosen_variant_makes_the_map(ws, stain):
     extra = {}
     if stain == "neun":
         (ws / "p.json").write_text(json.dumps({"points": [{"x": q["x"], "y": q["y"], "sure": True} for q in truth["neurons"]]}), encoding="utf-8")
-        extra = {"points": str(ws / "p.json"), "quarter_turns": 0, "notes": []}
+        extra = {"points": str(ws / "p.json"), "quarter_turns": 0, "notes": [], "um_per_px": 4.0}
     free, _ = run(ws, "free", image="images/a.png", stain=stain, candidates=3, **extra)
     other = list(free["candidates"])[1]
     got, out = run(ws, "own", image="images/a.png", stain=stain, candidates=3, position=other, **extra)
@@ -150,6 +150,45 @@ def test_chosen_variant_makes_the_map(ws, stain):
     assert {r[name]: r[size] for r in got["regions"]} == {r[name]: r[size] for r in only["regions"]}  # метки — только из выбранного варианта
     assert got["sure_share"] < 1  # но видно, где остальные с ним не согласны
     assert "выбрал человек" in (out / "report.html").read_text(encoding="utf-8")
+    if stain == "neun":
+        def measurements(table):
+            return {r["region"]: (r["neurons"], r["area_share"], r["area_mm2"], r["density_per_mm2"]) for r in table}
+
+        assert measurements(got["regions"]) == measurements(only["regions"])
+        assert measurements(free["candidate_regions"][other]) == measurements(only["regions"])
+        assert got["measurement_position"] == other
+        assert "Разброс по позициям" in (out / "report.html").read_text(encoding="utf-8")
+        verify_measurements(got, out)
+        base = section_edit.load(out / "contours.geojson", out / "result.json")
+        drawn = section_edit.drawing(base)
+        drawn["labels"] = [["IV", *label[1:]] if label[0] == "III" else label for label in drawn["labels"]]
+        (ws / "edit.json").write_text(json.dumps(drawn), encoding="utf-8")
+        edited = ws / "runs" / "edited"
+        edited.mkdir()
+        cfg = {"id": "edited", "base": "own", "image": "images/a.png", "geometry": out / "contours.geojson",
+               "numbers": out / "result.json", "neurons": out / "neurons.csv", "borders": ws / "edit.json",
+               "quarter_turns": 0, "um_per_px": 4.0, "min_agreement": 0.7}
+        after = section_edit.run(cfg, edited, pipeline.silent)["result"]
+        verify_measurements(after, edited)
+        assert after["measurement_position"] == other and "III" not in measurements(after["regions"])
+        assert next(q for q in after["regions"] if q["region"] == "IV")["manual"]
+        assert "Разброс по позициям" in (edited / "report.html").read_text(encoding="utf-8")
+
+
+def verify_measurements(result, out):
+    features = json.loads((out / "contours.geojson").read_text(encoding="utf-8"))["features"]
+    with open(out / "neurons.csv", encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert {q["measurement_position"] for q in rows} == {result["measurement_position"]}
+    for state in ("assigned", "outside", "unassigned"):
+        assert sum(q["assignment"] == state for q in rows) == result[state]
+    assert result["assigned"] + result["outside"] + result["unassigned"] == len(rows)
+    assert result["assigned"] == sum(t["neurons"] for t in result["regions"])
+    for t in result["regions"]:
+        pixels = sum(shape(f["geometry"]).area for f in features
+                     if f["properties"].get("candidate") == result["measurement_position"] and f["properties"]["name"] == t["region"])
+        assert t["area_mm2"] == pytest.approx(measure.mm2(pixels, result["um_per_px"]))
+        assert t["neurons"] == sum(q["region"] == t["region"] for q in rows)
 
 
 @pytest.mark.parametrize("turns", [0, 1, 2, 3])

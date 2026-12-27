@@ -98,6 +98,16 @@ def test_results_of_both_stains_become_the_same_rows():
     assert a["share"] == b[0]["share"] == 0.2 and a["neurons"] is None and len(b) == 1
 
 
+def test_summary_exports_measurement_position_and_profile_status():
+    result = {"measurement_position": "L5_M", "density_status": "no_scale",
+              "regions": [{"region": "VII", "neurons": 0, "area_share": 0.2, "sure": None}]}
+    s = section("L5", regions=summary.regions(result), assigned=0, unassigned=1, outside=20)
+    row, = csv.DictReader(stdio.StringIO(summary.table([s]).lstrip("\ufeff")))
+    assert row["measurement_position"] == "L5_M" and row["density_status"] == "no_scale"
+    assert row["neurons"] == row["section_assigned"] == "0" and row["sure"] == row["density_per_mm2"] == ""
+    assert row["section_unassigned"] == "1" and row["section_outside"] == "20"
+
+
 def test_scale_is_read_only_from_a_microscope(tmp_path):
     import tifffile
     img = np.zeros((20, 30), np.uint8)

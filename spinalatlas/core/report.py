@@ -181,6 +181,35 @@ th{{font-weight:600;font-size:14px}}td i{{display:inline-block;width:14px;height
     return str(p)
 
 
+def candidate_measurements(res: dict) -> str:
+    """По каждой позиции — свой счёт и своя площадь. Пропущенная область отличается от нулевого счёта."""
+    main = res["measurement_position"]
+    scaled = "gray_mm2" in res
+    intro = (f"<p>Подсчёт и площадь взяты по одной карте ({escape(pos_name(main))}). "
+             "Веса вариантов используются для оценки согласия меток.</p>")
+    if not scaled:
+        intro += "<p>Масштаб неизвестен. Площадь в мм² и плотность не рассчитаны.</p>"
+    if not res["candidate_regions"]:
+        return intro
+    tables = {main: res["regions"], **res["candidate_regions"]}
+    columns = {i: {q["region"]: q for q in rows} for i, rows in tables.items()}
+    head = "".join(f"<th>{escape(pos_name(i))}" for i in columns)
+    units = "профили / площадь в мм² / плотность на мм²" if scaled else "профили / доля серого вещества"
+    body = []
+    for name in dict.fromkeys(n for col in columns.values() for n in col):
+        cells = []
+        for col in columns.values():
+            if name not in col:
+                cells.append("<td>—")
+                continue
+            q = col[name]
+            size = f"{ru(q['area_mm2'], 4)} / {ru(q['density_per_mm2'], 1)}" if scaled else f"{ru(100 * q['area_share'], 2)} %"
+            cells.append(f"<td>{q['neurons']} / {size}")
+        body.append(f"<tr><td>{escape(name)}{''.join(cells)}")
+    return (intro + f"<h2>Разброс по позициям</h2><p>Первой показана основная карта. В ячейках {units}. "
+            f"Прочерк означает отсутствие области на карте.</p><div style='overflow:auto'><table><tr><th>Область{head}{''.join(body)}</table></div>")
+
+
 def edited(out, cfg, res, img, gray, made) -> str:
     """Отчёт карты, границы которой правил человек: видно, что провёл он, а что перенесла программа."""
     z = 1100 / img.shape[1]
@@ -196,7 +225,10 @@ def edited(out, cfg, res, img, gray, made) -> str:
     x0, y0, x1, y1 = (int(t * z) for t in gray.bounds)
     v = v[max(0, y0 - 15):y1 + 15, max(0, x0 - 15):x1 + 15]
     pct = lambda t: "—" if t is None else f"{100 * t:.0f} %"
-    mm, cells, m = "gray_mm2" in res, any("neurons" in r for r in res["regions"]), res["manual"]
+    mm, cells, m = "gray_mm2" in res, "neurons" in res, res["manual"]
+    details = (f"<p>Учтено {res['neurons']} профилей. К областям отнесено {res['assigned']}, без области внутри серого вещества "
+               f"{res['unassigned']}, вне контура {res['outside']}. Доля уверенных среди отнесённых — {pct(res['sure_share'])}.</p>"
+               + candidate_measurements(res)) if cells else ""
     rows = "".join(f"<tr><td><i style='background:{COLORS[r['name']]}'></i>{r['name']}{' — ' + FULL[r['name']] if r['name'] in FULL else ''}<td>{'правил человек' if r['manual'] else 'программа'}<td>{100 * r['area']:.1f} %"
                    + (f"<td>{ru(r['area_mm2'], 3)}" if mm else "") + (f"<td>{r['neurons']}" if cells else "") + (f"<td>{ru(r['density_per_mm2'], 0)}" if mm and cells else "") + f"<td>{pct(r['sure'])}" for r in res["regions"])
     L = res["level"]
@@ -208,6 +240,7 @@ th{{font-size:14px}}td i{{display:inline-block;width:14px;height:14px;margin-rig
 <p class="lead">Границы правил человек: {escape(m['author'] or 'имя не указано')}. Вручную проведено {pct(m['share'])} длины границ, остальные перенесены из атласа программой.</p>
 {told(res)}<figure>{_img(v, 'Карта пластин с правкой границ')}<figcaption>Толстые линии провёл человек, тонкие перенесены из атласа. Зелёная линия — край серого вещества.</figcaption></figure>
 <h2>Области</h2><table><tr><th>Область<th>Границы<th>Доля серого вещества{'<th>Площадь, мм²' if mm else ''}{'<th>Нейронов' if cells else ''}{'<th>Плотность, на мм²' if mm and cells else ''}<th>Согласны варианты программы{rows}</table>
+{details}
 <h2>Ограничения</h2><ul><li>Сегмент ({'не определён, ближе всего ' if L['refused'] else ''}{L['best_segment']}), контур{' и нейроны' if cells else ''} взяты из исходного расчёта {escape(m['base'])}.<li>Правка отражает суждение того, кто её сделал. Программа проверяет только то, что области замкнуты и подписаны.<li>Границы, которых человек не касался, по-прежнему предположение программы: они перенесены из атласа по форме контура.</ul></html>"""
     p = out / "report.html"
     p.write_text(html, encoding="utf-8")
