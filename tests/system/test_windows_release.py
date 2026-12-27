@@ -59,15 +59,26 @@ def test_inference_requires_localized_nonempty_labels():
 @pytest.mark.parametrize("profile", ["cpu", "cuda"])
 def test_model_loading_and_inference_are_separate(monkeypatch, profile):
     from spinalatlas.core import nets
+    from spinalatlas.tasks import get
+    defaults = get("cells.segment").params(image="images/check.png")
     labels = np.zeros((256, 256), np.int32)
     labels[29:32, 29:32] = 1
     steps = {}
     device = SimpleNamespace(type=profile)
-    model = SimpleNamespace(net=SimpleNamespace(parameters=lambda: iter([SimpleNamespace(device=device)])),
-                            eval=lambda *args, **kw: [labels])
+
+    def evaluate(*args, **kwargs):
+        assert kwargs["diameter"] == defaults.cellpose_size
+        assert kwargs["cellprob_threshold"] == defaults.cellpose_prob
+        return [labels]
+
+    def stardist(tile, size, prob, weights):
+        assert (size, prob) == (defaults.stardist_size, defaults.stardist_prob)
+        return labels
+
+    model = SimpleNamespace(net=SimpleNamespace(parameters=lambda: iter([SimpleNamespace(device=device, dtype="test")])), eval=evaluate)
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True, get_device_name=lambda d: "test")))
     monkeypatch.setitem(sys.modules, "cellpose", SimpleNamespace(models=SimpleNamespace(CellposeModel=lambda **kw: model)))
-    monkeypatch.setattr(nets, "stardist", lambda *args: labels)
+    monkeypatch.setattr(nets, "stardist", stardist)
     monkeypatch.setattr(nets, "find_model", lambda name: name)
     monkeypatch.setattr(runtime_validation, "sample", lambda: (None, [[30, 30]]))
 

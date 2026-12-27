@@ -113,7 +113,8 @@ def check_networks(profile, check):
     from spinalatlas.tasks import get
     tile, centers = sample()
     q = get("cells.segment").params(image="images/check.png")
-    check("расчёт StarDist", lambda: {"device": "cpu", **predictions(nets.stardist(tile, 20, q.stardist_prob, nets.find_model("stardist")), centers)})
+    check("расчёт StarDist", lambda: {"device": "cpu", "diameter": q.stardist_size,
+                                      **predictions(nets.stardist(tile, q.stardist_size, q.stardist_prob, nets.find_model("stardist")), centers)})
     model = None
 
     def load():
@@ -121,14 +122,15 @@ def check_networks(profile, check):
         if profile == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("PyTorch не видит видеокарту")
         model = models.CellposeModel(gpu=profile == "cuda", pretrained_model=str(nets.find_model("cellpose")))
-        device = next(model.net.parameters()).device
+        parameter = next(model.net.parameters())
+        device = parameter.device
         if device.type != profile:
             raise RuntimeError(f"Cellpose загружена на {device} вместо {profile}")
-        return {"device": str(device), "hardware": torch.cuda.get_device_name(device) if profile == "cuda" else "CPU"}
+        return {"device": str(device), "dtype": str(parameter.dtype), "hardware": torch.cuda.get_device_name(device) if profile == "cuda" else "CPU"}
 
     def infer():
-        labels = model.eval(tile, diameter=20, cellprob_threshold=q.cellpose_prob, batch_size=4)[0]
-        return {"device": str(next(model.net.parameters()).device), **predictions(labels, centers)}
+        labels = model.eval(tile, diameter=q.cellpose_size, cellprob_threshold=q.cellpose_prob, batch_size=4)[0]
+        return {"device": str(next(model.net.parameters()).device), "diameter": q.cellpose_size, **predictions(labels, centers)}
 
     if check("загрузка Cellpose", load):
         check("расчёт Cellpose", infer)
