@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   lease_id TEXT, lease_until REAL, worker_id TEXT, worker_name TEXT, cancel INTEGER NOT NULL DEFAULT 0,
   progress REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT '', error TEXT, exit_code INTEGER, result TEXT, extra TEXT NOT NULL DEFAULT '{}');
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state, priority, seq);
+CREATE TABLE IF NOT EXISTS imports (operation TEXT PRIMARY KEY, receipt TEXT);
 CREATE TABLE IF NOT EXISTS workers (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, caps TEXT NOT NULL, info TEXT NOT NULL, remote INTEGER NOT NULL,
   token_id TEXT, first_seen REAL NOT NULL, last_seen REAL NOT NULL);
@@ -199,7 +200,13 @@ class Queue:
                             int(it.get("priority") or 0), state, json.dumps(deps), group, it.get("section"), created_by, now, task.max_attempts, task.timeout_s, json.dumps(it.get("extra") or {}, ensure_ascii=False)))
         return [self.job(i) for i in ids]
 
-    def adopt(self, items: list[dict]) -> list[str]:
+    def resolve_import(self, operation: str) -> bool:
+        """Есть квитанция — перенесено. Иначе запомним отмену, в том числе для запоздалого запроса."""
+        with self._tx() as db:
+            db.execute("INSERT OR IGNORE INTO imports(operation) VALUES (?)", (operation,))
+            return db.execute("SELECT receipt FROM imports WHERE operation=?", (operation,)).fetchone()[0] is not None
+
+    def adopt(self, items: list[dict], operation: str | None = None) -> list[str]:
         """Записывает готовые расчёты, принесённые архивом. Их файлы уже лежат в runs. Известные не трогает."""
         rows = []
         for it in items:
@@ -212,17 +219,29 @@ class Queue:
                 raise QueueError(f"расчёт «{it.get('title')}» не подходит этой сборке: {str(e)[:300]}", 422) from e
         now = self.clock()
         with self._tx() as db:
+            if operation:
+                previous = db.execute("SELECT receipt FROM imports WHERE operation=?", (operation,)).fetchone()
+                if previous:
+                    if previous[0] is None or json.loads(previous[0]) != [it["id"] for it in items]:
+                        raise QueueError("эта операция переноса отменена или уже занята", 409)
+                    return json.loads(previous[0])
             known = {r[0] for r in db.execute("SELECT id FROM jobs")}
             seq = (db.execute("SELECT MAX(seq) FROM jobs").fetchone()[0] or 0) + 1
             new = [r for r in rows if r[0]["id"] not in known]
+            if operation and len(new) != len(items):
+                raise QueueError("номер расчёта уже занят, проверьте историю заданий", 409)
             known |= {r[0]["id"] for r in new}
             for n, (it, task, params) in enumerate(new):
                 deps = [d for d in it.get("depends_on") or [] if d in known]
+                if operation and len(deps) != len(it.get("depends_on") or []):
+                    raise QueueError("в очереди нет исходного расчёта", 409)
                 db.execute("INSERT INTO jobs (id,seq,type,title,params,needs,local_only,priority,state,depends_on,section,created_by,created_at,started_at,finished_at,attempt,max_attempts,timeout_s,worker_name,progress,result,extra)"
                            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            (it["id"], seq + n, task.name, str(it["title"])[:200], params.model_dump_json(), json.dumps(task.needs), int(not task.remote), 0, DONE, json.dumps(deps), it.get("section"),
                             str(it["created_by"]), float(it.get("created_at") or now), it.get("started_at"), float(it.get("finished_at") or now), int(it.get("attempt") or 1), task.max_attempts, task.timeout_s,
                             it.get("worker_name"), 1.0, json.dumps(it.get("result"), ensure_ascii=False), json.dumps(it.get("extra") or {}, ensure_ascii=False)))
+            if operation:
+                db.execute("INSERT INTO imports VALUES (?,?)", (operation, json.dumps([it["id"] for it in items])))
         return [it["id"] for it, _, _ in new]
 
     # --- вычислители ---

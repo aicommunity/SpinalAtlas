@@ -32,6 +32,7 @@ from .results import Results
 from .routes import access, archive, atlas, auth, jobs, pairing, projects, sections, series, sources, system, trash
 from .sections import SectionError, Sections
 from .sources import Sources
+from .transfer import Transfer
 
 log = logging.getLogger("spinalatlas.server")
 
@@ -86,6 +87,8 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     st.projects, st.seen = Projects(Path(workspace), st.sections), None  # seen — последнее обращение с другого компьютера
     st.results = Results(Path(workspace), st.sections, st.projects)
     st.sources = Sources(Path(workspace))
+    st.transfer = Transfer(st)
+    app.middleware("http")(st.transfer.guard)
     if settings.auth_required and (note := st.accounts.bootstrap()):
         log.warning("создан администратор, пароль для первого входа — в файле %s", note)
 

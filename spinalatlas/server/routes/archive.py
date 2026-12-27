@@ -62,7 +62,7 @@ async def export(request: Request, project: list[str] = Query([], max_length=500
 
 
 @router.post("/archive", status_code=201)
-async def load(request: Request, file: UploadFile = File(...), user: dict = Depends(researcher)):
+async def load(request: Request, file: UploadFile = File(...), preview: bool = False, user: dict = Depends(researcher)):
     """Загружает архив. Отчёт говорит, что появилось, что уже было и что оставлено как есть."""
     st = request.app.state
     folder = st.workspace / "state" / "uploads"
@@ -72,13 +72,8 @@ async def load(request: Request, file: UploadFile = File(...), user: dict = Depe
         with open(tmp, "wb") as f:
             while block := await file.read(1 << 20):
                 await run_in_threadpool(f.write, block)
-        report, rows = await run_in_threadpool(archive.unpack, st, tmp, user["name"])
-        if rows:
-            try:
-                await st.queue.call("POST", "/jobs/adopt", {"jobs": rows})
-            except HTTPException:
-                await run_in_threadpool(archive.forget, st, rows)
-                raise
-        return report
+        with tempfile.TemporaryDirectory(dir=folder) as work:
+            data = await run_in_threadpool(archive.unpack, tmp, Path(work))
+            return await st.transfer.apply(data, user["name"], preview)
     finally:
         tmp.unlink(missing_ok=True)

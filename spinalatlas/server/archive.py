@@ -10,7 +10,6 @@ import json
 import re
 import shutil
 import time
-import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -178,21 +177,14 @@ class Unpacked:
         return d
 
 
-def unpack(st, archive: Path, author: str) -> tuple[dict, list[dict]]:
-    """Переносит срезы, разметку и файлы расчётов. Возвращает отчёт и расчёты, которые остаётся записать в очередь."""
-    tmp = st.workspace / "state" / "uploads" / f"import-{uuid.uuid4().hex[:8]}"
-    tmp.mkdir(parents=True)
+def unpack(archive: Path, folder: Path) -> Unpacked:
     try:
-        a = Unpacked(archive, tmp)
-        try:
-            return _place(st, a, author)
-        except (KeyError, TypeError, ValidationError) as e:
-            raise SectionError(f"описание в архиве неполное: {type(e).__name__}: {str(e)[:200]}", 422) from e
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        return Unpacked(archive, folder)
+    except (KeyError, TypeError, ValueError, AttributeError, zipfile.BadZipFile) as e:
+        raise SectionError(f"архив повреждён или неполон: {str(e)[:200]}", 422) from e
 
 
-def _place(st, a: Unpacked, author: str) -> tuple[dict, list[dict]]:
+def place(st, a: Unpacked, author: str) -> tuple[dict, list[dict]]:
     out: dict = {"about": str(a.m.get("about") or ""), "projects": [], "sections": [], "jobs": 0, "known_jobs": 0, "atlas": [], "notes": []}
     present = {s["sha256"]: s for s in st.sections.all()}
     where: dict[str, str] = {}  # срез в архиве → срез здесь
@@ -285,7 +277,7 @@ def _runs(st, a: Unpacked, where: dict[str, str], author: str, out: dict) -> lis
             out["notes"].append(f"расчёт «{j['title']}» пропущен: такой вид расчёта не переносится")
             continue
         to = st.workspace / "runs" / j["id"]
-        if to.exists():
+        if (st.existing / "runs" / j["id"]).exists():
             out["known_jobs"] += 1
             continue
         work = st.workspace / "runs" / ".work" / f"import-{j['id']}"
@@ -312,9 +304,3 @@ def _runs(st, a: Unpacked, where: dict[str, str], author: str, out: dict) -> lis
                      "extra": {**(j.get("extra") or {}), "imported": {"by": author, "at": time.time(), "from": str(j.get("created_by") or "")}}})
     out["jobs"] = len(rows)
     return sorted(rows, key=lambda r: r["created_at"] or 0)
-
-
-def forget(st, rows: list[dict]) -> None:
-    """Очередь расчёты не приняла: их файлы не нужны."""
-    for r in rows:
-        shutil.rmtree(st.workspace / "runs" / r["id"], ignore_errors=True)

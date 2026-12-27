@@ -209,6 +209,58 @@ def test_adoption_failure_leaves_no_changes(source, other):
     assert len(other.app.state.projects.all()) == len(other.app.state.sections.all()) == len(other.rows) == 1
 
 
+@pytest.mark.parametrize("committed", [True, False])
+def test_lost_response_and_restart(source, other, committed):
+    history(source, 1)
+    data = export(source)
+    receipts = {}
+
+    async def lost(method, path, body=None, params=None):
+        if path == "/jobs/adopt" and committed:
+            receipts[body["operation"]] = body["jobs"]
+        raise HTTPException(503, "связь прервана")
+
+    other.app.state.queue.call = lost
+    assert load(other, data).status_code == 503
+    assert not other.app.state.projects.all() and not other.app.state.sections.all()
+    with TestClient(create_app(other.ws, Settings(orchestrator_port=1))) as restarted:
+        async def recovery(method, path, body=None, params=None):
+            if path.startswith("/imports/"):
+                return path.split("/")[2] in receipts
+            if path == "/jobs/adopt":
+                receipts[body["operation"]] = body["jobs"]
+                return [j["id"] for j in body["jobs"]]
+            return {} if path == "/sections" else []
+
+        restarted.app.state.queue.call = recovery
+        assert len(restarted.get(f"{A}/sections").json()) == int(committed)
+        assert load(restarted, data).status_code == 201
+        assert len(receipts) == len(restarted.app.state.sections.all()) == 1
+        assert (other.ws / "runs" / source.rows[0]["id"] / "result.json").is_file()
+
+
+def test_restart_completes_interrupted_publication(source, other, monkeypatch):
+    history(source, 1)
+    data = export(source)
+
+    def interrupt(op, committed):
+        assert committed
+        stage = other.ws / "state" / "imports" / op["operation"]
+        first = next(stage.glob("projects/*/project.json"))
+        dst = other.ws / first.relative_to(stage)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        first.replace(dst)
+        raise HTTPException(503, "прервано после публикации первого файла")
+
+    monkeypatch.setattr(other.app.state.transfer, "_finish", interrupt)
+    assert load(other, data).status_code == 503
+    with TestClient(create_app(other.ws, Settings(orchestrator_port=1))) as restarted:
+        restarted.app.state.queue.call = other.app.state.queue.call
+        assert len(restarted.get(f"{A}/sections").json()) == len(restarted.app.state.projects.all()) == 1
+        assert not (other.ws / "state" / "imports" / "current.json").exists()
+        assert len(other.rows) == 1 and load(restarted, data).json()["known_jobs"] == 1
+
+
 @pytest.mark.parametrize("n", [0, 1, 500, 501])
 def test_all_history_pages(source, n, monkeypatch):
     history(source, n)

@@ -29,6 +29,22 @@ def one(q, **kw):
     return q.submit([{"type": "system.selftest", "params": {"seconds": 0}, **kw}], "тест")[0]
 
 
+def test_import_commit_and_cancel_are_mutually_exclusive(q):
+    item = {"id": "0"*16, "type": "system.selftest", "title": "тест", "params": {"seconds": 0}, "created_by": "тест"}
+    (q.runs / item["id"]).mkdir()
+    assert not q.resolve_import("aborted")
+    with pytest.raises(QueueError):
+        q.adopt([item], "aborted")
+    assert not q.jobs()
+    assert q.adopt([item], "published") == [item["id"]]
+    assert q.resolve_import("published")
+    assert q.adopt([item], "published") == [item["id"]]
+    assert len(q.jobs()) == 1
+    with pytest.raises(QueueError):
+        q.adopt([item], "another")
+    assert not q.resolve_import("another")
+
+
 def test_result_appears_only_when_job_is_finished(q):
     j = one(q)
     got = q.lease("worker-local", [])

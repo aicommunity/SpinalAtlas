@@ -149,8 +149,12 @@ def create_app(workspace: Path) -> FastAPI:
         return q.submit([i.model_dump() for i in body.items], body.created_by)
 
     @app.post("/jobs/adopt", dependencies=[Depends(full)], status_code=201)
-    def adopt(body: dict[str, list[dict[str, Any]]]):
-        return q.adopt(body.get("jobs") or [])
+    def adopt(body: dict[str, Any]):
+        return q.adopt(body.get("jobs") or [], body.get("operation"))
+
+    @app.post("/imports/{operation}/resolve", dependencies=[Depends(full)])
+    def resolve_import(operation: str):
+        return q.resolve_import(operation)
 
     @app.get("/jobs/{job_id}", dependencies=[Depends(full)])
     def job(job_id: str):
