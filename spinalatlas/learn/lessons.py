@@ -51,6 +51,8 @@ class Copy:
 
     def section(self, sample: str, project: str, name: str, **meta) -> dict:
         got = self.find(sample)
+        if got and got["project"] != project:
+            raise Trouble(f"Учебный снимок {sample}.png уже находится в другом проекте. Сначала верните его в исходный проект.")
         if got is None:
             p = samples.sample(self.root, f"{sample}.png")
             r = self.http.post("/sections", files={"file": (f"{sample}.png", p.read_bytes())}, data={"meta": json.dumps({"name": name, "project": project, **meta})})
@@ -339,15 +341,18 @@ class Conclude:
 
 @lesson("m9_series", "{series}")
 class Series:
-    ORDER = tuple(f"cat9-{n}" for n in range(1, 9))
+    ORDER = tuple(samples.SERIES)
     WRONG = "cat9-4"
 
     @staticmethod
     def prepare(c: Copy) -> dict:
         p = c.project("Кошка 9", animal="9", um_per_px=4)
         rows = [(n, c.section(n, p, f"стекло {k}", stain="myelin", um_per_px=4)) for n, k in zip(Series.ORDER, (12, 14, 21, 23, 25, 27, 41, 43))]
-        ids = [i for n, s in rows for i in c.compute(s, candidates=1, **({} if n == Series.WRONG else
-                                                                    {"level_from": c.truth(n)["segment"], "level_to": c.truth(n)["segment"]}))]
+        ids = []
+        for n, s in rows:
+            # В учебном протоколе стекла 23 указан отдел, у остальных известен точный сегмент.
+            low, high = ("T1", "T13") if n == Series.WRONG else (c.truth(n)["segment"],) * 2
+            ids.extend(c.compute(s, candidates=1, level_from=low, level_to=high))
         c.wait(ids, "Считаю срезы серии")
         for n, s in rows:
             if n != Series.WRONG:
@@ -361,7 +366,7 @@ class Series:
         now = [q["section"] for q in (r or {}).get("rows", [])]
         want = [(c.find(n) or {}).get("id") for n in Series.ORDER]
         j, e = c.last(s), c.get(f"/sections/{s['id']}")["conclusion"] if s else None
-        fixed = j and j["result"].get("limit") and near(j["result"]["level"], "T3", 1)
+        fixed = j and j["result"].get("limit") == [j["result"]["level"]] * 2 and near(j["result"]["level"], "T3", 1)
         return [line(len(now) == 8, "Все восемь срезов в серии.", f"В серии {len(now)} срезов из 8."),
                 line(now == want, "Порядок верный: от головы к хвосту.", "Порядок пока неверный. Номера стёкол растут от головы к хвосту."),
                 line(fixed, "Срез со стекла 23 пересчитан с сегментом из серии.", "Стекло 23: ответ по одному срезу не согласуется с соседями. Нажмите у него «Пересчитать как…»."),

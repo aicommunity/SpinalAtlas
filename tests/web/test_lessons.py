@@ -61,7 +61,9 @@ class Learner:
         page.goto(f"{self.url}/learn/{uid}")
         page.get_by_role("button", name=re.compile("Начать урок|Пройти ещё раз")).click()
         self.dock = page.locator(".dock")
-        expect(self.dock.get_by_role("heading", name=UNITS[uid]["title"])).to_be_visible(timeout=SLOW)
+        # Подготовка этих уроков включает восемь расчётов. Copy.wait даёт серии до 240 секунд.
+        preparation = 240_000 if uid in ("m9_series", "m10_animals") else SLOW
+        expect(self.dock.get_by_role("heading", name=UNITS[uid]["title"])).to_be_visible(timeout=preparation)
         expect(page.locator(".training-bar")).to_be_visible()
         self.main = page.locator("main")
 
@@ -103,10 +105,8 @@ class Learner:
         self.main.get_by_role("link", name="Открыть карту", exact=True).last.click(timeout=SLOW)
         expect(self.p.locator(".verdict")).to_be_visible(timeout=SLOW)
 
-    def accept(self, level=None):
+    def accept(self):
         self.button("Принять карту").click()
-        if level:
-            self.main.get_by_label("Окончательный сегмент").select_option(level)
         self.button("Принять карту").click()
         expect(self.p.locator(".conclusion")).to_contain_text("Отозвать")
 
@@ -378,8 +378,14 @@ def test_m9_series(page, base):
     w.button("Добавить все, по названиям").click()
     row = w.main.get_by_role("row", name=re.compile("стекло 23"))
     expect(w.main.locator("table tbody tr")).to_have_count(8)
-    row.get_by_role("button", name=re.compile("^Пересчитать как")).click()
-    expect(row).to_contain_text("задан человеком", timeout=SLOW)
+    recount = row.get_by_role("button", name=re.compile("^Пересчитать как"))
+    expected = recount.inner_text().split()[-1]
+    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/again")) as started:
+        recount.click()
+    job = started.value.json()["id"]
+    result = wait(lambda: (q := w.api(f"/jobs/{job}"))["state"] == "done" and q["result"], 90)
+    assert result["limit"] == [expected, expected] and result["level"] == expected
+    expect(recount).to_have_count(0, timeout=SLOW)
     shot(page, "lesson_series")
     row.get_by_role("link", name="стекло 23").click()
     w.accept()
@@ -508,7 +514,8 @@ def test_m14_final(page, base):
     d.get_by_role("button", name="Загрузить снимки").click()
     expect(d).to_have_count(0)
     project = page.url
-    for n, level in ((1, "C8"), (2, "L5"), (3, "L4")):
+    # Урок допускает соседний сегмент. Принять можно лишь сегмент рассчитанной карты.
+    for n, allowed in ((1, "C7|C8|T1"), (2, "L[456]"), (3, "L[345]")):
         page.goto(project)
         w.main.locator(".tile", has_text=f"final-{n}").first.click()
         if n == 2:
@@ -518,12 +525,13 @@ def test_m14_final(page, base):
             expect(w.dialog()).to_have_count(0)
         if n == 3:
             w.main.get_by_role("link", name="Контуры", exact=True).click()
-            expect(page.locator(".canvas svg image")).to_be_visible()
+            expect(page.locator(".canvas svg image")).to_be_visible(timeout=SLOW)
             w.draw(ring_of(w.truth("final-3")))
             w.save()
             w.main.get_by_role("link", name="Назад", exact=True).click()
         w.compute()
-        w.accept(level)
+        w.accept()
+        expect(page.locator(".conclusion")).to_contain_text(re.compile(rf"сегмент ({allowed})\b"))
     page.goto(f"{project}/summary")
     with page.expect_download():
         w.main.get_by_role("link", name="Скачать таблицу").click()

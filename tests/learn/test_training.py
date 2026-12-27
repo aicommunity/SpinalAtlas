@@ -217,6 +217,13 @@ def test_difficulties_are_where_the_lessons_say(tmp_path):
     assert len(samples.truth(tmp_path, "cat6-1.png")["seam"]) > 25
 
 
+def test_series_never_reuses_another_animals_slide(tmp_path):
+    # Ранее восьмой снимок серии и срез А урока 4 были одинаковыми, в общей копии в серию попадало семь срезов.
+    own = [scene for name, scene in samples.SCENES.items() if not name.startswith("training-")]
+    assert io.sha256(samples.sample(tmp_path, f"{Series.ORDER[-1]}.png")) != io.sha256(samples.sample(tmp_path, "cat4-1.png"))
+    assert len(own) == len(set(own))
+
+
 def test_help_covers_the_program(client):
     rows = client.get("/api/v1/help").json()
     assert len(rows) >= 15 and all(len(a["text"]) > 200 and a["title"] for a in rows) and len({a["id"] for a in rows}) == len(rows)
