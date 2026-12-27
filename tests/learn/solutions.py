@@ -1,6 +1,6 @@
 """Верные решения заданий: только для проверки курса, ученику не поставляются."""
-P1 = [("""    # ШАГ 1. Загрузите снимок str(image): название NAME, окраска myelin, масштаб 4 мкм на пиксель
-    ...""", """    run("section", "add", str(image), "--name", NAME, "--stain", "myelin", "--um-per-px", "4")"""),
+P1 = [("""    # ШАГ 1. Загрузите str(image) в проект PROJECT, название NAME, окраска myelin, масштаб 4 мкм на пиксель
+    ...""", """    run("section", "add", str(image), "--project", PROJECT, "--name", NAME, "--stain", "myelin", "--um-per-px", "4")"""),
       ('output = ""', 'output = run("section", "process", section[1], "--pipeline", "myelin", "--wait")'),
       ("""# ШАГ 3. Скачайте результат задания job[1] в папку out
 ...""", """run("job", "download", job[1], "out")""")]

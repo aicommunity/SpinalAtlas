@@ -28,9 +28,11 @@ def test_console_lesson(system, api):
     """Команды урока работают в учебной копии: в настоящих проектах следов не остаётся."""
     s = run(api, "p1_console")
     assert s["code"] != 0 and "допишите шаг 1" in s["text"]
+    assert "--species кошка" in s["text"]
     edit(api, "p1_console", *FILES["p1_console"])
     s = run(api, "p1_console")
     assert s["code"] == 0, s["text"]
+    assert "--project " in s["text"]
     r = check(api, "p1_console")
     assert r["passed"], r["lines"]
     assert api.get("/api/v1/sections").json() == []

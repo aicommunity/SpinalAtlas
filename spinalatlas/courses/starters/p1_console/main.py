@@ -23,8 +23,16 @@ def run(*words: str, ok: bool = True) -> str:
 image = Path("section.png").resolve()
 io.imwrite(image, synthetic.section("L4_M", "myelin", seed=40)[0])
 
+# Для карты по кошачьему атласу нужен явно указанный вид животного.
+project = re.search(r"^(\S+)\s+Кошка из консоли\s", run("project", "list"), re.M)
+if not project:
+    project = re.search(r"^проект (\S+)", run("project", "add", "Кошка из консоли", "--species", "кошка", "--age", "adult"), re.M)
+if not project:
+    sys.exit("не удалось определить номер учебного проекта")
+PROJECT = project[1]
+
 if NAME not in run("section", "list"):  # при повторном запуске снимок уже загружен
-    # ШАГ 1. Загрузите снимок str(image): название NAME, окраска myelin, масштаб 4 мкм на пиксель
+    # ШАГ 1. Загрузите str(image) в проект PROJECT, название NAME, окраска myelin, масштаб 4 мкм на пиксель
     ...
 
 section = re.search(rf"^(\S+)\s+{NAME}", run("section", "list"), re.M)
