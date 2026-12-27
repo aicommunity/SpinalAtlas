@@ -8,6 +8,17 @@ from spinalatlas.core import pipeline, register
 GM = Polygon([(0, 0.25), (0.5, 0.5), (0.7, 1.3), (1.2, 1.4), (1.5, 1.2), (1.1, 0.4), (1.3, -0.6), (1.0, -1.2), (0.6, -1.1), (0.4, -0.3), (0, -0.2)]).buffer(0.05).intersection(Polygon([(0, -9), (9, -9), (9, 9), (0, 9)]))
 
 
+def test_registration_report_has_deterministic_region_order(tmp_path, monkeypatch):
+    from spinalatlas.core import evalreg
+    atlas = evalreg.atlas.load()
+    pair = {key: atlas[key] for key in ("L4_M", "L4_C")}
+    monkeypatch.setattr(evalreg.atlas, "load", lambda: pair)
+    metrics = evalreg.evaluate({"seed": 1, "strengths": []}, tmp_path)
+    for prefix in ("A1 ", "A2-A3 ", "весь атлас, L3-L7, "):
+        names = [name for name in metrics if name.startswith(prefix)]
+        assert len(names) >= 2 and names == sorted(names)
+
+
 def test_known_affine_is_recovered_inside():
     f = lambda q: np.c_[90 * q[:, 0], 8 * q[:, 0] + 105 * q[:, 1] + 3]
     target = Polygon(f(np.array(GM.segmentize(0.02).exterior.coords)))

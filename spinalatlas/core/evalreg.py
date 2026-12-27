@@ -71,10 +71,10 @@ def evaluate(cfg: dict, run) -> dict:
             got = regions.warp(ra, t)
             for store, names in ((a1 if main else {}, regions.A1.get), (lam if main else {}, lambda n: n if n != "?" else None)):
                 x, y = regions.group(got, names), regions.group(rb, names)
-                for k in set(x) & set(y):
+                for k in sorted(x.keys() & y.keys()):
                     store.setdefault(k, []).append(regions.dice(x[k], y[k]))
             x, y = regions.group(got, regions.A1.get), regions.group(rb, regions.A1.get)
-            for k in set(x) & set(y):
+            for k in sorted(x.keys() & y.keys()):
                 whole.setdefault((region_of(dst), k), []).append(regions.dice(x[k], y[k]))
             rows.append({"from": src, "to": dst, "main": main, **register.quality(t, ga, gb)})
     io.write_json(run / "pairs.json", rows)
