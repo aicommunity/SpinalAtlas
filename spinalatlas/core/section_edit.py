@@ -190,9 +190,10 @@ def _local_edit(original: list[dict], before: list[dict], after: list[dict]) -> 
     for a in before:
         for b in after:
             if a["side"] == b["side"] and a["name"] != b["name"]:
-                patch = a["polygon"].intersection(b["polygon"])
-                if patch.area > 1e-9:
-                    changes.setdefault((a["side"], a["name"]), []).append((b["name"], patch))
+                # Осколки меньше ячейки сетки возникают при округлении нетронутой границы.
+                for patch in _polygons(a["polygon"].intersection(b["polygon"])):
+                    if patch.area >= GRID ** 2:
+                        changes.setdefault((a["side"], a["name"]), []).append((b["name"], patch))
     remaining = {(r["side"], r["name"]) for r in after}
     pieces: dict[tuple[str, str], list] = {}
     touched = set()
@@ -205,7 +206,7 @@ def _local_edit(original: list[dict], before: list[dict], after: list[dict]) -> 
             patches = [(patches[0][0], p)]
         for new, patch in patches:
             moved = p.intersection(patch)
-            if moved.area > 1e-9:
+            if moved.area >= GRID ** 2:
                 pieces.setdefault((side, new), []).extend(_polygons(moved))
                 touched.update((key, (side, new)))
                 p = p.difference(patch)

@@ -117,3 +117,13 @@ def test_neun_border_only_moves_the_swept_area(tmp_path):
     assert got["III"].union(got["IV"]).symmetric_difference(initial["III"].union(initial["IV"])).area < 1e-8
     assert got["III"].intersection(got["IV"]).area == 0
     assert {q["name"] for q in edited["regions"] if q["origin"] == "manual"} == {"III", "IV"}
+
+
+def test_neun_rounding_sliver_is_not_a_manual_border():
+    def drawing(x):
+        return [{"name": "V", "side": "left", "polygon": box(0, 0, x, 20)},
+                {"name": "VI", "side": "left", "polygon": box(x, 0, 60, 20)}]
+    original = drawing(30)
+    edited = section_edit._local_edit(original, drawing(30), drawing(30 + 1e-7))
+    assert {q["origin"] for q in edited} == {"atlas"}
+    assert areas(edited) == areas(original)
