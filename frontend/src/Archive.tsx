@@ -25,10 +25,16 @@ export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone:
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<Report>();
-  const load = async () => {
+  const [preview, setPreview] = useState<Report>();
+  const load = async (input: File | undefined, check = false) => {
+    if (check) { setFile(input); setPreview(undefined); }
+    if (!input) return;
     setBusy(true);
-    const form = new FormData(); form.append('file', file!);
-    try { setReport(await call<Report>('POST', '/archive', form)); onDone(); } catch (e) { fail(e); } finally { setBusy(false); }
+    const form = new FormData(); form.append('file', input);
+    try {
+      if (check) setPreview(await call<Report>('POST', '/archive?preview=true', form));
+      else { setReport(await call<Report>('POST', '/archive', form)); onDone(); }
+    } catch (e) { fail(e); } finally { setBusy(false); }
   };
   if (report) {
     const count = (s: string) => report.sections.filter((q) => q.state === s).length, marked = report.sections.filter((q) => q.state === 'known' && q.marks.length).length, taken = report.atlas.filter((q) => q.state === 'taken').length;
@@ -38,6 +44,14 @@ export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone:
       {report.about && <p className="note">{report.about}</p>}{report.projects.length > 0 && <><h3>{t('nav.projects')}</h3><ul className="plain">{report.projects.map((p) => <li key={p.id}><Link to={`/projects/${p.id}`} onClick={onClose}>{p.name}</Link> <span className="hint">{t(`archive.project.${p.state}` as Key)}</span></li>)}</ul></>}
       <ul>{(lines.length ? lines : [t('archive.nothing')]).map((x) => <li key={x}>{x}</li>)}</ul>{report.notes.length > 0 && <div className="warning">{report.notes.join('\n')}</div>}</Dialog>;
   }
-  return <Dialog title={t('archive.import')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" disabled={!file || busy} onClick={() => void load()}>{t(busy ? 'archive.loading' : 'archive.load')}</Button></>}>
-    <p>{t('archive.importAbout')}</p><label className="field"><span className="field-label">{t('archive.file')}</span><input type="file" accept=".zip" onChange={(e) => setFile(e.target.files?.[0])} /></label></Dialog>;
+  return <Dialog title={t('archive.import')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" disabled={!preview || busy} onClick={() => void load(file)}>{t(busy ? preview ? 'archive.loading' : 'archive.checking' : 'archive.load')}</Button></>}>
+    <p>{t('archive.importAbout')}</p><label className="field"><span className="field-label">{t('archive.file')}</span><input type="file" disabled={busy} accept=".zip" onChange={(e) => void load(e.target.files?.[0], true)} /></label>
+    {preview && <section aria-live="polite">
+      <h3>{t('archive.preview')}</h3>
+      {preview.about && <p className="note">{preview.about}</p>}
+      <ul>{preview.projects.map((p) => <li key={p.id}>{p.name} <span className="hint">{t(`archive.project.${p.state}` as Key)}</span></li>)}</ul>
+      <p>{t('archive.changes', { sections: preview.sections.filter((s) => s.state === 'new').length, jobs: preview.jobs, edits: preview.sections.filter((s) => s.state === 'known' && s.marks.length).length, atlas: preview.atlas.filter((p) => p.state === 'taken').length })}</p>
+      <p>{t('archive.duplicates', { sections: preview.sections.filter((s) => s.state === 'known').length, jobs: preview.known_jobs })}</p>
+      {preview.notes.length > 0 && <div className="warning">{preview.notes.join('\n')}</div>}
+    </section>}</Dialog>;
 }
