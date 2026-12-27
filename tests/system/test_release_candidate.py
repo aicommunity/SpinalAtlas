@@ -1,5 +1,8 @@
 """Контроль ложного успеха сборки на крошечных вымышленных файлах."""
 import importlib
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -83,3 +86,25 @@ def test_missing_notice_fails(release, tmp_path):
     (tmp_path / "THIRD_PARTY_NOTICES.md").write_text("SpinalAtlas", encoding="utf-8")
     with pytest.raises(ValueError):
         release.check_notices(tmp_path, [])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell")
+def test_vm_file_verification_is_not_a_pass_for_installer(release, tmp_path):
+    folder = tmp_path / "комплект"
+    folder.mkdir()
+    item = folder / "test.bin"
+    item.write_bytes(b"ok")
+    release.write_report(folder, {"version": "0.0.1", "commit": "a" * 40, "variants": ["client", "lite", "full"]})
+    for changed in (False, True):
+        if changed:
+            item.write_bytes(b"no")
+        evidence = tmp_path / f"result-{changed}"
+        # Windows PowerShell 5.1 не должен загружать модули pwsh 7 из родительского процесса.
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+        proc = subprocess.run(["powershell.exe", "-NoProfile", "-File", BUILD.parent / "tests/vm_check.ps1",
+                               "-Bundle", folder, "-Evidence", evidence, "-Case", "Verify"], env=env, capture_output=True)
+        path, = evidence.glob("*/case.json")
+        case = json.loads(path.read_text(encoding="utf-8-sig"))
+        assert bool(proc.returncode) == changed
+        assert case["status"] == ("failed" if changed else "files-only")
+        assert case["steps"] == []

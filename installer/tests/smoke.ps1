@@ -4,7 +4,7 @@
 #>
 param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][ValidateSet('client','cpu','cuda')][string]$Profile,
       [string]$Scratch = "$env:TEMP\sa_setup", [string]$Source, [switch]$Keep, [switch]$NoRepair,
-      [string]$EvidenceDirectory)
+      [string]$EvidenceDirectory, [switch]$CheckMaps)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $root = Join-Path $Scratch ('t' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
@@ -58,6 +58,14 @@ if ($EvidenceDirectory) {
     Copy-Item -LiteralPath (Join-Path $program 'install.log') -Destination $EvidenceDirectory
 }
 $validation.checks | ForEach-Object { Write-Output "  + $($_.name): $($_.detail) ($($_.seconds) с)" }
+if ($CheckMaps) {
+    if ($Profile -eq 'client' -or -not $EvidenceDirectory) { throw 'Для расчётов укажите cpu или cuda и -EvidenceDirectory.' }
+    $models = Join-Path $first.runtime_dir 'assets\models'
+    & $first.python_exe -I -X utf8 (Join-Path $PSScriptRoot 'installed_segment.py') --models $models --profile $Profile --out (Join-Path $EvidenceDirectory 'segment')
+    if ($LASTEXITCODE) { throw 'Не прошло штатное задание cells.segment' }
+    & $first.python_exe -I -X utf8 (Join-Path $PSScriptRoot 'installed_maps.py') --out (Join-Path $EvidenceDirectory 'maps')
+    if ($LASTEXITCODE) { throw 'Не получены контрольные карты' }
+}
 
 $a = Launch
 Check ((Invoke-RestMethod "$($a.info.url)/api/v1/health").service -eq 'spinalatlas') "отвечает $($a.info.url)"

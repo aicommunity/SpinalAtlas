@@ -35,6 +35,17 @@ def test_upgrade_checks_old_and_unverified_versions():
         assert token in source
 
 
+def test_installed_map_preserves_coordinates_and_counts():
+    from installer.tests.installed_maps import check_positions
+    counts = {"assigned": 2, "unassigned": 1, "outside": 0}
+    points = np.array([[10, 10], [20, 20], [30, 30]])
+    check_positions(points, points, counts)
+    with pytest.raises(ValueError):
+        check_positions(points, points + 1, counts)
+    with pytest.raises(ValueError):
+        check_positions(points, points, counts | {"outside": 1})
+
+
 def test_inference_requires_localized_nonempty_labels():
     labels = np.zeros((256, 256), np.int32)
     with pytest.raises(RuntimeError):
