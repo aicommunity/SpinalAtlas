@@ -42,7 +42,15 @@
 
 ## Таблица итогов
 
-«Скачать таблицу» в «Итогах» даёт по строке на каждую область каждого принятого среза: `project`, `animal`, `animal_group`, `section`, `order`, `level`, `stain`, `region`, `region_group`, `neurons`, `area_mm2`, `density_per_mm2`, `area_share`, `borders_by_human`, `job`, `build`. Пустая ячейка означает «неизвестно», а не ноль.
+«Скачать таблицу» в «Итогах» даёт по строке на каждую область каждого принятого среза: `project`, `animal`, `animal_group`, `section`, `order`, `level`, `stain`, `region`, `region_group`, `neurons`, `area_mm2`, `density_per_mm2`, `area_share`, `borders_by_human`, `job`, `build`. Пустая ячейка означает отсутствие измерения. Ноль означает измеренное отсутствие профилей.
+
+| Дополнительные столбцы | Что они означают |
+|---|---|
+| `measurement_position`, `density_status`, `sure` | Геометрия, для которой измерены назначения и площади, доступность плотности и доля уверенных назначений |
+| `section_assigned`, `section_unassigned`, `section_outside`, `section_unassigned_area_share` | Итоги по целому срезу, включая долю площади без подписи. Эти значения повторяются в строках областей, суммировать их по строкам нельзя |
+| `project_uid`, `section_uid`, `image_sha256`, `atlas_sha256` | Постоянные идентификаторы и отпечатки изображения и встроенной геометрии с калибровкой. Индивидуальные правки перечислены в `inputs.json` задания |
+| `source_snapshot`, `conclusion_revision` | Отпечаток локального наложения и номер версии заключения |
+| `age_source`, `age_group` | Откуда взята поправка для миелина (`project`, `parameter`, `unknown`) и применённая группа. Для NeuN используется `not_applied` |
 
 ## Нейроны
 

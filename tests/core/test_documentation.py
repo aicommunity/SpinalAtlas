@@ -18,7 +18,7 @@ def links(text):
 
 
 def test_repository_links_resolve():
-    pages = [ROOT / "CONTRIBUTING.md", *build.HERE.rglob("*.md"), *build.HELP.glob("*.md")]
+    pages = [ROOT / "CONTRIBUTING.md", *ROOT.glob("RELEASE*.md"), *build.HERE.rglob("*.md"), *build.HELP.glob("*.md")]
     missing = []
     for page in pages:
         body = markdown.markdown(page.read_text(encoding="utf-8"), extensions=["tables", "fenced_code"])
