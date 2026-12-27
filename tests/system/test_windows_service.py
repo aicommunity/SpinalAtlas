@@ -61,6 +61,14 @@ def test_no_blind_uninstall_or_workspace_shutdown():
     assert '"down"' not in (shared / "TrayControl.cs").read_text(encoding="utf-8")
 
 
+def test_explicit_dir_never_falls_back_to_registered_copy():
+    analysis = Path(__file__).resolve().parents[2] / "installer/windows/Setup/Analysis.cs"
+    text = analysis.read_text(encoding="utf-8")
+    explicit = text.index("if (!string.IsNullOrWhiteSpace(preferredInstallDir))")
+    # Не найден /dir: даже команда uninstall не должна перейти к зарегистрированной копии.
+    assert text.index("LoadExisting(preferredInstallDir)", explicit) < text.index("RegistryHive.CurrentUser", explicit)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="требуется .NET Framework")
 def test_installer_matches_python_task_and_recovers_interrupted_switch(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[2] / "installer"

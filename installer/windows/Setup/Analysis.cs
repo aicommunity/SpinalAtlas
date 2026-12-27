@@ -158,6 +158,13 @@ namespace SpinalAtlas.Setup
 
         static void FindExisting(SystemReport r, string preferredInstallDir, string arpKeyName, Action<string> log)
         {
+            // /dir ограничивает и поиск, и удаление. Если папка пуста, другая копия нас не интересует.
+            if (!string.IsNullOrWhiteSpace(preferredInstallDir))
+            {
+                var existing = LoadExisting(preferredInstallDir);
+                if (existing != null) SetExisting(r, existing, log);
+                return;
+            }
             var keyNames = new List<string> { InstallRecord.DefaultArpKeyName };
             if (Uninstaller.IsValidArpKeyName(arpKeyName) &&
                 !keyNames.Contains(arpKeyName, StringComparer.OrdinalIgnoreCase)) keyNames.Add(arpKeyName);
@@ -188,10 +195,8 @@ namespace SpinalAtlas.Setup
             }
 
             // Старые или повреждённые записи «Программы и компоненты» могли исчезнуть
-            // (например, после сбоя удаления). В стандартных каталогах и указанной через
-            // /dir папке проверяем целостный install.json этой установки.
+            // (например, после сбоя удаления). В стандартных каталогах проверяем install.json.
             var candidates = new List<string>();
-            if (!string.IsNullOrWhiteSpace(preferredInstallDir)) candidates.Add(preferredInstallDir);
             candidates.Add(InstallPlan.DefaultProgramDir(false));
             candidates.Add(InstallPlan.DefaultProgramDir(true));
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -201,20 +206,6 @@ namespace SpinalAtlas.Setup
                 string full;
                 try { full = Path.GetFullPath(dir); } catch (Exception) { continue; }
                 if (seen.Add(full)) orderedCandidates.Add(full);
-            }
-
-            // Если задана папка /dir, в ней может находиться другая установка, чем та,
-            // которая зарегистрирована для текущего пользователя. Сопоставляем записи
-            // с выбранным каталогом до применения стандартного приоритета.
-            // Если пользователь указал /dir, сначала проверяем именно эту папку:
-            // запись реестра, затем маркер. Другая копия не должна блокировать её обновление.
-            if (!string.IsNullOrWhiteSpace(preferredInstallDir) && orderedCandidates.Count > 0)
-            {
-                string preferred = orderedCandidates[0];
-                var match = registered.FirstOrDefault(x => Engine.SameDirectory(x.ProgramDir, preferred));
-                if (match != null) { SetExisting(r, match, log); return; }
-                var rec = LoadExisting(preferred);
-                if (rec != null) { SetExisting(r, rec, log); return; }
             }
 
             // Без явного /dir приоритет у зарегистрированной установки; это предотвращает
