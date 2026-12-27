@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sys
-import tomllib
 from pathlib import Path, PurePosixPath, PureWindowsPath
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = ROOT / "installer"
-CACHE = INSTALLER / ".cache"  # скачанное, не в git
-WORK = CACHE / "work"
+CACHE = Path(os.environ.get("SPINALATLAS_BUILD_CACHE") or INSTALLER / ".cache").resolve()
 DIST = INSTALLER / "dist"  # готовые установщики, не в git
 ARTIFACT_CACHE = CACHE / "artifacts"
 

@@ -11,8 +11,10 @@ from pathlib import Path
 def check(root: Path) -> None:
     base = root / "installer"
     scripts = base / "tests"
-    required = [root / "docs/build.py", base / "payload.toml", root / "spinalatlas/resources/models.json"]
-    required += [base / "build" / f"{name}.py" for name in ("version", "probe", "runtime_validation", "make_notices", "make_icon", "make_payload", "fetch", "locks")]
+    required = [root / "docs/build.py", base / "payload.toml", root / "spinalatlas/resources/models.json",
+                root / "frontend/public/icon.svg", root / "LICENSE", root / "THIRD_PARTY_NOTICES.md", base / "build/requirements.txt"]
+    required += [base / "build" / f"{name}.py" for name in ("candidate", "common", "build", "version", "probe", "runtime_validation",
+                                                          "make_notices", "make_icon", "make_payload", "fetch", "locks")]
     required += [base / "locks" / f"{name}.lock" for name in ("cpu", "client", "cuda")]
     required += [scripts / f"{name}.ps1" for name in ("smoke", "upgrade_smoke", "action_policy_smoke", "full_offline_smoke", "vcredist_smoke")]
     for name in ("Launcher", "Setup"):

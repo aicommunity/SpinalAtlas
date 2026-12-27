@@ -1,58 +1,75 @@
 # Выпуск версии
 
-## Перед выпуском
+## Подготовка кандидата
 
-1. Все тесты проходят, проверки качества дают прежние числа или изменение описано.
-2. Версия верна в `spinalatlas/__init__.py` и `CITATION.cff`. До первого выпуска в PyPI это 0.0.1; сборки с одним номером различаются датой и коммитом (`spinalatlas --version`).
-3. Интерфейс собран: `npx vite build`.
-4. Документация собирается: `python docs/build.py папка`. Битая ссылка остановит сборку.
-
-## Пакет pip
-
-```bash
-rm -rf build dist
-python -m build
-python -m twine check dist/*
-python -m twine upload dist/*
-```
-
-Тест `tests/core/test_package.py` проверяет, что в пакет вошло всё нужное и не попало ничего закрытого.
-
-## Установщики Windows
-
-Собираются на Windows x64 с Python 3.13 и Visual Studio (или Build Tools) с .NET Framework 4.7.2:
+1. Сверьте версию в `spinalatlas/__init__.py` и `CITATION.cff`. Сборки 0.0.1 различаются датой и коммитом.
+2. Соберите интерфейс по инструкции разработчика. Сравните результат со встроенными файлами, запустите проверки качества и тесты. В протоколе укажите изменения контрольных чисел и пропущенные испытания.
+3. Зафиксируйте все изменения в Git. Для сборки используйте чистую рабочую копию этого коммита, Windows x64, CPython 3.13 x64 и Visual Studio или Build Tools с .NET Framework 4.7.2. Выполните команды из корня проекта в PowerShell.
 
 ```powershell
-python -m pip install -r installer\build\requirements.txt
-python installer\build\locks.py client --refresh
-python installer\build\locks.py cpu --refresh
-python installer\build\locks.py cuda --refresh
-python installer\build\build.py
+py -3.13 -m venv .venv-release
+$python = (Resolve-Path .venv-release\Scripts\python.exe).Path
+& $python -m pip install -r installer\build\requirements.txt
+& $python installer\build\preflight.py
 ```
 
-`--refresh` нужен только при смене версий пакетов: он скачивает около 3 ГБ и переписывает списки с контрольными суммами. Обычная сборка берёт готовое из `installer\.cache`.
+Проверка читает проекты C#, проверяет вызываемые файлы и разбирает сценарии Windows PowerShell. Если любой шаг вернул ненулевой код, устраните причину перед продолжением.
 
-Проверка собранного установщика не трогает реестр и меню «Пуск»:
+### Зависимости установщиков
+
+Папка загрузок по умолчанию — `installer/.cache`. Для отдельной папки задайте `$env:SPINALATLAS_BUILD_CACHE` до загрузки и используйте то же значение до конца сборки. Обычная сборка сохраняет опубликованные версии и SHA-256 в `installer/locks/*.lock`. Проверьте уже заполненный кэш или восстановите его по этим спискам. При первом запуске нужны несколько гигабайт свободного места и доступ к источникам пакетов.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\tests\smoke.ps1 -Setup installer\dist\0.0.1\SpinalAtlasSetup-0.0.1-x64-client.exe -Profile client
+foreach ($profileName in 'client','cpu','cuda') {
+    & $python installer\build\locks.py $profileName
+    if ($LASTEXITCODE) {
+        & $python installer\build\locks.py $profileName --restore
+        if ($LASTEXITCODE) { throw "Ошибка восстановления $profileName" }
+    }
+}
+& $python installer\build\build.py
 ```
 
-Она ставит программу в отдельную папку, запускает, ставит поверх, удаляет и проверяет, что данные остались.
+Ключ `--refresh` применяют только для отдельного обновления зависимостей по файлам `.in`. Просмотрите изменения версий, уведомлений и контрольных сумм и сохраните их отдельным коммитом до подготовки кандидата.
 
-Обновление поверх прежней сборки проверяется отдельно: срез и результат должны остаться, пересчёт — дать те же числа.
+### Проверка комплекта
+
+Сценарий собирает sdist из отдельной копии файлов Git, затем wheel из sdist в подготовленной среде. Этот же wheel входит в каждый установщик. Сценарий проверяет документацию, файлы лицензий, состав пакетов и встроенные манифесты EXE. Он записывает комплект в новый каталог `installer/dist/<версия>-<коммит>-<время>-<суффикс>`. Предыдущие сборки остаются на месте. Передача имён вариантов в `build.py` даёт частичную сборку для разработки.
+
+`build-report.json` содержит полный коммит, списки зависимостей, сведения о весах сетей, SHA-256 манифестов EXE, размеры и суммы файлов. `SHA256SUMS.txt` охватывает отчёт, wheel, sdist, EXE и BIN. Скопируйте путь из строки «Результат» в команду проверки. Сохраняйте журналы и протоколы вне этого каталога.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\tests\upgrade_smoke.ps1 -Old прежний-full.exe -New installer\dist\0.0.1\SpinalAtlasSetup-0.0.1-x64-full.exe -Profile cpu
+$bundle = (Resolve-Path 'ПУТЬ_ИЗ_СТРОКИ_РЕЗУЛЬТАТ').Path
+& $python installer\build\candidate.py $bundle
+if ($LASTEXITCODE) { throw 'Комплект не прошёл проверку' }
+$report = Get-Content "$bundle\build-report.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+$wheel = Join-Path $bundle $report.wheel.file
+$sdist = Join-Path $bundle "spinalatlas-$($report.version).tar.gz"
+python -m twine check $wheel $sdist
 ```
 
-### Как устроен установщик
+Для `twine check` нужен отдельный Python с Twine. Перед публикацией проверьте установку обоих архивов в чистых окружениях, состав открытых данных и весь диапазон изменений по `tools/check_open.py`. Команды подготовки кандидата ничего не публикуют.
 
-- `installer/windows/Setup` — мастер и установка, `Launcher` — значок возле часов и ярлыки. C#, .NET Framework 4.7.2: он уже есть в Windows 10.
-- Каждая версия ставится в новую папку `r\<время>`. Установщик проверяет её расчётом и только потом переключает `install.json`. При сбое всё возвращается назад.
-- `payload.toml` и `locks/*.lock` закрепляют каждый файл контрольной суммой.
+## Приёмка Windows
 
-Код перенесён из SmarTrain и VirtualComputer.
+Выполняйте испытания в чистых виртуальных машинах или на выделенных компьютерах. Сценарии создают временные папки программы, данных, конфигурации и ярлыков. Параметр `/noarp` исключает регистрацию временной программы в списке установленных. Сам установщик может устанавливать системные компоненты и использовать кэш Windows. Отдельно проверяйте работу без сети с отключённым сетевым адаптером. Сохраните вывод, код возврата и отчёт проверки установленной программы для каждого сочетания.
+
+```powershell
+$prefix = Join-Path $bundle "SpinalAtlasSetup-$($report.version)-x64"
+$evidence = Join-Path $env:TEMP ("SpinalAtlas-" + [guid]::NewGuid().ToString('N'))
+powershell.exe -NoProfile -File installer\tests\action_policy_smoke.ps1 -SetupPath "$prefix-lite.exe" -ScratchDirectory $evidence
+powershell.exe -NoProfile -File installer\tests\vcredist_smoke.ps1 -SetupPath "$prefix-lite.exe" -ScratchDirectory $evidence
+powershell.exe -NoProfile -File installer\tests\smoke.ps1 -Setup "$prefix-client.exe" -Profile client -EvidenceDirectory "$evidence\client"
+powershell.exe -NoProfile -File installer\tests\full_offline_smoke.ps1 -SetupPath "$prefix-full.exe" -FullBundleDirectory $bundle -ScratchDirectory $evidence -Profile cpu
+powershell.exe -NoProfile -File installer\tests\upgrade_smoke.ps1 -Old 'ПРЕЖНИЙ_FULL.EXE' -New "$prefix-full.exe" -Profile cpu -Keep
+```
+
+- Повторите `smoke.ps1` для Lite с сетью и для Full без сети, в каждом случае для client, cpu и cuda. CUDA требует совместимой видеокарты NVIDIA. Клиенту дополнительно нужна проверка подключения ко второму компьютеру. Для каждого прохода задавайте отдельный `-EvidenceDirectory`.
+- Для Full повторите `full_offline_smoke.ps1` с `-Profile cuda`. Во время проверки пропущенной части сценарий создаёт неполную копию BIN. Сохраните место для второй копии комплекта. Проверьте отказ восстановления, запуск прежнего экземпляра и сохранность данных.
+- Отчёт `runtime-validation.json` раздельно показывает загрузку Cellpose и вывод сетей на фрагменте синтетического NeuN. StarDist работает на CPU. Для Cellpose проверяется устройство параметров. Минимальный технический критерий — от одной клетки до удвоенного числа нарисованных клеток, хотя бы один центр не далее 12 пикселей от эталонного. Он выявляет пустой или несвязанный вывод. Оценка точности на реальных срезах требует отдельного исследования. Проверьте также полные расчёты миелина и NeuN до итоговой карты.
+- Для `upgrade_smoke.ps1` используйте прежние Full версии 0.1.0 и ранней 0.0.1 с соответствующими BIN. Проверьте повторную установку, прерывание переключения и возврат. Программа использует журнал в `.install-switch` для восстановления при следующем запуске установки. Сверьте снимки, правки, связи, заключения и числа до и после. Старый расчёт без подтверждённых входов остаётся в истории.
+- В отдельной ВМ поставьте рядом обычную и временную копии. Для пользовательской и общей установки проверьте задания входа и загрузки компьютера, именованные вычислители, остановленное задание и работающий значок. Сохраните XML и состояния заданий. Обновите временную копию, прервите переключение, восстановите, затем удалите её. Для основной копии XML, состояние и файлы данных должны сохраниться. Удаление с явным `/dir` для пустой папки не должно затрагивать соседнюю копию.
+- Запишите результаты для каждого проверенного сочетания. До решения о публикации сохраните рабочую предыдущую поставку. Непроверенные варианты требуют отдельной приёмки.
 
 ## Что нельзя класть в репозиторий
 

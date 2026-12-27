@@ -1,15 +1,14 @@
 """Закреплённые пакеты Windows x64, CPython 3.13: списки с контрольными суммами и папки с колёсами.
 
-    python installer/build/locks.py client|cpu|cuda [--refresh]
+    python installer/build/locks.py client|cpu|cuda [--restore | --refresh]
 
-Без --refresh только проверяет, что папка совпадает со списком. По lock_profiles.py из SmarTrain.
+Без ключей только проверяет папку. --restore загружает строго по списку, --refresh обновляет сам список.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,9 +52,9 @@ def verify(profile: str) -> list[Path]:
     files = sorted((WHEELHOUSE / profile).glob("*.whl"), key=lambda p: p.name.casefold())
     with ThreadPoolExecutor(8) as pool:
         got = {"{}=={}".format(*identity(p)): h for p, h in zip(files, pool.map(sha256, files))}
-    if got != want:
+    if got != want or len(files) != len(want):
         diff = sorted(k for k in {*got, *want} if got.get(k) != want.get(k))
-        raise ValueError(f"папка колёс {profile} не совпадает со списком: {diff}. Нужен --refresh")
+        raise ValueError(f"папка колёс {profile} не совпадает со списком: {diff}. Нужен --restore")
     return files
 
 
@@ -95,7 +94,15 @@ def official_url(path: Path, index: str | None) -> str:
     raise FileNotFoundError(f"издатель не публикует {path.name}")
 
 
-def refresh(profile: str) -> list[Path]:
+def download_command(profile: str, new: Path, *, refresh: bool) -> list[str]:
+    index = PROFILES[profile]
+    requirements = LOCKS / f"{profile}.in" if refresh else lock_path(profile)
+    return [sys.executable, "-E", "-s", "-m", "pip", "download", "--only-binary=:all:", "--disable-pip-version-check", "--progress-bar", "off",
+            "--index-url", "https://pypi.org/simple", *(["--extra-index-url", index] if index else []), "--dest", str(new),
+            *([] if refresh else ["--require-hashes", "--no-deps"]), "-r", str(requirements)]
+
+
+def download(profile: str, *, refresh: bool) -> list[Path]:
     if sys.version_info[:2] != (3, 13) or sys.platform != "win32":
         raise RuntimeError("списки обновляются на CPython 3.13 x64 Windows")
     index = PROFILES[profile]
@@ -103,19 +110,28 @@ def refresh(profile: str) -> list[Path]:
     with tempfile.TemporaryDirectory(prefix=f"{profile}-", dir=CACHE) as t:
         new = Path(t) / "wheels"
         new.mkdir()
-        cmd = [sys.executable, "-E", "-s", "-m", "pip", "download", "--only-binary=:all:", "--disable-pip-version-check", "--progress-bar", "off",
-               "--index-url", "https://pypi.org/simple", *(["--extra-index-url", index] if index else []), "--dest", str(new), "-r", str(LOCKS / f"{profile}.in")]
+        cmd = download_command(profile, new, refresh=refresh)
         env = {k: v for k, v in os.environ.items() if not k.startswith("PIP_")}
         if subprocess.run(cmd, env=env).returncode:
             raise RuntimeError(f"pip не собрал профиль {profile}")
         wheels = sorted(new.glob("*.whl"), key=lambda p: p.name.casefold())
+        if not refresh and (len(wheels) != len(read_lock(profile)) or {"==".join(identity(w)): sha256(w) for w in wheels} != read_lock(profile)):
+            raise RuntimeError(f"загруженные колёса не соответствуют {profile}.lock")
         with ThreadPoolExecutor(12) as pool:
             urls = dict(zip((w.name for w in wheels), pool.map(lambda w: official_url(w, index), wheels)))
         rows = [f"{'=='.join(identity(w))} --hash=sha256:{sha256(w)}" for w in wheels]
         (new / "urls.json").write_text(json.dumps(urls, indent=1, sort_keys=True), encoding="utf-8")
-        shutil.rmtree(WHEELHOUSE / profile, ignore_errors=True)
-        shutil.move(str(new), str(WHEELHOUSE / profile))
-    lock_path(profile).write_text("# Создано installer/build/locks.py --refresh, вручную не править.\n" + "\n".join(rows) + "\n", encoding="utf-8", newline="\n")
+        target, previous = WHEELHOUSE / profile, Path(t) / "previous"
+        if target.exists():
+            target.rename(previous)
+        try:
+            new.rename(target)
+        except OSError:
+            if previous.exists():
+                previous.rename(target)
+            raise
+    if refresh:
+        lock_path(profile).write_text("# Создано installer/build/locks.py --refresh, вручную не править.\n" + "\n".join(rows) + "\n", encoding="utf-8", newline="\n")
     return verify(profile)
 
 
@@ -126,10 +142,12 @@ def urls(profile: str) -> dict[str, str]:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("profile", choices=PROFILES)
-    p.add_argument("--refresh", action="store_true", help="скачать заново и переписать список")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--refresh", action="store_true", help="разрешить новые версии и переписать список")
+    group.add_argument("--restore", action="store_true", help="скачать по закреплённым версиям и суммам, сохранить список")
     a = p.parse_args()
     try:
-        files = refresh(a.profile) if a.refresh else verify(a.profile)
+        files = download(a.profile, refresh=a.refresh) if a.refresh or a.restore else verify(a.profile)
     except Exception as e:
         fail(str(e))
     say(f"{a.profile}: колёс {len(files)}, {sum(f.stat().st_size for f in files) / 2**20:.0f} МБ")

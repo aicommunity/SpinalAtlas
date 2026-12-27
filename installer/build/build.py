@@ -2,7 +2,7 @@
 
     python installer/build/build.py [lite] [client] [full] [--msbuild ПУТЬ]
 
-Без имён собираются все три. Результат — installer/dist/<версия>/. Нужны CPython 3.13 x64, пакеты из build/requirements.txt,
+Без имён собираются все три. Результат — новый каталог в installer/dist/. Нужны CPython 3.13 x64, пакеты из build/requirements.txt,
 колёса (installer/build/locks.py) и MSBuild с .NET Framework 4.7.2. По build.py из SmarTrain.
 """
 from __future__ import annotations
@@ -13,9 +13,11 @@ import os
 import shutil
 import subprocess
 import sys
-import zipfile
+import tempfile
+from importlib import metadata
 from pathlib import Path
 
+import candidate
 import fetch
 import locks
 import make_icon
@@ -23,7 +25,7 @@ import make_notices
 import make_payload
 import preflight
 import version as version_mod
-from common import DIST, INSTALLER, ROOT, WORK, fail, say, sha256
+from common import CACHE, DIST, INSTALLER, ROOT, fail, say
 
 WINDOWS = INSTALLER / "windows"
 NAMES = {v: f"SpinalAtlasSetup-{{}}-x64-{v}.exe" for v in make_payload.VARIANTS}
@@ -48,25 +50,50 @@ def find_msbuild(explicit: str | None) -> str:
     raise AssertionError
 
 
-def msbuild(exe: str, project: Path, obj: str, **props) -> None:
+def msbuild(work: Path, exe: str, project: Path, obj: str, **props) -> None:
     """Своя папка obj и bin на вариант: варианты собираются одновременно."""
     run([exe, project, "-nologo", "-v:quiet", "-t:Rebuild", "-p:Configuration=Release", f"-p:PythonExe={sys.executable}",
-         f"-p:IntermediateOutputPath={WORK / 'obj' / obj}\\", f"-p:OutputPath={WORK / 'bin' / obj}\\", *(f"-p:{k}={v}" for k, v in props.items())])
+         f"-p:IntermediateOutputPath={work / 'obj' / obj}\\", f"-p:OutputPath={work / 'bin' / obj}\\", *(f"-p:{k}={v}" for k, v in props.items())])
 
 
-def build_wheel() -> Path:
-    for p in (ROOT / "build", ROOT / "spinalatlas.egg-info"):
-        shutil.rmtree(p, ignore_errors=True)  # остатки прошлой сборки попали бы в пакет
-    out = WORK / "wheel"
-    shutil.rmtree(out, ignore_errors=True)
-    run([sys.executable, "-m", "pip", "wheel", ROOT, "--no-deps", "--no-build-isolation", "-q", "-w", out])
-    wheel = next(out.glob("spinalatlas-*.whl"))
-    want = {p.relative_to(ROOT).as_posix() for p in (ROOT / "spinalatlas").rglob("*") if p.is_file() and "__pycache__" not in p.parts} | {"spinalatlas/build.json"}
-    with zipfile.ZipFile(wheel) as z:
-        got = {n for n in z.namelist() if n.startswith("spinalatlas/")}
-    if got != want:
-        fail(f"состав пакета не тот: {sorted(got ^ want)[:10]}")
-    return wheel
+def build_packages(work: Path, out: Path, commit: str) -> Path:
+    """Чистая копия отслеживаемых исходников. Старые build/ и egg-info сборке не принадлежат."""
+    src = work / "src"
+    names = candidate.git("ls-files", "-z", "--", "spinalatlas", "pyproject.toml", "setup.py", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md")
+    for name in names.strip("\0").split("\0"):
+        path = src / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, path)
+    info = {"commit": commit[:7], "full_commit": commit, "date": candidate.git("log", "-1", "--format=%cd", "--date=format:%Y-%m-%d"), "changed": False}
+    (src / "spinalatlas/build.json").write_text(json.dumps(info), encoding="utf-8")
+    # build собирает sdist и из него wheel. Сама среда создана по build/requirements.txt.
+    run([sys.executable, "-I", "-m", "build", "--no-isolation", "--outdir", out, src], cwd=work)
+    return next(out.glob("spinalatlas-*.whl"))
+
+
+def assemble(work: Path, out: Path, commit: str, variants: list[str], exe: str) -> None:
+    version = version_mod.version()
+    fetch.main()
+    wheel = build_packages(work, out, commit)
+    docs = work / "docs"
+    run([sys.executable, ROOT / "docs/build.py", docs])
+    say(f"файлов лицензий: {make_notices.build(docs)}")
+    icon = work / "app.ico"
+    make_icon.main(icon)
+    msbuild(work, exe, WINDOWS / "Launcher/Launcher.csproj", "launcher", IconFile=icon)
+    launcher = work / "bin/launcher/launcher.exe"
+    tools = [INSTALLER / "build/runtime_validation.py", *(locks.lock_path(q) for q in locks.PROFILES)]
+    made = make_payload.build(version, wheel, docs, tools, work, variants)
+    for v in variants:
+        msbuild(work, exe, WINDOWS / "Setup/Setup.csproj", v, PayloadManifest=made[v]["manifest"], ProbePy=INSTALLER / "build/probe.py",
+                LauncherExe=launcher, IconFile=icon, LiteEmbeddedPayload=made[v]["bundle"])
+        shutil.copy2(work / "bin" / v / "SpinalAtlasSetup.exe", out / NAMES[v].format(version))
+        for part in made[v]["parts"]:
+            shutil.move(part, out / part.name)
+    candidate.write_report(out, candidate.inspect(out, variants, commit, docs))
+    candidate.verify_files(out)
+    if candidate.clean_commit() != commit:
+        fail("во время сборки изменился коммит")
 
 
 def main() -> int:
@@ -74,48 +101,28 @@ def main() -> int:
     p.add_argument("variants", nargs="*", metavar="вариант")
     p.add_argument("--msbuild")
     a = p.parse_args()
-    preflight.check(ROOT)
     variants = a.variants or list(make_payload.VARIANTS)
     if bad := set(variants) - set(make_payload.VARIANTS):
         p.error(f"нет такого варианта: {', '.join(bad)}")
-    if sys.version_info[:2] != (3, 13) or sys.platform != "win32":
+    if len(variants) != len(set(variants)):
+        p.error("состав повторяется")
+    if sys.version_info[:2] != (3, 13) or sys.platform != "win32" or sys.maxsize <= 2**32:
         fail("нужен CPython 3.13 x64 для Windows")
-    exe, version, bid = find_msbuild(a.msbuild), version_mod.version(), version_mod.build_id()
-    say(f"SpinalAtlas {version} ({bid})")
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
-    fetch.main()
-    wheel = build_wheel()
-    docs = WORK / "docs"
-    run([sys.executable, ROOT / "docs" / "build.py", docs])
-    say(f"файлов лицензий: {make_notices.build(docs)}")
-    icon = WORK / "app.ico"
-    make_icon.main(icon)
-    msbuild(exe, WINDOWS / "Launcher" / "Launcher.csproj", "launcher", IconFile=icon)
-    launcher = WORK / "bin" / "launcher" / "launcher.exe"
-    tools = [INSTALLER / "build" / "runtime_validation.py", *(locks.lock_path(q) for q in locks.PROFILES)]
-    made = make_payload.build(version, wheel, docs, tools, WORK, variants)
-    out = DIST / version
-    out.mkdir(parents=True, exist_ok=True)
-    for f in out.iterdir():  # папка целиком наша: только прежние установщики этой версии
-        if f.name.startswith("SpinalAtlasSetup-") or f.suffix == ".bin" or f.name in ("SHA256SUMS.txt", "build-report.json"):
-            f.unlink()
-    files = []
-    for v in variants:
-        msbuild(exe, WINDOWS / "Setup" / "Setup.csproj", v, PayloadManifest=made[v]["manifest"], ProbePy=INSTALLER / "build" / "probe.py", LauncherExe=launcher, IconFile=icon, LiteEmbeddedPayload=made[v]["bundle"])
-        target = out / NAMES[v].format(version)
-        shutil.copy2(WORK / "bin" / v / "SpinalAtlasSetup.exe", target)
-        files.append(target)
-        for part in made[v]["parts"]:
-            shutil.move(part, out / part.name)
-            files.append(out / part.name)
-    sums = {f.name: sha256(f) for f in files}
-    (out / "SHA256SUMS.txt").write_text("".join(f"{h}  {n}\n" for n, h in sums.items()), encoding="utf-8", newline="\n")  # иначе sha256sum -c в Linux не найдёт файлы
-    (out / "build-report.json").write_text(json.dumps({"version": version, "build_id": bid, "wheel": {"file": wheel.name, "sha256": sha256(wheel)},
-        "locks": {q: sha256(locks.lock_path(q)) for q in locks.PROFILES}, "files": [{"name": f.name, "bytes": f.stat().st_size, "sha256": sums[f.name]} for f in files]}, indent=1), encoding="utf-8")
-    shutil.copy2(wheel, out / wheel.name)
-    for f in files:
-        say(f"  {f.name}  {f.stat().st_size / 2**20:.0f} МБ")
+    commit = candidate.clean_commit()
+    preflight.check(ROOT)
+    for line in (INSTALLER / "build/requirements.txt").read_text(encoding="utf-8").splitlines():
+        name, _, expected = line.partition("==")
+        if metadata.version(name) != expected:
+            fail(f"для сборки нужен {line}")
+    for profile in locks.PROFILES:
+        wheels = locks.verify(profile)
+        if set(locks.urls(profile)) != {w.name for w in wheels}:
+            fail(f"нужны адреса всех колёс: locks.py {profile} --restore")
+    exe = find_msbuild(a.msbuild)
+    say(f"SpinalAtlas {version_mod.version()} ({commit})")
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with candidate.output(DIST, version_mod.version(), commit) as out, tempfile.TemporaryDirectory(prefix="work-", dir=CACHE) as directory:
+        assemble(Path(directory), out, commit, variants, exe)
     return 0
 
 
