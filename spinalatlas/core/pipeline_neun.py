@@ -11,7 +11,7 @@ import numpy as np
 from shapely.geometry import Polygon, mapping
 
 from . import assign, atlas, harnie, io, level, measure, neurons, orient, regions, register, report, segment, segments
-from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, silent, told, zoned
+from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, read_edits, silent, told, zoned
 
 OUT = "вне серого вещества"
 
@@ -77,6 +77,7 @@ def vote(labels: list[list[str]], weights: list[float], main: int | None = None)
 
 
 def run(cfg: dict, out: Path, say=silent) -> dict:
+    edits = read_edits(cfg)
     say(0.02, "Чтение снимка и нейронов")
     raw = io.imread(cfg["image"])
     centers, area, source = load_cells(cfg)
@@ -103,7 +104,6 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     lev = estimate_level({k: level.from_polygon(h) for k, h in halves.items()}, ref, cfg["level"])
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
-    edits = json.loads(io.resolve(cfg["atlas"]).read_text(encoding="utf-8")) if cfg.get("atlas") else None
     traced, skipped, share_of, _ = pick(order, prob, cfg, edits)
     weights = list(share_of.values())
     hint = orient.from_ring(ring, list(ref.values()))

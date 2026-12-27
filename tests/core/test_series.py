@@ -28,6 +28,37 @@ def test_order_fixes_a_single_mistake():
     assert series.together([]) == []
 
 
+def test_series_never_reinstates_a_forbidden_position():
+    first = {"L4_M": 0.0, "L5_M": 1.0}
+    with pytest.raises(ValueError, match="поряд.*2"):
+        series.together([first, {"L4_M": 1.0, "L5_M": 0.0}])
+    got = series.together([first, {"L4_M": 1.0, "L5_M": 1e-60}])
+    assert [r["position"] for r in got] == ["L5_M", "L5_M"]
+    assert got[1]["joint_probability"] == 1e-60
+
+
+def test_manual_position_obeys_protocol_before_execution():
+    from spinalatlas.tasks.builtin import MyelinParams, NeuronParams
+
+    for params in (MyelinParams, NeuronParams):
+        inputs = {"image": "x.jpg", **({"cells": "cells.npz"} if params == NeuronParams else {})}
+        with pytest.raises(ValueError, match="C3_M.*L4"):
+            params(**inputs, level_from="L4", level_to="L4", position="C3_M", candidates=1)
+        params(**inputs, level_from="L6", level_to="L4", position="L5_M")
+
+
+def test_position_must_be_allowed_and_traced(monkeypatch):
+    from spinalatlas.core import pipeline
+
+    monkeypatch.setattr(pipeline.regions, "load", lambda i, *args: [1] if i == "C3_M" else None)
+    weights = {"C3_M": 0.0, "L4_M": 1.0}
+    cfg = {"level": {"limit": ["L4", "L4"]}, "candidates": 1}
+    with pytest.raises(ValueError, match="C3_M.*L4"):
+        pipeline.pick(["L4_M", "C3_M"], weights, {**cfg, "position": "C3_M"}, {})
+    with pytest.raises(ValueError, match="обвод"):
+        pipeline.pick(["L4_M", "C3_M"], weights, cfg, {})
+
+
 def section(level, *regions, **kw):
     rows = [{"region": n, "group": g, "neurons": c, "area_mm2": a, "share": 0.1, "density": c / a if a else None, "manual": False} for n, g, c, a in regions]
     return {"project": "П", "animal": "1", "animal_group": "контроль", "name": "с", "order": 1, "level": level, "stain": "neun", "job": "j", "build": "b", "regions": rows, **kw}

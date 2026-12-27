@@ -62,18 +62,34 @@ def _best(seg: dict[str, float]) -> tuple[str, float]:
     return best, sum(seg[s] for s in order[max(0, n - 1):n + 2])
 
 
+def read_edits(cfg: dict) -> dict | None:
+    """До чтения снимка проверяем диапазон и обводки, в том числе из сохранённой правки."""
+    root = cfg.get("atlas_dir", segments.BUILTIN)
+    chosen = cfg.get("position")
+    valid = segments.allowed(segments.about(root)["positions"], cfg["level"].get("limit"), chosen)
+    edits = json.loads(io.resolve(cfg["atlas"]).read_text(encoding="utf-8")) if cfg.get("atlas") else None
+    if not any(regions.load(i, edits, root) for i in ([chosen] if chosen else valid)):
+        raise ValueError(f"нет обводки для позиции {chosen}" if chosen else "в допустимом диапазоне нет обводок")
+    return edits
+
+
 def pick(order: list[str], prob: dict[str, float], cfg: dict, edits: dict | None) -> tuple[list[str], list[str], dict[str, float], float]:
     """Варианты уровня для карты, более вероятные позиции без обводки, веса вариантов и сколько вероятности они покрывают."""
     root = cfg.get("atlas_dir", segments.BUILTIN)
-    known = [i for i in order if (prob[i] > 0 or not cfg["level"].get("limit")) and regions.load(i, edits, root)]
+    chosen = cfg.get("position")
+    valid = set(segments.allowed(prob, cfg["level"].get("limit"), chosen))
+    eligible = [i for i in order if i in valid and prob[i] > 0 and np.isfinite(prob[i])]
+    known = [i for i in eligible if regions.load(i, edits, root)]
+    if chosen and chosen not in known:
+        raise ValueError(f"у позиции {chosen} нет обводки или допустимого положительного веса")
+    if not known:
+        raise ValueError("нет допустимой позиции с обводкой и положительным весом")
     traced = known[:cfg["candidates"]]
-    skipped = [i for i in order[:order.index(traced[-1])] if i not in traced]
-    if chosen := cfg.get("position"):  # вариант назвал человек: карта строится по нему, остальные показывают, где они не согласны
-        if not regions.load(chosen, edits, root):
-            raise ValueError(f"в атласе нет позиции {chosen}")
+    skipped = [i for i in eligible[:eligible.index(traced[-1])] if i not in traced]
+    if chosen:  # вариант назвал человек: карта строится по нему, остальные показывают, где они не согласны
         traced = [chosen, *(i for i in traced if i != chosen)][:cfg["candidates"]]
     total = sum(prob[i] for i in traced)
-    return traced, skipped, {i: prob[i] / total if total > 0 else 1 / len(traced) for i in traced}, total
+    return traced, skipped, {i: prob[i] / total for i in traced}, total
 
 
 def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True) -> dict:
@@ -172,6 +188,7 @@ def run_config(cfg: dict, out: Path | None = None, say=silent) -> dict:
 
 
 def run(cfg: dict, out: Path, say=silent) -> dict:
+    edits = read_edits(cfg)
     say(0.02, "Чтение снимка")
     img = turned(io.imread(cfg["image"]), cfg.get("quarter_turns", 0))
     say(0.05, "Контуры среза и серого вещества")
@@ -195,7 +212,6 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     hint = orient.from_ring(ring, list(ref.values()))
-    edits = json.loads(io.resolve(cfg["atlas"]).read_text(encoding="utf-8")) if cfg.get("atlas") else None
     traced, skipped, weights, total = pick(order, prob, cfg, edits)
 
     gm_px, cord_px = Polygon(trace["xy"]).buffer(0) if trace else mask_polygon(s["gm"], k), mask_polygon(s["cord"], k)

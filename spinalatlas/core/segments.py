@@ -20,6 +20,23 @@ def order(positions: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(p.split("_")[0] for p in positions))
 
 
+def allowed(positions: Iterable[str], limit: list[str] | None, chosen: str | None = None) -> list[str]:
+    """Допустимые позиции в порядке атласа. Границы протокола можно задать в любом направлении."""
+    ids = list(positions)
+    if chosen is not None and chosen not in ids:
+        raise ValueError(f"в атласе нет позиции {chosen[:20]}")
+    if not limit:
+        return ids
+    names = order(ids)
+    if len(limit) != 2 or not all(s in names for s in limit):
+        raise ValueError(f"в атласе нет указанного диапазона сегментов {limit}")
+    lo, hi = sorted(names.index(s) for s in limit)
+    valid = [i for i in ids if i.split("_")[0] in names[lo:hi + 1]]
+    if chosen and chosen not in valid:
+        raise ValueError(f"позиция {chosen} вне заданного диапазона {names[lo]}–{names[hi]}")
+    return valid
+
+
 @lru_cache(4)
 def _index(path: Path) -> dict:
     d = json.loads(path.read_text(encoding="utf-8"))

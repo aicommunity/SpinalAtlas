@@ -216,15 +216,23 @@ def monotone_path(p: np.ndarray) -> np.ndarray:
 
     Единственное условие — позиция не возвращается назад; пропуски и повторы не штрафуются.
     """
-    s = np.log(p + 1e-9)
+    if p.ndim != 2 or not p.size or not np.isfinite(p).all() or (p < 0).any():
+        raise ValueError("для серии нужны конечные неотрицательные веса позиций")
+    # Ноль — жёсткий запрет, тогда как сколь угодно малый положительный вес допустим.
+    s = np.full(p.shape, -np.inf)
+    np.log(p, out=s, where=p > 0)
     n, m = s.shape
     back = np.zeros((n, m), int)
     cur = s[0].copy()
+    if not np.isfinite(cur).any():
+        raise ValueError("конфликт порядка серии: у среза 1 нет допустимой позиции")
     for i in range(1, n):
         lead = np.maximum.accumulate(cur)
         arg = np.where(cur == lead, np.arange(m), 0)
         back[i] = np.maximum.accumulate(arg)
         cur = lead + s[i]
+        if not np.isfinite(cur).any():
+            raise ValueError(f"конфликт порядка серии: для среза {i + 1} нет допустимой позиции после предыдущих срезов")
     out = [int(cur.argmax())]
     for i in range(n - 1, 0, -1):
         out.append(int(back[i, out[-1]]))

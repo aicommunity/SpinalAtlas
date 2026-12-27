@@ -5,9 +5,9 @@ import time
 from pathlib import Path
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ..core.segments import SEGMENTS, about
+from ..core.segments import SEGMENTS, about, allowed
 from .base import Context, Task, register
 
 NEUN_NOTES = [
@@ -53,12 +53,10 @@ class LevelParams(Params):
     level_to: Optional[Segment] = Field(None, title="Сегмент до")
     position: Optional[str] = Field(None, title="Вариант уровня", description="Уровень — сегмент и его часть, например «L4, каудальная». По этой позиции атласа строится карта. Пусто — выбирает программа")
 
-    @field_validator("position")
-    @classmethod
-    def _in_atlas(cls, v: str | None) -> str | None:
-        if v is not None and v not in about()["positions"]:
-            raise ValueError(f"в атласе нет позиции {v[:20]}")
-        return v
+    @model_validator(mode="after")
+    def _in_atlas(self):
+        allowed(about()["positions"], self.level().get("limit"), self.position)
+        return self
 
     def level(self) -> dict:
         ends = [s for s in (self.level_from, self.level_to) if s]
