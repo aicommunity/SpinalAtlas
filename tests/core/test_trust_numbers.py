@@ -15,10 +15,21 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_numbers_come_from_the_quality_report():
     page = (ROOT / "frontend/src/pages/Trust.tsx").read_text(encoding="utf-8")
     report = (ROOT / "docs/science/quality.md").read_text(encoding="utf-8")
-    numbers = [n for row in re.findall(r"numbers: \[([^\]]+)\]", page) for n in re.findall(r"'([^']+)'", row)]
-    assert len(numbers) == 8
-    for n in numbers:
-        assert n in report or n.replace("90 %", "89,9 %") in report, n
+    ref = json.loads((ROOT / "spinalatlas/resources/reference.json").read_text(encoding="utf-8"))
+    numbers = {topic: re.findall(r"'([^']+)'", row) for topic, row in re.findall(r"id: '([^']+)', mark: '[^']+', numbers: \[([^\]]+)\]", page)}
+    assignment = ref["assign"]
+    expected = [f"{assignment[key]:.2%}".replace(".", ",").replace("%", " %") for key in ("A1 точность", "A2-A3 точность")]
+    assert numbers == {"level": ["94 %", "75 %", "57 %"], "plates": expected, "cells": ["0,945", "0,86"], "area": [str(ref["atlas"]["gray_ok"])]}
+    rows = {r[0]: r[2:] for line in report.splitlines() if line.startswith("| ") and len(r := [s.strip() for s in line.strip("|").split("|")]) == 5}
+    assert rows["Уровень на двух кошках SPARC, утолщения, возраст указан"][0] == "94 % (66 из 70)"
+    assert rows["Уровень на кошке Harnie, утолщения"][0].endswith("75 %")
+    assert rows["то же, все уровни"][0].endswith("57 %")
+    assert assignment["A1 точность"] < 0.9
+    assert rows["Крупная область нейрона A1 на панелях NeuN L3–L6"] == [expected[0], "90 %", "**не выполнено**"]
+    assert rows["Точная пластина или ядро A2–A3 на тех же панелях"][:2] == [expected[1], "—"]
+    assert rows["Поиск нейронов, проверочные фрагменты"][0] == numbers["cells"][0]
+    assert rows["то же, вентральный рог (9 клеток)"][0] == numbers["cells"][1]
+    assert rows["Площади серого вещества против напечатанных"][0] == "77 из 84"
 
 
 @pytest.mark.parametrize("name", ["register", "assign"])
