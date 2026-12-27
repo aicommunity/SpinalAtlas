@@ -156,6 +156,20 @@ def test_returned_job_keeps_its_attempts(q):
     assert q.job(j["id"])["state"] == "queued" and q.job(j["id"])["attempt"] == 0
 
 
+def test_first_log_recreates_missing_empty_log_directory(q):
+    j = one(q)
+    lease = q.lease("worker-local", [])["lease_id"]
+    q.logs.rmdir()  # пустой каталог исчез после запуска очереди
+    line = "начало\n".encode()
+    with pytest.raises(QueueError) as error:
+        q.write_log(lease, 3, line)
+    assert error.value.status == 409 and not q.logs.exists()
+    assert q.write_log(lease, 0, line) == len(line)
+    assert q.read_log(j["id"])["text"] == "начало\n"
+    assert not q.heartbeat(lease)["cancel"]
+    assert q.finish(lease, True, {"ok": 1})["state"] == "done"
+
+
 def test_log_resend_is_harmless(q):
     j = one(q)
     lease = q.lease("worker-local", [])["lease_id"]

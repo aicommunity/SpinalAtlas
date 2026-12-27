@@ -440,6 +440,9 @@ class Queue:
             size = p.stat().st_size if p.exists() else 0
             if offset > size:
                 raise QueueError(f"пропущен кусок журнала: ожидалось {size}", 409)
+            if offset == 0:
+                # Пустую папку могли убрать после старта. Не восстанавливаем отсутствующее состояние очереди.
+                self.logs.mkdir(exist_ok=True)
             with open(p, "r+b" if p.exists() else "w+b") as f:
                 f.seek(offset)
                 f.write(data)
