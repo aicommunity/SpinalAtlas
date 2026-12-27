@@ -1,11 +1,11 @@
-param(
+﻿param(
     [Parameter(Mandatory=$true)][string]$SetupPath,
     [Parameter(Mandatory=$true)][string]$ScratchDirectory,
     [switch]$PolicyOnly
 )
 $ErrorActionPreference = 'Stop'
 $assembly = [Reflection.Assembly]::LoadFile((Resolve-Path -LiteralPath $SetupPath).Path)
-$engine = $assembly.GetType('SmarTrain.Setup.Engine')
+$engine = $assembly.GetType('SpinalAtlas.Setup.Engine')
 $flags = [Reflection.BindingFlags]'Static,NonPublic'
 $policy = $engine.GetMethod('VCRedistMeetsMinimum', $flags)
 $cases = @(
@@ -22,7 +22,7 @@ foreach ($case in $cases) {
 $installed = $engine.GetMethod('HasVCRedist', $flags).Invoke($null, [object[]]@($null))
 Write-Output "Policy cases passed; host x64 Runtime sufficient: $installed"
 if ($PolicyOnly) { exit 0 }
-$payloadType = $assembly.GetType('SmarTrain.Setup.Payload')
+$payloadType = $assembly.GetType('SpinalAtlas.Setup.Payload')
 $payload = [Activator]::CreateInstance($payloadType,$true)
 $artifacts = $payloadType.GetMethod('ArtifactsFor').Invoke($payload,[object[]]@('cpu'))
 $artifact = @($artifacts | Where-Object { $_.Kind -eq 'prerequisite' })[0]
@@ -38,13 +38,13 @@ Write-Output "PASS: embedded prerequisite SHA256=$hash, bytes=$($artifact.Size);
 
 # Verify the actual acquisition path uses embedded bytes before a wrong local EXE.
 # This process-local override isolates the test from the user's installer cache.
-$downloader = $assembly.GetType('SmarTrain.Setup.Downloader')
+$downloader = $assembly.GetType('SpinalAtlas.Setup.Downloader')
 $downloader.GetField('CacheDir').SetValue($null,[string](Join-Path $root 'private-cache'))
 $local = Join-Path $root ('wrong-source-' + [guid]::NewGuid().ToString('N'))
 $stage = Join-Path $root ('stage-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $local | Out-Null
 [IO.File]::WriteAllText((Join-Path $local $artifact.File),'unrelated redist version')
-$sourceType = $assembly.GetType('SmarTrain.Setup.ArtifactSource')
+$sourceType = $assembly.GetType('SpinalAtlas.Setup.ArtifactSource')
 $logger = [Action[string]]{param($message) Write-Host $message}
 $source = $sourceType.GetConstructors()[0].Invoke([object[]]@($payload.PSObject.BaseObject,'http://127.0.0.1:1/unreachable',[string]$local,[Action[string]]$logger))
 $acquired = $sourceType.GetMethod('Get').Invoke($source,[object[]]@($artifact.PSObject.BaseObject,[string]$stage,$null,[Threading.CancellationToken]::None))

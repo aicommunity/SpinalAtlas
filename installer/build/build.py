@@ -21,6 +21,7 @@ import locks
 import make_icon
 import make_notices
 import make_payload
+import preflight
 import version as version_mod
 from common import DIST, INSTALLER, ROOT, WORK, fail, say, sha256
 
@@ -73,6 +74,7 @@ def main() -> int:
     p.add_argument("variants", nargs="*", metavar="вариант")
     p.add_argument("--msbuild")
     a = p.parse_args()
+    preflight.check(ROOT)
     variants = a.variants or list(make_payload.VARIANTS)
     if bad := set(variants) - set(make_payload.VARIANTS):
         p.error(f"нет такого варианта: {', '.join(bad)}")

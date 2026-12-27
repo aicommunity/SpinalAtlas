@@ -77,26 +77,61 @@ def section() -> str:
     return "расчёт среза верен"
 
 
-def nets(profile: str) -> str:
+def predictions(labels, centers) -> dict:
+    """Грубая проверка вывода на рисунке, не оценка точности для лабораторных данных."""
     import numpy as np
-    import torch
+    labels = np.asarray(labels)
+    if labels.shape != (256, 256) or not np.issubdtype(labels.dtype, np.integer) or labels.min() < 0:
+        raise RuntimeError("ожидалась карта меток 256 × 256")
+    ids = np.unique(labels[labels > 0])
+    if not 1 <= len(ids) <= 2 * len(centers):
+        raise RuntimeError(f"найдено {len(ids)} клеток, ожидалось от 1 до {2 * len(centers)}")
+    found = np.array([np.argwhere(labels == i).mean(axis=0)[::-1] for i in ids])
+    if np.linalg.norm(found[:, None, :] - centers, axis=-1).min() > 12:
+        raise RuntimeError("ни один центр не попал в окрестность нарисованной клетки")
+    return {"count": len(ids), "centers": found.round(2).tolist(), "expected": len(centers)}
 
-    from spinalatlas.core import nets, synthetic
+
+def sample():
+    import cv2
+
+    from spinalatlas.core import synthetic
+    image, truth = synthetic.section("L5_M", "neun", 11)
+    # 4 мкм/пиксель → 1 мкм/пиксель. Размеры клеток в этом фрагменте близки к 20 пикселям.
+    x, y = 600, 840
+    tile = cv2.resize(image[y:y + 64, x:x + 64, ::-1], (256, 256), interpolation=cv2.INTER_CUBIC)
+    centers = [[4 * (p["x"] - x) + 1.5, 4 * (p["y"] - y) + 1.5] for p in truth["neurons"]
+               if x <= p["x"] < x + 64 and y <= p["y"] < y + 64]
+    return tile, centers
+
+
+def check_networks(profile, check):
+    import torch
+    from cellpose import models
+
+    from spinalatlas.core import nets
     from spinalatlas.tasks import get
-    if profile == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("PyTorch не видит видеокарту")
-    img = synthetic.section("L5_M", "neun", 11)[0]
-    h, w = img.shape[:2]
-    tile = np.ascontiguousarray(img[h // 2 - 128:h // 2 + 128, w // 4 - 128:w // 4 + 128, ::-1])
+    tile, centers = sample()
     q = get("cells.segment").params(image="images/check.png")
-    a = int(nets.stardist(tile, q.stardist_size, q.stardist_prob, nets.find_model("stardist")).max())
-    weights = nets.find_model("cellpose")
-    if profile == "cpu":  # расчёт большой сети на процессоре занял бы минуты: проверяем, что она загружается
-        from cellpose import models
-        models.CellposeModel(gpu=False, pretrained_model=str(weights))
-        return f"процессор, StarDist {a}, Cellpose загружается"
-    b = int(nets.cellpose(tile, q.cellpose_size, q.cellpose_prob, weights).max())
-    return f"{torch.cuda.get_device_name(0)}, StarDist {a}, Cellpose {b}"
+    check("расчёт StarDist", lambda: {"device": "cpu", **predictions(nets.stardist(tile, 20, q.stardist_prob, nets.find_model("stardist")), centers)})
+    model = None
+
+    def load():
+        nonlocal model
+        if profile == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError("PyTorch не видит видеокарту")
+        model = models.CellposeModel(gpu=profile == "cuda", pretrained_model=str(nets.find_model("cellpose")))
+        device = next(model.net.parameters()).device
+        if device.type != profile:
+            raise RuntimeError(f"Cellpose загружена на {device} вместо {profile}")
+        return {"device": str(device), "hardware": torch.cuda.get_device_name(device) if profile == "cuda" else "CPU"}
+
+    def infer():
+        labels = model.eval(tile, diameter=20, cellprob_threshold=q.cellpose_prob, batch_size=4)[0]
+        return {"device": str(next(model.net.parameters()).device), **predictions(labels, centers)}
+
+    if check("загрузка Cellpose", load):
+        check("расчёт Cellpose", infer)
 
 
 def main() -> int:
@@ -117,6 +152,7 @@ def main() -> int:
             row = {"name": name, "ok": False, "detail": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc(limit=8)}
         checks.append({**row, "seconds": round(time.monotonic() - t, 1)})
         print(("+ " if row["ok"] else "- ") + f"{name}: {row['detail']}", flush=True)
+        return row["ok"]
 
     with tempfile.TemporaryDirectory(prefix="spinalatlas-check-", ignore_cleanup_errors=True) as t:
         os.environ.update(SPINALATLAS_HOME=str(Path(t) / "ws"), SPINALATLAS_LEARN=str(Path(t) / "learn"), SPINALATLAS_CONFIG=str(Path(t) / "config"))
@@ -128,7 +164,7 @@ def main() -> int:
         check("страницы", lambda: pages(a.profile))
         check("расчёт", section)
         if a.profile != "client":
-            check("нейросети", lambda: nets(a.profile))
+            check("подготовка проверки нейросетей", lambda: check_networks(a.profile, check))
     report = {"ok": all(c["ok"] for c in checks), "profile": a.profile, "platform": platform.platform(), "checks": checks}
     if a.output:
         a.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -23,9 +23,9 @@ $runnerExit = $LASTEXITCODE
 if (-not (Test-Path -LiteralPath $reportFile -PathType Leaf)) { throw "Setup smoke report was not created (runner exit $runnerExit)." }
 $result = Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json
 if ($result.exit_code -ne 1 -or (Test-Path -LiteralPath (Join-Path $program 'install.json'))) {
-    throw "Repair without an installed SmarTrain must fail before installation. Setup exit: $($result.exit_code)."
+    throw "Repair without an installed SpinalAtlas must fail before installation. Setup exit: $($result.exit_code)."
 }
-$logText = Get-Content -LiteralPath $log -Raw
+$logText = Get-Content -LiteralPath $log -Raw -Encoding UTF8
 if ($logText -notmatch 'требует существующую установку|разрешено только для найденной установки') {
     throw 'The setup log does not explain why repair was rejected.'
 }

@@ -3,12 +3,14 @@
     powershell -File installer\tests\smoke.ps1 -Setup dist\...-client.exe -Profile client [-Scratch C:\sa_t] [-Source папка] [-Keep]
 #>
 param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][ValidateSet('client','cpu','cuda')][string]$Profile,
-      [string]$Scratch = "$env:TEMP\sa_setup", [string]$Source, [switch]$Keep, [switch]$NoRepair)
+      [string]$Scratch = "$env:TEMP\sa_setup", [string]$Source, [switch]$Keep, [switch]$NoRepair,
+      [string]$EvidenceDirectory)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $root = Join-Path $Scratch ('t' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
 $program = Join-Path $root 'Program'; $user = Join-Path $root 'Мои данные'
 New-Item -ItemType Directory -Force $root | Out-Null
+$env:SPINALATLAS_CONFIG = Join-Path $root 'config'
 $common = @("/dir=$program", "/user=$user", "/startmenu=$(Join-Path $root 'menu')", '/noarp', '/quiet', '/desktop-main=1')
 
 function Setup([string]$name, [string[]]$more, [int]$want = 0) {
@@ -25,7 +27,7 @@ function Record { Get-Content (Join-Path $program 'install.json') -Raw -Encoding
 function Launch {
     $r = Record
     $i = New-Object Diagnostics.ProcessStartInfo $r.python_exe, "-E -X utf8 -s -m spinalatlas launch $(if ($Profile -eq 'client') { 'client' } else { 'full' })"
-    $i.UseShellExecute = $false; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true; $i.StandardOutputEncoding = [Text.Encoding]::UTF8; $i.CreateNoWindow = $true
+    $i.WorkingDirectory = $program; $i.UseShellExecute = $false; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true; $i.StandardOutputEncoding = [Text.Encoding]::UTF8; $i.CreateNoWindow = $true
     $i.EnvironmentVariables['SPINALATLAS_HOME'] = Join-Path $user 'Workspace'; $i.EnvironmentVariables['SPINALATLAS_LEARN'] = Join-Path $user 'Learn'
     $i.EnvironmentVariables['SPINALATLAS_CONFIG'] = Join-Path $root 'config'; $i.EnvironmentVariables['SPINALATLAS_MODELS'] = Join-Path $r.runtime_dir 'assets\models'
     $p = [Diagnostics.Process]::Start($i); $line = $p.StandardOutput.ReadLineAsync()
@@ -41,7 +43,21 @@ foreach ($f in 'launcher.exe', 'uninstall.exe', 'spinalatlas.ico') { Check (Test
 Check (Test-Path (Join-Path $first.docs_dir 'index.html')) 'документация'
 Check (Test-Path (Join-Path $first.docs_dir 'licenses\index.html')) 'лицензии'
 Check ((Get-ChildItem (Join-Path $root 'menu') -Recurse -Filter *.lnk).Count -eq 6) 'ярлыки'
-Get-Content $first.last_validation -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_.checks } | ForEach-Object { Write-Output "  + $($_.name): $($_.detail) ($($_.seconds) с)" }
+$validation = Get-Content $first.last_validation -Raw -Encoding UTF8 | ConvertFrom-Json
+Check ($validation.ok -and $validation.profile -eq $Profile) 'проверен запрошенный профиль'
+if ($Profile -ne 'client') {
+    foreach ($net in 'StarDist','Cellpose') {
+        $inference = @($validation.checks | Where-Object { $_.name -eq "расчёт $net" -and $_.ok })
+        Check ($inference.Count -eq 1 -and $inference[0].detail.count -gt 0) "выполнен расчёт $net"
+    }
+}
+if ($EvidenceDirectory) {
+    New-Item -ItemType Directory -Force $EvidenceDirectory | Out-Null
+    Copy-Item -LiteralPath $first.last_validation -Destination (Join-Path $EvidenceDirectory 'runtime-validation.json')
+    Copy-Item -LiteralPath (Join-Path $program 'install.json') -Destination $EvidenceDirectory
+    Copy-Item -LiteralPath (Join-Path $program 'install.log') -Destination $EvidenceDirectory
+}
+$validation.checks | ForEach-Object { Write-Output "  + $($_.name): $($_.detail) ($($_.seconds) с)" }
 
 $a = Launch
 Check ((Invoke-RestMethod "$($a.info.url)/api/v1/health").service -eq 'spinalatlas') "отвечает $($a.info.url)"
@@ -57,8 +73,8 @@ if ($Profile -ne 'client') {
 Set-Content (Join-Path $user 'Learn\мой файл.txt') 'данные' -Encoding UTF8
 
 if (-not $NoRepair) {
-    # Программа работает: установщик должен сам её остановить
-    if ($Profile -eq 'client') { $a.process.StandardInput.Close(); [void]$a.process.WaitForExit(30000) }
+    # Проверка запустила Python напрямую. Установщик завершает только собственный значок и задания.
+    $a.process.StandardInput.Close(); Check ($a.process.WaitForExit(45000)) 'расчёт прерван перед восстановлением'
     Setup 'повторная установка' ($more + '/action=repair')
     $second = Record
     Check ($a.process.HasExited) 'прежняя копия остановлена'

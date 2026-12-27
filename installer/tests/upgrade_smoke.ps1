@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path $Scratch ('u' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
 $program = Join-Path $root 'Program'; $user = Join-Path $root 'Мои данные'; $ws = Join-Path $user 'Workspace'
 New-Item -ItemType Directory -Force $root | Out-Null
+$env:SPINALATLAS_CONFIG = Join-Path $root 'config'
 $common = @("/dir=$program", "/user=$user", "/startmenu=$(Join-Path $root 'menu')", '/noarp', '/quiet', "/profile=$Profile")
 
 function Check($ok, [string]$text) { if (-not $ok) { throw "не выполнено: $text" }; Write-Output "  + $text" }
@@ -23,7 +24,7 @@ function Setup([string]$file, [string]$name) {
 function Launch {
     $r = Record
     $i = New-Object Diagnostics.ProcessStartInfo $r.python_exe, '-E -X utf8 -s -m spinalatlas launch full'
-    $i.UseShellExecute = $false; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true; $i.StandardOutputEncoding = [Text.Encoding]::UTF8; $i.CreateNoWindow = $true
+    $i.WorkingDirectory = $program; $i.UseShellExecute = $false; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true; $i.StandardOutputEncoding = [Text.Encoding]::UTF8; $i.CreateNoWindow = $true
     $i.EnvironmentVariables['SPINALATLAS_HOME'] = $ws; $i.EnvironmentVariables['SPINALATLAS_LEARN'] = Join-Path $user 'Learn'
     $i.EnvironmentVariables['SPINALATLAS_CONFIG'] = Join-Path $root 'config'; $i.EnvironmentVariables['SPINALATLAS_MODELS'] = Join-Path $r.runtime_dir 'assets\models'
     $p = [Diagnostics.Process]::Start($i); $line = $p.StandardOutput.ReadLineAsync()
@@ -69,12 +70,18 @@ try {
         $m = Get-Json "$($a.url)/jobs/$($first.id)/map"
         Check ($m.level.best_segment -eq $first.result.level) "прежняя карта открывается, уровень $($m.level.best_segment)"
         $k = Get-Json "$($a.url)/jobs/$($first.id)/sources"
-        Check (@($k.sources | Where-Object builtin).Count -ge 1 -and $k.moved) 'на прежней карте виден встроенный источник: где лежат мотонейроны'
+        $layer = @($k.sources | Where-Object { $_.builtin -and $_.id -eq 'veshchitskii2022-chat' -and $_.motor })
+        Check ($layer.Count -eq 1 -and $layer[0].positions.Count -eq 84) 'встроенный источник ChAT, 84 позиции'
+        if ($k.moved) { Check ($k.levels.($m.candidates[0].id).'veshchitskii2022-chat'.motor.Count -gt 0) 'на карте показан слой ChAT' }
+        else { Write-Output 'В старой карте отсутствуют преобразования. Проверяем слой на новом расчёте.' }
         # Способ расчёта между сборками может меняться, поэтому числа сверяются на точном повторе, а новый расчёт должен назвать тот же сегмент
         $r = Done $a.url (Post "$($a.url)/jobs/$($first.id)/repeat" @{}).id
         Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.numbers) 'точный повтор прежнего расчёта дал те же числа'
         $again = Done $a.url (Post "$($a.url)/jobs/$($first.id)/again" @{}).id
         Check ($again.result.level -eq $first.result.level) "новый расчёт назвал тот же сегмент: $($again.result.level)"
+        $layers = Get-Json "$($a.url)/jobs/$($again.id)/sources"
+        $fresh = Get-Json "$($a.url)/jobs/$($again.id)/map"
+        Check ($layers.moved -and $layers.levels.($fresh.candidates[0].id).'veshchitskii2022-chat'.motor.Count -gt 0) 'слой на новом расчёте'
         $r = Done $a.url (Post "$($a.url)/jobs/$($again.id)/repeat" @{}).id
         Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.same) 'повтор совпал до байта'
         $body = [Text.Encoding]::UTF8.GetBytes((@{ name = 'К12'; animal = 'К12'; age_group = 'adult' } | ConvertTo-Json))
