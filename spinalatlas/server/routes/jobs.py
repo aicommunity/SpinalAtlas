@@ -1,6 +1,7 @@
 """Задачи, их журналы и файлы результата, проверки качества."""
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import zipfile
@@ -20,9 +21,11 @@ from ...core import evals, figure, io, report, section_edit
 from ...core.paths import RESOURCES, use_workspace
 from ...core.pipeline import turned
 from ...core.regions import ORDER
+from ...core.segments import about
 from ...orchestrator.store import QueueError, inside
 from .. import view
 from ..access import RANK, observer, researcher
+from ..projects import AGES
 from ..sections import rotate
 from .system import attached
 
@@ -63,6 +66,8 @@ async def jobs(request: Request):
 
 @router.post("/jobs", status_code=201)
 async def submit(request: Request, body: Submit, user: dict = Depends(researcher)):
+    if any(item.type in ("section.myelin", "section.neurons", "section.borders") and item.params.get("map_version", 1) is None for item in body.items):
+        raise HTTPException(422, "прежняя версия расчёта доступна только при повторе замороженных входов")
     return await request.app.state.queue.call("POST", "/jobs", {**body.model_dump(), "created_by": user["name"]})
 
 
@@ -117,15 +122,22 @@ async def inputs(request: Request, job_id: str):
 
 
 class Again(BaseModel):
-    """Пересчёт с исправленными входами. Не названное остаётся как в прежнем расчёте."""
+    """При неизвестной группе проекта подтвердите прежнюю поправку или явно снимите её через null."""
     params: dict[str, Any] = Field(default_factory=dict)
     source: Literal["", "cells", "points"] = ""  # откуда нейроны: найденные программой или отмеченные человеком
+    age_check: str | None = None  # снимок выбора возраста в форме, не входит в параметры расчёта
 
 
-@router.post("/jobs/{job_id}/again", status_code=201)
-async def again(request: Request, job_id: str, body: Again, user: dict = Depends(researcher)):
-    """Режим А: тот же расчёт на нынешних контуре, повороте, масштабе, возрасте животного и правках атласа."""
-    st = request.app.state
+class AgainItem(Again):
+    job_id: str
+
+
+class AgainBatch(BaseModel):
+    items: list[AgainItem] = Field(min_length=1, max_length=50)
+
+
+async def _again_item(st, job_id: str, body: Again, *, check: bool = False) -> dict:
+    """Сначала проверить связь среза и возраст. Проверка не создаёт файлов и заданий."""
     j = await st.queue.call("GET", f"/jobs/{_id(job_id)}")
     if j["state"] != "done" or j["type"] not in ("section.myelin", "section.neurons", "section.borders"):
         raise HTTPException(409, "пересчитать можно только готовую карту пластин")
@@ -134,18 +146,47 @@ async def again(request: Request, job_id: str, body: Again, user: dict = Depends
     s = st.sections.get(j["section"])
     if not st.results.matches(job_id, s):
         raise HTTPException(409, "не удалось подтвердить соответствие карты и снимка")
+    keep_borders = False
     if j["type"] == "section.borders":
         first = await st.queue.call("GET", f"/jobs/{j['params']['base']}")
-        rest = [q for q in st.results.stale(first["id"], s) or [] if q["what"] != "um_per_px"]
-        if st.results.matches(first["id"], s) and not rest and not body.params and not body.source and (st.sections.annotation(s["id"], "borders") or {}).get("job") == first["id"]:
-            return (await st.queue.call("POST", "/jobs", {"items": [st.results.with_borders(first, s)], "created_by": user["name"]}))[0]
-        if not st.results.matches(first["id"], s):
+        if first["section"] != s["id"] or not st.results.matches(first["id"], s):
             raise HTTPException(409, "исходная карта не соответствует снимку")
+        rest = [q for q in st.results.stale(first["id"], s) or [] if q["what"] != "um_per_px"]
+        keep_borders = not rest and not body.params and not body.source and (st.sections.annotation(s["id"], "borders") or {}).get("job") == first["id"]
         j = first  # изменилось то, на чём стоит правка: сначала новая карта, затем правку можно перенести на неё
+    specimen = st.results.specimen(s)
+    myelin = not keep_borders and j["type"] == "section.myelin"
+    supported = myelin and specimen["species"] == about()["species"].casefold()
+    project_age = specimen["age_group"] if supported and specimen["age_group"] in AGES else None
+    previous = None
+    if myelin:
+        # Возраст конкретного расчёта хранится в снимке входов, в том числе у импортированной карты.
+        frozen = st.results.frozen(j["id"])
+        if not frozen:
+            raise HTTPException(409, "не удалось подтвердить входы прежней карты")
+        previous = frozen[0]["params"].get("age_group")
+        if previous not in AGES:
+            previous = None
+    choose = supported and not project_age
+    context = json.dumps([job_id, j["id"], specimen, previous, keep_borders], sort_keys=True)
+    token = hashlib.sha256(context.encode()).hexdigest()
+    if check:
+        return {"job_id": job_id, "section": s["id"], "name": s["name"], "project": s["project"],
+                "previous": previous, "project_age": project_age, "choose": choose, "age_check": token}
+    if body.age_check is not None and body.age_check != token:
+        raise HTTPException(409, f"Сведения о срезе «{s['name']}» изменились. Проверьте возраст заново.")
+    if keep_borders:
+        return st.results.with_borders(j, s)
+    if choose and body.params.get("age_group") not in (*AGES, None):
+        raise HTTPException(422, "params.age_group допускает только young, adult или null")
+    if choose and previous and "age_group" not in body.params:
+        raise HTTPException(409, f"Для среза «{s['name']}» ранее применяли возрастную поправку. "
+                                 "Укажите params.age_group (young или adult) либо передайте null для расчёта без поправки.")
     p = {k: v for k, v in {**j["params"], **body.params}.items() if v is not None}
-    p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot(), "specimen": st.results.specimen(s)}
-    if j["type"] == "section.myelin":
-        p["age_group"] = st.results.age(s) or (body.params.get("age_group") if st.results.supported(s) else None)
+    p.pop("map_version", None)
+    p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot(), "specimen": specimen}
+    if myelin:
+        p["age_group"] = project_age or (body.params.get("age_group") if supported else None)
     item = {"type": j["type"], "title": st.sections.title(s, j["type"]), "section": s["id"]}
     if j["type"] == "section.neurons":
         if (body.source or ("points" if j["params"].get("points") else "cells")) == "points":
@@ -159,7 +200,30 @@ async def again(request: Request, job_id: str, body: Again, user: dict = Depends
             if not st.results.matches(cells, s):
                 raise HTTPException(409, "исходные нейроны не соответствуют текущему снимку")
             item["depends_on"] = [cells]
-    return (await st.queue.call("POST", "/jobs", {"items": [{**item, "params": p, "extra": {"after": job_id}}], "created_by": user["name"]}))[0]
+    return {**item, "params": p, "extra": {"after": job_id}}
+
+
+@router.post("/jobs/{job_id}/again", status_code=201)
+async def again(request: Request, job_id: str, body: Again, user: dict = Depends(researcher)):
+    """Режим А: тот же расчёт на нынешних контуре, повороте, масштабе, возрасте животного и правках атласа."""
+    st = request.app.state
+    item = await _again_item(st, job_id, body)
+    return (await st.queue.call("POST", "/jobs", {"items": [item], "created_by": user["name"]}))[0]
+
+
+@router.post("/jobs/again/check", dependencies=[Depends(researcher)])
+async def check_again(request: Request, body: AgainBatch):
+    return [await _again_item(request.app.state, b.job_id, b, check=True) for b in body.items]
+
+
+@router.post("/jobs/again/batch", status_code=201)
+async def again_batch(request: Request, body: AgainBatch, user: dict = Depends(researcher)):
+    """Проверить все срезы до отправки единого пакета в очередь."""
+    if len({b.job_id for b in body.items}) != len(body.items):
+        raise HTTPException(422, "в списке пересчёта повторяется задание")
+    st = request.app.state
+    items = [await _again_item(st, b.job_id, b) for b in body.items]
+    return await st.queue.call("POST", "/jobs", {"items": items, "created_by": user["name"]})
 
 
 class Borders(BaseModel):
@@ -346,17 +410,24 @@ def file(request: Request, job_id: str, path: str, download: bool = False):
 
 @router.get("/jobs/{job_id}/archive", dependencies=[Depends(observer)])
 async def archive(request: Request, job_id: str):
+    from ..archive_files import write_member
+
     root = _folder(request, job_id)
 
     def pack() -> Path:
         folder = request.app.state.workspace / "state" / "uploads"
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=folder, suffix=".zip", delete=False) as t:
-            with zipfile.ZipFile(t, "w", zipfile.ZIP_DEFLATED) as z:
+            path = Path(t.name)
+        try:
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
                 for p in sorted(root.rglob("*")):
                     if p.is_file():
-                        z.write(p, p.relative_to(root).as_posix())
-            return Path(t.name)
+                        write_member(z, p, p.relative_to(root).as_posix())
+            return path
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
     z = await run_in_threadpool(pack)
     return FileResponse(z, filename=f"spinalatlas-{job_id}.zip", media_type="application/zip", background=BackgroundTask(z.unlink, missing_ok=True))
 

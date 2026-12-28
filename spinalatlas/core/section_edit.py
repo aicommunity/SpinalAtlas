@@ -17,7 +17,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon, shape
 from shapely.ops import nearest_points, polygonize, unary_union
 
-from . import atlas, io, lamina, measure, regions, report
+from . import atlas, io, lamina, map_quality, measure, regions, report
 
 GRID = 0.05  # пикселей: до этой точности сводятся общие границы соседних областей
 SIMPLE_MM = 0.008  # упрощение линий для правки
@@ -239,7 +239,10 @@ def run(cfg: dict, out: Path, say) -> dict:
     from .pipeline_neun import measure_profiles, partition, turn
     say(0.05, "Границы на срезе")
     drawn = json.loads(Path(cfg["borders"]).read_text(encoding="utf-8"))
-    base, old = load(cfg["geometry"], cfg["numbers"]), json.loads(Path(cfg["numbers"]).read_text(encoding="utf-8"))
+    old = json.loads(Path(cfg["numbers"]).read_text(encoding="utf-8"))
+    if map_quality.checked(cfg) and (reason := map_quality.saved_reason(old, Path(cfg["geometry"]))):
+        raise NoBorders(reason)
+    base = load(cfg["geometry"], cfg["numbers"])
     made = build(base, drawn["lines"], drawn["labels"])
     if made["problems"]:
         raise NoBorders("границы не собираются в области: " + "; ".join(made["problems"][:5]))
@@ -254,6 +257,8 @@ def run(cfg: dict, out: Path, say) -> dict:
         raise NoBorders("таблица нейронов не соответствует исходному расчёту")
     if cfg.get("neurons") and "measurement_position" not in old:  # новые карты NeuN уже разбиты без перекрытий
         maps = {i: partition(regs, gray) for i, regs in maps.items()}
+    if map_quality.checked(cfg) and (issue := map_quality.invalid_region(maps)):
+        raise NoBorders(map_quality.geometry_reason(issue))
 
     say(0.3, "Площади")
     img = turned(io.imread(cfg["image"]), cfg["quarter_turns"])
@@ -262,7 +267,7 @@ def run(cfg: dict, out: Path, say) -> dict:
     inside = np.zeros(size, np.uint8)
     for g in _polygons(gray):
         cv2.fillPoly(inside, [np.round(np.array(g.exterior.coords) * k).astype(np.int32)], 1)
-    names, lab, agree = consensus(maps, weights, size, k, base.main)
+    names, lab, agree = consensus(maps, weights, size, k, base.main, preserve_holes=map_quality.checked(cfg))
     lab[inside == 0], agree[inside == 0] = -1, 0
     sure = (agree >= cfg["min_agreement"]) & (inside > 0)
     table = []

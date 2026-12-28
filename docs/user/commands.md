@@ -20,6 +20,7 @@ spinalatlas project add "Кошка 12" --animal 12 --species кошка --age a
 spinalatlas section add срез.png --name "Опыт 12" --project koshka-12 --stain myelin --um-per-px 0.65
 spinalatlas section list --project koshka-12
 spinalatlas project export koshka-12 --out koshka.zip   # для другой установки
+spinalatlas project import koshka.zip --preview
 spinalatlas project import koshka.zip
 spinalatlas section process opyt-12 --pipeline myelin --wait
 spinalatlas job list

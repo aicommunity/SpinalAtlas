@@ -9,7 +9,10 @@ const locales: Record<string, Dict> = { ru };
 export type T = (key: Key, vars?: Record<string, string | number>) => string;
 
 export function translator(dict: Dict): T {
-  return (key, vars) => dict[key].replace(/\{(\w+)\}/g, (_, k: string) => String(vars?.[k] ?? ''));
+  // An imported job can name inputs or parameters added by a newer build.
+  return (key, vars) => typeof dict[key] === 'string'
+    ? dict[key].replace(/\{(\w+)\}/g, (_, k: string) => String(vars?.[k] ?? ''))
+    : key;
 }
 
 const Ctx = createContext<T>(translator(ru));

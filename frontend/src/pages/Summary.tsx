@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { get, url, type Project } from '../api';
+import { ExportDialog } from '../Archive';
 import { Plot, tick, ticks } from '../chart';
 import { useProject, useProjectTrail } from '../here';
 import { num, percent, useT, type Key } from '../i18n';
@@ -20,6 +21,7 @@ export function SummaryPage() {
   const project = useLoad((s) => get<Project>(`/projects/${pid}`, s), [pid]);
   const state = useLoad((s) => get<Data>(`/projects/${pid}/summary`, s), [pid]);
   const [metric, setMetric] = useState<Metric>();
+  const [exporting, setExporting] = useState(false);
   useProject(project.data?.id, project.data?.name);
   const trail = useProjectTrail(project.data?.id, project.data?.name);
   return <Loaded state={state}>{(d) => {
@@ -28,7 +30,8 @@ export function SummaryPage() {
     const value = (r: Row, region: string) => r.regions.find((c) => c.region === region);
     const total = (r: Row) => r.regions.reduce((s, c) => s + (c[now] ?? 0), 0);
     const rows = d.rows.filter((r) => r.regions.some((c) => c[now] != null));
-    return <Page title={t('nav.summary')} trail={trail} wide actions={d.rows.length > 0 && <><a className="btn btn-plain" href={url(`/archive?project=${pid}`)}>{t('summary.archive')}</a><a className="btn btn-main" href={url(`/projects/${pid}/summary.csv`)}>{t('summary.csv')}</a></>}>
+    return <Page title={t('nav.summary')} trail={trail} wide actions={d.rows.length > 0 && <><Button onClick={() => setExporting(true)}>{t('summary.archive')}</Button><a className="btn btn-main" href={url(`/projects/${pid}/summary.csv`)}>{t('summary.csv')}</a></>}>
+      {exporting && <ExportDialog project={pid} name={project.data?.name ?? pid} onClose={() => setExporting(false)} />}
       <p className="lead">{t('summary.about', { n: d.rows.length, of: d.all })}</p>
       {!!d.excluded?.length && <div className="warning"><strong>{t('summary.excluded', { n: d.excluded.length })}</strong>
         <ul>{d.excluded.map((r) => <li key={r.section}><Link to={`/sections/${r.section}`}>{r.name}</Link> — {r.reason}</li>)}</ul></div>}

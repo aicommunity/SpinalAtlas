@@ -51,7 +51,7 @@ def test_scrap_is_refused_and_not_mapped(tmp_path):
 
 
 def test_odd_shape_is_not_named(tmp_path):
-    """Круг вместо бабочки: карта строится, но сегмент не назван, и в результате сказано почему."""
+    """Круг вместо бабочки: остаются контур и объяснение отказа, без карты и сегмента."""
     img = np.full((900, 1100, 3), 245, np.uint8)
     cv2.ellipse(img, (550, 450), (420, 330), 0, 0, 360, (70, 80, 90), -1)
     cv2.ellipse(img, (430, 420), (210, 120), 35, 0, 360, (170, 185, 195), -1)
@@ -62,6 +62,7 @@ def test_odd_shape_is_not_named(tmp_path):
         io.imwrite("images/a.png", img)
         r = pipeline.run_config({"id": "s", "image": "images/a.png", "stain": "myelin", "um_per_px": None, "level": NEW, "candidates": 2, "min_agreement": 0.7}, tmp_path / "out")
     assert r["result"]["level"]["refused"] and segment.NOT_BUTTERFLY in r["result"]["doubts"] and "отказ" in r["text"]
+    assert not r["result"]["candidates"] and not (tmp_path / "out/labels.tif").exists()
     assert segment.NOT_BUTTERFLY in (tmp_path / "out/report.html").read_text(encoding="utf-8")
 
 

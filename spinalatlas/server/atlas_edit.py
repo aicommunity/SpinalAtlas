@@ -154,8 +154,8 @@ class AtlasEdits:
             lamina.save(pid, pos, lines, labels, REVIEWED if reviewed else DRAFT, virtual, {"author": author, "updated_at": time.time(), "revision": revision + 1})
         return {**self.get(pid), "problems": problems}
 
-    def adopt(self, pid: str, e: dict) -> str:
-        """Правка из архива. Своя, более новая, остаётся; прежняя уходит в историю. Возвращает, что сделано."""
+    def adopt(self, pid: str, e: dict, choose=None) -> str:
+        """Для двух разных пользовательских правок требуем явного решения о версии."""
         pos = self._pos(pid)
         with self._lock, use_workspace(self.ws):
             old = lamina.load_edit(pid)
@@ -170,7 +170,9 @@ class AtlasEdits:
             reviewed = e.get("status") == REVIEWED
             if shape(old) == (lines, virtual, labels) and (old.get("status") == REVIEWED) == reviewed:
                 return "same"
-            if own and (old.get("updated_at") or 0) >= (e.get("updated_at") or 0):
+            if own and choose is None:
+                raise EditError(f"выберите версию правки позиции {pid}", 409)
+            if own and not choose(pid, old, e):
                 return "older"
             _, problems = lamina.regions(pos["gray_matter"], [np.asarray(q) for q in (*lines, *virtual)], [(n, tuple(xy)) for n, xy in labels])
             self._keep(pid)

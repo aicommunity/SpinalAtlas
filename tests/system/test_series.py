@@ -39,6 +39,8 @@ def lab(tmp_path, monkeypatch):
             run = ws / "runs" / i
             run.mkdir(parents=True)
             best = max(probs, key=probs.get).split("_")[0]
+            io.write_json(run / "contours.geojson", {"features": [{"properties": {"candidate": max(probs, key=probs.get), "name": "VIII", "side": "right"},
+                                                                   "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}}]})
             io.write_json(run / "result.json", {"level": {"best_segment": best, "refused": False, "positions": probs}, "candidates": {max(probs, key=probs.get): 1.0}, "inside": neurons, "gray_mm2": 5.0,
                                                 "regions": [{"region": "VIII", "neurons": neurons, "area_share": 0.2, "area_mm2": area, "density_per_mm2": neurons / area}]})
             io.write_json(run / "inputs.json", {**provenance("section.neurons", {}), "type": "section.neurons", "params": {"quarter_turns": 0, "um_per_px": 2.0, "specimen": c.app.state.results.specimen(s)},

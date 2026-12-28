@@ -95,3 +95,33 @@ def test_installer_matches_python_task_and_recovers_interrupted_switch(tmp_path,
             (tmp_path / "service.json").write_text(json.dumps(data), encoding="utf-8")
             (tmp_path / "task.xml").write_text(manager.task_xml(service), encoding="utf-8")
             subprocess.run([exe, tmp_path, mode], check=True)
+
+    # Kill neither the host service nor Setup. Separate test processes leave
+    # the real switching journal on disk on both sides of the commit marker.
+    neighbor = tmp_path / "second"
+    neighbor.mkdir()
+    (neighbor / "launcher.exe").write_bytes(b"other")
+    for phase in ("before", "after"):
+        folder = tmp_path / phase
+        folder.mkdir()
+        for name in ("launcher.exe", "install.json"):
+            (folder / name).write_bytes(b"previous")
+        assert subprocess.run([exe, folder, phase], timeout=30).returncode == 23
+        journal = folder / ".install-switch"
+        assert json.loads((journal / "journal.json").read_bytes())["committed"] == (phase == "after")
+        subprocess.run([exe, folder, "recover"], check=True, timeout=30)
+        assert not journal.exists()
+        for name in ("launcher.exe", "install.json"):
+            assert (folder / name).read_bytes() == (b"new" if phase == "after" else b"previous")
+        assert (folder / "new.txt").exists() == (phase == "after")
+        assert (neighbor / "launcher.exe").read_bytes() == b"other"
+
+    for marker in ("journal.json.tmp", "journal.json.done"):
+        journal = neighbor / ".install-switch"
+        journal.mkdir()
+        (journal / marker).write_bytes(b"interrupted")
+        if marker.endswith(".done"):
+            (journal / "0001.bak").write_bytes(b"old")
+        subprocess.run([exe, neighbor, "recover"], check=True, timeout=30)
+        assert not journal.exists()
+        assert (neighbor / "launcher.exe").read_bytes() == b"other"

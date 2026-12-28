@@ -53,8 +53,11 @@ def test_hand_contour_and_canal_replace_the_found_ones(ws):
     io.imwrite("images/a.png", broken)
     (ws / "g.json").write_text(json.dumps({"xy": ring.tolist(), "canal": canal.tolist(), "quarter_turns": 0}), encoding="utf-8")
     bad, _ = run(ws, "bad", image="images/a.png")
+    prior, _ = run(ws, "prior", image="images/a.png", map_version=None)
     good, out = run(ws, "good", image="images/a.png", gray=str(ws / "g.json"))
-    assert bad["level"]["segments"]["L4"] < 0.5 < good["level"]["segments"]["L4"]
+    assert bad["level"]["refused"] and not bad["candidates"] and not bad["regions"]
+    assert not bad["level"]["segments"]
+    assert prior["level"]["segments"]["L4"] < 0.5 < good["level"]["segments"]["L4"]
     assert good["auto_contour_dice"] < 0.95 and "auto_contour_dice" not in bad
     made = {f["properties"]["name"]: f["properties"]["origin"] for f in json.loads((out / "contours.geojson").read_text(encoding="utf-8"))["features"][:3]}
     assert made == {"cord": "image", "gray_matter": "manual", "canal": "manual"}

@@ -38,7 +38,8 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
   const start = async () => {
     setBusy(true);
     try {
-      await post(`/sections/${section.id}/process`, { pipeline: p!.name, params: { ...params, ...(range && { level_from: range.from, level_to: range.to }), ...(p!.stain === 'myelin' && age && { age_group: age }) }, cells: cellParams, cells_job: cellsJob || null });
+      const withAge = p!.stain === 'myelin' && section.species?.trim() && !otherSpecies(section.species) && !known(section.age_group);
+      await post(`/sections/${section.id}/process`, { pipeline: p!.name, params: { ...params, ...(range && { level_from: range.from, level_to: range.to }), ...(withAge && age && { age_group: age }) }, cells: cellParams, cells_job: cellsJob || null });
       ok(t('process.queued')); onDone();
     } catch (e) { fail(e); setBusy(false); }
   };

@@ -10,7 +10,7 @@ import numpy as np
 from shapely.geometry import Polygon, box, mapping
 from shapely.ops import unary_union
 
-from . import atlas, io, level, measure, orient, regions, register, report, segment, segments
+from . import atlas, io, level, map_quality, measure, orient, regions, register, report, segment, segments
 
 
 def axis_tilt(gm: np.ndarray, canal) -> tuple[float, float]:
@@ -151,7 +151,7 @@ def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True) -> dic
             "shape_only": level.by_segment(np.mean(list(shape_only.values()), 0), ids), "calibration": cal | ({"measure": measure} if measure != "iou_shape" else {})}
 
 
-def consensus(maps: dict, weights: dict, shape, z: float, main: str | None = None) -> tuple[list[str], np.ndarray, np.ndarray]:
+def consensus(maps: dict, weights: dict, shape, z: float, main: str | None = None, *, preserve_holes: bool = True) -> tuple[list[str], np.ndarray, np.ndarray]:
     """Метка с наибольшим весом и её доля. maps: вариант -> области в пикселях снимка, z — уменьшение растра.
 
     main — вариант, выбранный человеком: метки берутся из него, доля показывает, сколько веса с ними согласно.
@@ -163,14 +163,18 @@ def consensus(maps: dict, weights: dict, shape, z: float, main: str | None = Non
         for r in sorted(regs, key=lambda r: -r["polygon"].area):
             for g in getattr(r["polygon"], "geoms", [r["polygon"]]):
                 if g.geom_type == "Polygon":
-                    cv2.fillPoly(lab, [np.round(np.array(g.exterior.coords) * z).astype(np.int32)], names.index(r["name"]))
+                    rings = [g.exterior, *g.interiors] if preserve_holes else [g.exterior]
+                    cv2.fillPoly(lab, [np.round(np.array(ring.coords) * z).astype(np.int32) for ring in rings], names.index(r["name"]))
         for i in range(len(names)):
             votes[i] += weights[pid] * (lab == i)
         if pid == main:
             own = lab
     if main is not None:
         return names, own, np.where(own >= 0, np.take_along_axis(votes, np.maximum(own, 0)[None], 0)[0], 0)
-    return names, votes.argmax(0), votes.max(0)
+    agree = votes.max(0)
+    labels = votes.argmax(0)
+    labels[agree == 0] = -1
+    return names, labels, agree
 
 
 def turned(img: np.ndarray, quarter: int) -> np.ndarray:
@@ -209,7 +213,8 @@ def species_issue(cfg: dict) -> str:
     return ""
 
 
-def refuse(cfg: dict, out: Path, gray: Polygon, origin: str, reason: str, lev: dict | None = None, extra: tuple = (), count: int | None = None, hint: int | None = None) -> dict:
+def refuse(cfg: dict, out: Path, gray: Polygon, origin: str, reason: str, lev: dict | None = None, extra: tuple = (), count: int | None = None, hint: int | None = None,
+           issue: dict | None = None, doubts: list[str] | None = None) -> dict:
     """Сохранить только наблюдения и объяснение, не строя атласную карту."""
     data = {"refused": True, "best_segment": None, "mass_within_1": 0.0, "positions": {}, "segments": {}}
     if lev:
@@ -219,13 +224,30 @@ def refuse(cfg: dict, out: Path, gray: Polygon, origin: str, reason: str, lev: d
               "contour": cfg.get("contour"), "um_per_px": cfg.get("um_per_px"), "neurons": count, "inside": None}
     if hint:
         result["turn_hint"] = hint
+    if issue:
+        result["map_issue"] = issue
+    if doubts:
+        result["doubts"] = doubts
     io.write_json(out / "result.json", result)
     features = [feat(gray, name="gray_matter", origin=origin), *extra]
     io.write_json(out / "contours.geojson", {"type": "FeatureCollection", "units": "px", "quarter_turns": cfg.get("quarter_turns", 0), "features": features})
     page = out / "report.html"
+    turn = f"<p>Проверьте поворот снимка. Возможно, его нужно повернуть ещё {report.TURN[hint]}.</p>" if hint and map_quality.checked(cfg) else ""
+    note = "Назначения и площади не рассчитаны." if issue and issue["code"] == "invalid_geometry" else "Перенос областей не выполнялся."
     page.write_text('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Отказ</title><h1>Карта не построена</h1>'
-                    f'<p>{html.escape(reason)}</p><p>Контуры сохранены отдельно. Перенос областей не выполнялся.</p></html>', encoding="utf-8")
+                    f'<p>{html.escape(reason)}</p>{turn}<p>Контуры сохранены отдельно. {note}</p></html>', encoding="utf-8")
     return {"report": str(page), "text": "Карта не построена. " + reason, "out": str(out), "result": result}
+
+
+def position_issue(cfg: dict, lev: dict, position: str, doubts: list[str]) -> dict | None:
+    """Максимумы по отдельным позициям и по сумме внутри сегмента могут различаться."""
+    best = lev["best_segment"]
+    if map_quality.checked(cfg) and map_quality.mismatch(best, position):
+        if cfg.get("position") == position:
+            doubts.append(map_quality.manual_warning(best, position))
+        else:
+            return {"code": "position_mismatch", "segment": best, "position": position}
+    return None
 
 
 def run_config(cfg: dict, out: Path | None = None, say=silent) -> dict:
@@ -256,12 +278,13 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     upright = {n: cv2.warpAffine(s[n], rot, s["gm"].shape[::-1], flags=cv2.INTER_NEAREST) for n in ("gm", "cord")}
 
     say(0.2, "Сегмент среза")
-    def stop(reason: str, estimate=None):
+    def stop(reason: str, estimate=None, issue=None, check_turn=False):
         cord = feat(mask_polygon(s["cord"], k), name="cord", origin="manual" if trace and trace.get("cord") else "image")
         canal = {"type": "Feature", "geometry": {"type": "Point", "coordinates": (np.array(s["canal"]) / k).tolist()},
                  "properties": {"name": "canal", "origin": "manual" if trace and trace.get("canal") else "image" if s["canal_seen"] else "computed"}}
-        hint = orient.from_ring(ring, list(ref.values())) if estimate is not None else None
-        return refuse(cfg, out, mask_polygon(s["gm"], k), "manual" if trace else "image", reason, estimate, (cord, canal), hint=hint)
+        hint = orient.from_ring(ring, list(ref.values())) if estimate is not None or check_turn else None
+        return refuse(cfg, out, mask_polygon(s["gm"], k), "manual" if trace else "image", reason, estimate, (cord, canal), hint=hint, issue=issue,
+                      doubts=s["doubts"] if map_quality.checked(cfg) else None)
 
     if issue := species_issue(cfg):
         return stop(issue)
@@ -269,14 +292,18 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     sides = {n: level.from_masks(upright["gm"], upright["cord"], s["canal"], n) for n in ("left", "right")}
     lev = estimate_level(sides, ref, cfg["level"], trust=segment.NOT_BUTTERFLY not in s["doubts"])
-    if lev["refused"] and "specimen" in cfg:
+    if lev["refused"] and ("specimen" in cfg or map_quality.checked(cfg)):
         if segment.NOT_BUTTERFLY in s["doubts"]:
+            if map_quality.checked(cfg):
+                return stop(f"Причина отказа — {segment.NOT_BUTTERFLY}.", check_turn=True)
             return stop("Контур не похож на серое вещество. Проверьте снимок, поворот и границы.")
         return stop("Сегмент определён неуверенно. Проверьте контур или задайте диапазон по протоколу.", lev)
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     hint = orient.from_ring(ring, list(ref.values()))
     traced, skipped, weights, total = pick(order, prob, cfg, edits)
+    if issue := position_issue(cfg, lev, traced[0], s["doubts"]):
+        return stop(map_quality.conflict(lev["best_segment"], traced[0]), lev, issue)
 
     gm_px, cord_px = Polygon(trace["xy"]).buffer(0) if trace else mask_polygon(s["gm"], k), mask_polygon(s["cord"], k)
     if trace and trace.get("cord"):
@@ -302,9 +329,11 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
                 if g.area > 0:
                     maps[i].append({**r, "polygon": g, "side": side})
 
+    if map_quality.checked(cfg) and (issue := map_quality.invalid_region(maps)):
+        return stop(map_quality.geometry_reason(issue), lev, {"code": "invalid_geometry", "segment": lev["best_segment"], **issue})
     say(0.85, "Карта пластин и отчёт")
     z = k
-    names, lab, agree = consensus(maps, weights, s["gm"].shape, z, cfg.get("position"))
+    names, lab, agree = consensus(maps, weights, s["gm"].shape, z, cfg.get("position"), preserve_holes=map_quality.checked(cfg))
     lab[s["gm"] == 0], agree[s["gm"] == 0] = -1, 0
     if not cfg.get("position"):
         lab[(agree == 0)] = -1

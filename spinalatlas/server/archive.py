@@ -19,6 +19,8 @@ from .. import __version__, tasks
 from .._build import build
 from ..core import io
 from ..orchestrator.store import replace_dir
+from .archive_choices import Choices, histories
+from .archive_files import check_logs, check_run, portable, same_file, write_member
 from .projects import ProjectMeta
 from .routes.jobs import Borders
 from .routes.sections import Conclusion, Gray, Points
@@ -29,10 +31,8 @@ FORMAT, SCHEMA = "spinalatlas-archive", 3  # 2 — возраст животно
 MANIFEST = "manifest.json"
 KINDS = {"gray": Gray, "points": Points, "control": Points, "borders": Borders, "conclusion": Conclusion}
 TYPES = ("section.", "cells.segment")
-HISTORY = re.compile(r"^(gray|points|control|borders|conclusion)-\d{4,}-[0-9a-f]{8}\.json$")
 JOB = re.compile(r"^[0-9a-f]{16}$")
 SNAPSHOT = re.compile(r"^[0-9a-f]{16}\.json$")
-PACKED = (".jpg", ".jpeg", ".png", ".npz")  # сжимать ещё раз бесполезно
 ROW = ("id", "type", "title", "params", "depends_on", "section", "created_by", "created_at", "started_at", "finished_at", "attempt", "worker_name", "result", "extra")
 
 
@@ -78,8 +78,7 @@ def pack(st, out: Path, projects: list[dict], jobs: list[dict], author: str, tab
                "projects": [], "sections": [], "jobs": [], "snapshots": [], "atlas": [], "files": {}}
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
         def put(p: Path, at: str) -> str:
-            z.write(p, at, zipfile.ZIP_STORED if p.suffix.lower() in PACKED else None)
-            m["files"][at] = {"size": p.stat().st_size, "sha256": io.sha256(p)}
+            m["files"][at] = write_member(z, p, at)
             return at
 
         def tree(root: Path, at: str) -> None:
@@ -128,6 +127,7 @@ def pack(st, out: Path, projects: list[dict], jobs: list[dict], author: str, tab
         if atlas:
             for p in sorted((st.workspace / "atlas_edits").glob("*.json")):
                 m["atlas"].append({"id": p.stem, "path": put(p, f"атлас/правки/{p.name}")})
+        m["privacy"] = _privacy(m, True)
         z.writestr(MANIFEST, json.dumps(m, ensure_ascii=False, indent=1))
     return m
 
@@ -157,6 +157,8 @@ class Unpacked:
                 raise SectionError("архив создан более новой сборкой: обновите программу", 422)
             names = {i.filename: i for i in z.infolist()}
             listed = self.m.get("files") or {}
+            if len(names) != len(z.infolist()) or set(names) != set(listed) | {MANIFEST} or MANIFEST in listed:
+                raise SectionError("состав архива не совпадает с манифестом или есть дубликаты", 422)
             total = sum(int(f["size"]) for f in listed.values())
             if 2 * total + (1 << 30) > shutil.disk_usage(folder).free:
                 raise SectionError(f"не хватит места: для проверки и переноса нужно {2 * total / 1e9:.1f} ГБ и резерв в 1 ГБ", 507)
@@ -250,8 +252,8 @@ def _inventory(a: Unpacked) -> None:
         for f in used["files"].values():
             if f.get("copy") and m["files"][f"{at}/{f['copy']}"]["sha256"] != f["sha256"]:
                 raise SectionError(f"в архиве изменены входы расчёта {job}", 422)
-        for rel in (j.get("logs") or {}).values():
-            if rel not in a.files:
+        for attempt, rel in (j.get("logs") or {}).items():
+            if not re.fullmatch(r"[1-9]\d*", attempt) or int(attempt) > int(j.get("attempt") or 1) or rel not in a.files:
                 raise SectionError(f"отсутствует журнал расчёта {job}", 422)
 
 
@@ -266,8 +268,15 @@ def unpack(archive: Path, folder: Path) -> Unpacked:
         raise SectionError(f"архив повреждён или неполон: {str(e)[:200]}", 422) from e
 
 
-def place(st, a: Unpacked, author: str) -> tuple[dict, list[dict]]:
+def _privacy(m: dict, portable_paths: bool) -> dict:
+    return {"includes_images": bool(m["sections"]), "includes_annotations": bool(m["atlas"]) or any("/разметка/" in n for n in m["files"]),
+            "includes_logs": any(n.endswith(".log") for n in m["files"]), "portable_paths": portable_paths}
+
+
+def place(st, a: Unpacked, author: str, *, preview: bool = False, resolutions: dict | None = None, inspect: str | None = None) -> tuple[dict, list[dict]]:
     out: dict = {"about": str(a.m.get("about") or ""), "projects": [], "sections": [], "jobs": 0, "known_jobs": 0, "atlas": [], "notes": []}
+    choices = Choices(st, resolutions or {}, inspect)
+    out["privacy"] = _privacy(a.m, all(portable(PurePosixPath(key).name, p) is None for key, p in a.files.items()))
     present = {s["uid"]: s for s in st.sections.all()}
     hashes = {s["sha256"]: s for s in present.values()}
     projects = {p["uid"]: p for p in st.projects.all()}
@@ -317,7 +326,7 @@ def place(st, a: Unpacked, author: str) -> tuple[dict, list[dict]]:
             p = st.sections.root / here["id"] / "section.json"
             write_json(p, {**json.loads(p.read_text(encoding="utf-8")), "created_at": float(d.get("created_at") or time.time()), **({"scale_from": "файл"} if d.get("scale_from") else {})})
         where[s["id"]] = here["id"]
-        out["sections"].append({"id": here["id"], "name": here["name"], "state": "known" if known else "new", "marks": _marks(st, a, s, here["id"], known, out["notes"])})
+        out["sections"].append({"id": here["id"], "name": here["name"], "state": "known" if known else "new", "marks": _marks(st, a, s, here["id"], known, out["notes"], choices)})
     for p in a.m["projects"]:
         order = f"{p['path']}/series.json"
         if order in a.files:
@@ -331,20 +340,27 @@ def place(st, a: Unpacked, author: str) -> tuple[dict, list[dict]]:
                 out["notes"].append(f"Сохранён местный порядок серии «{p['name']}».")
     for rel in a.m["snapshots"]:
         name, text = PurePosixPath(rel).name, a.files[rel].read_bytes()
+        existing = st.existing / "atlas_edits" / "snapshots" / name
+        if existing.exists():
+            if existing.read_bytes() != text:
+                raise SectionError(f"не совпали данные сохранённого снимка атласа {name}", 409)
+            continue
         to = st.workspace / "atlas_edits" / "snapshots" / name
         if SNAPSHOT.match(name) and hashlib.sha256(text).hexdigest()[:16] == name[:16] and not to.exists():
             to.parent.mkdir(parents=True, exist_ok=True)
             to.write_bytes(text)
     rows = _runs(st, a, where, author, out)
     for e in a.m["atlas"]:
-        out["atlas"].append({"id": e["id"], "state": st.atlas.adopt(e["id"], a.json(e["path"]))})
+        out["atlas"].append({"id": e["id"], "state": st.atlas.adopt(e["id"], a.json(e["path"]), choices.atlas)})
+    choices.finish(out, preview)
     return out, rows
 
 
-def _marks(st, a: Unpacked, s: dict, sid: str, known: bool, notes: list[str]) -> list[str]:
-    """Разметка среза. Своя не затирается: чужая становится новой версией, а если своя новее — остаётся своя."""
+def _marks(st, a: Unpacked, s: dict, sid: str, known: bool, notes: list[str], choices: Choices) -> list[str]:
+    """Сохраняем обе истории. Независимые правки требуют выбора исследователя."""
     files, done = a.under(f"{s['path']}/разметка"), []
     folder = st.workspace / "annotations" / sid
+    history = histories(files, folder)
     for kind, model in KINDS.items():
         if f"{kind}.json" not in files:
             continue
@@ -355,22 +371,8 @@ def _marks(st, a: Unpacked, s: dict, sid: str, known: bool, notes: list[str]) ->
             notes.append(f"{s['name']}: разметка «{kind}» в архиве испорчена, пропущена")
             continue
         old = st.sections.annotation(sid, kind) if known else None
-        if old is None or not old.get("revision"):
-            write_json(folder / f"{kind}.json", d)
-            st.sections.freeze(sid, kind)
-        elif content(old) == content(d):
-            continue
-        elif (old.get("updated_at") or 0) >= (d.get("updated_at") or 0):
-            notes.append(f"{s['name']}: здесь разметка новее, чем в архиве, оставлена своя ({kind})")
-            continue
-        else:
-            st.sections.save_annotation(sid, kind, {**content(d), **({"note": d["note"]} if d.get("note") else {})}, str(d.get("author") or "из архива"), old["revision"])
-        done.append(kind)
-    for name, p in files.items():
-        head, _, base = name.partition("/")
-        if head == "history" and HISTORY.match(base) and not (folder / "history" / base).exists():
-            (folder / "history").mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(p, folder / "history" / base)
+        if choices.merge(sid, s, kind, old, d, history.get(kind, []), notes):
+            done.append(kind)
     return done
 
 
@@ -388,12 +390,10 @@ def _runs(st, a: Unpacked, where: dict[str, str], author: str, out: dict) -> lis
         d["params"] = {k: here(v) for k, v in d["params"].items()}
         for f in d["files"].values():
             f["path"] = here(f.get("path"))
+        logs = j.get("logs") or ({str(j.get("attempt") or 1): j["log"]} if j.get("log") else {})
         if existing.exists():
-            inputs = existing / "inputs.json"
-            output = "cells.npz" if j["type"] == "cells.segment" else "result.json"
-            if (not inputs.is_file() or json.loads(inputs.read_text(encoding="utf-8")) != d or
-                    not (existing / output).is_file() or io.sha256(existing / output) != a.m["files"][f"{j['path']}/{output}"]["sha256"]):
-                raise SectionError(f"у существующего расчёта {j['id']} другие входы или результаты", 409)
+            check_run(existing, a.under(j["path"]), d, a.m["files"], j["path"])
+            check_logs(st.existing, j["id"], logs, a.files, a.m["files"], legacy=a.m["schema"] < 3)
             st.known.setdefault(where[j["section"]], {})[j["id"]] = j["type"]
             out["known_jobs"] += 1
             continue
@@ -407,11 +407,16 @@ def _runs(st, a: Unpacked, where: dict[str, str], author: str, out: dict) -> lis
             shutil.copyfile(p, work / name)
         write_json(work / "inputs.json", d)
         replace_dir(work, to)
-        logs = j.get("logs") or ({str(j.get("attempt") or 1): j["log"]} if j.get("log") else {})
         for attempt, path in logs.items():
+            filename = f"{j['id']}.{int(attempt)}.log"
+            previous = st.existing / "state" / "logs" / filename
+            if previous.exists():
+                if not same_file(previous, a.files[path], a.m["files"][path]["sha256"]):
+                    raise SectionError(f"у расчёта {j['id']} уже есть другой журнал попытки {attempt}", 409)
+                continue
             folder = st.workspace / "state" / "logs"
             folder.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(a.files[path], folder / f"{j['id']}.{int(attempt)}.log")
+            shutil.copyfile(a.files[path], folder / filename)
         rows.append({**{k: j.get(k) for k in ROW}, "section": where[j["section"]], "params": {k: here(v) for k, v in j["params"].items()}, "created_by": author,
                      "extra": {**(j.get("extra") or {}), "imported": {"by": author, "at": time.time(), "from": str(j.get("created_by") or "")}}})
     out["jobs"] = len(rows)

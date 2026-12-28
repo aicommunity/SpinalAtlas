@@ -1,17 +1,19 @@
 """Обучение сети контуров с нуля. Настоящие снимки здесь не читаются, учит только `outline_drawn.py`.
 
-python outline_train.py <outline_shapes.npz> <outline.onnx> [зерно] [шагов]
+python outline_train.py <outline_shapes.npz> <outline.onnx> [зерно] [шагов] [--exclude-sparc 3 5]
 Нужны PyTorch и видеокарта с 8 ГБ памяти; 5000 шагов занимают около получаса.
 """
 from __future__ import annotations
 
+import argparse
 import json
-import sys
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from outline_drawn import Drawn
+from outline_sources import digest, inventory, selection
 from torch import nn
 
 BATCH = 12
@@ -52,9 +54,9 @@ def loss(y: torch.Tensor, label: torch.Tensor, spot: torch.Tensor, ask: torch.Te
     return F.cross_entropy(y[:, :3], label, weight) + dice.mean() + 0.08 * (canal * ask).sum() / ask.sum().clamp(min=1)
 
 
-def train(shapes: str, seed: int, steps: int) -> nn.Module:
+def train(shapes: str, seed: int, steps: int, exclude: tuple[str, ...] = (), usage: dict | None = None) -> nn.Module:
     torch.manual_seed(seed)
-    drawn, net = Drawn(shapes, seed=1000 + seed), Net().cuda().to(memory_format=torch.channels_last)
+    drawn, net = Drawn(shapes, seed=1000 + seed, exclude=exclude), Net().cuda().to(memory_format=torch.channels_last)
     mean = torch.optim.swa_utils.AveragedModel(net, multi_avg_fn=torch.optim.swa_utils.get_ema_multi_avg_fn(0.998), use_buffers=True)
     opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=0.02)
     rate = torch.optim.lr_scheduler.OneCycleLR(opt, 3e-3, total_steps=steps, pct_start=0.15)
@@ -80,24 +82,43 @@ def train(shapes: str, seed: int, steps: int) -> nn.Module:
         m.reset_running_stats()
         m.momentum = None
     net.train()
-    drawn = Drawn(shapes, seed=4242)
+    optimization = drawn.usage.tolist()
+    drawn = Drawn(shapes, seed=4242, exclude=exclude)
     with torch.no_grad():
         for _ in range(60):
             net(normal(drawn(6)[0]))
+    if usage is not None:
+        with np.load(shapes, allow_pickle=False) as data:
+            usage.update(inventory(data["cat"], data["id"], exclude, optimization, drawn.usage.tolist()))
     return net.eval()
 
 
 def main() -> None:
     import onnx
-    shapes, out = sys.argv[1], Path(sys.argv[2])
-    seed, steps = (int(sys.argv[k]) if len(sys.argv) > k else d for k, d in ((3, 0), (4, 5000)))
-    net = train(shapes, seed, steps).cpu().float()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("shapes", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("seed", nargs="?", type=int, default=0)
+    parser.add_argument("steps", nargs="?", type=int, default=5000)
+    parser.add_argument("--exclude-sparc", nargs="+", type=int, default=[], metavar="N")
+    args = parser.parse_args()
+    shapes, out, seed, steps = args.shapes, args.out, args.seed, args.steps
+    before = digest(shapes)
+    excluded = selection(shapes, args.exclude_sparc)
+    usage: dict = {}
+    net = train(str(shapes), seed, steps, excluded, usage).cpu().float()
+    if digest(shapes) != before:
+        raise ValueError("Во время обучения изменился архив исходных форм")
+    config = {"seed": seed, "steps": steps, "batch": BATCH, "shapes_sha256": before, "excluded": list(excluded)}
     torch.onnx.export(net, torch.zeros(1, 3, 512, 512), str(out), opset_version=17, input_names=["image"], output_names=["maps"], dynamo=False)
     model = onnx.load(out)
-    for key, value in (("source", "SpinalAtlas outline network, CC BY 4.0"), ("config", json.dumps({"seed": seed, "steps": steps}))):
+    for key, value in (("source", "SpinalAtlas outline network, CC BY 4.0"), ("config", json.dumps(config))):
         e = model.metadata_props.add()
         e.key, e.value = key, value
     onnx.save(model, out)
+    record = {**config, **usage, "model_sha256": digest(out), "torch": torch.__version__, "onnx": onnx.__version__,
+              "code": {n: digest(Path(__file__).with_name(n)) for n in ("outline_train.py", "outline_drawn.py", "outline_sources.py")}}
+    out.with_suffix(out.suffix + ".sources.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(out, out.stat().st_size)
 
 

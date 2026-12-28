@@ -485,9 +485,9 @@ class Team:
                 line(j and s and s["quarter_turns"] == 1 and near(j["result"]["level"], "L4"), "Расчёт прошёл.", "Запустите расчёт среза ещё раз после исправления.")]
 
 
-@lesson("m14_final", "/projects", ("final-1", "final-2", "final-3"))
+@lesson("m14_final", "/projects", ("final-1", "final-2", "final-3b"))
 class Final:
-    WANT = {"final-1": "C8", "final-2": "L5", "final-3": "L4"}
+    WANT = {"final-1": "C8", "final-2": "L5", "final-3b": "L4"}
 
     @staticmethod
     def prepare(c: Copy) -> dict:

@@ -11,7 +11,8 @@ ABOUT = {"versions.json", "config.yaml", "inputs.json"}
 
 def _json(p: Path) -> dict:
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -52,8 +53,14 @@ def compare(a: Path, b: Path) -> dict:
     fa, fb = _files(a), _files(b)
     ra, rb = _json(a / "result.json"), _json(b / "result.json")
     ia, ib = _json(a / "inputs.json"), _json(b / "inputs.json")
+    va, vb = _json(a / "versions.json"), _json(b / "versions.json")
+    complete = bool(ra and rb)
+    environment = [{"what": key, "a": va.get(key), "b": vb.get(key)}
+                   for key in sorted(set(va) | set(vb)) if va.get(key) != vb.get(key)]
     x, y = _areas(ra), _areas(rb)
-    return {"same": fa == fb, "numbers": _numbers(ra) == _numbers(rb), "files": [k for k in sorted(set(fa) | set(fb)) if fa.get(k) != fb.get(k)],
+    return {"same": complete and fa == fb, "numbers": complete and _numbers(ra) == _numbers(rb),
+            "environment": environment, "complete": complete,
+            "files": [k for k in sorted(set(fa) | set(fb)) if fa.get(k) != fb.get(k)],
             "level": {"a": _level(ra), "b": _level(rb)}, "sure_share": {"a": ra.get("sure_share"), "b": rb.get("sure_share")},
             "neurons": {"a": ra.get("neurons"), "b": rb.get("neurons")}, "gray_mm2": {"a": ra.get("gray_mm2"), "b": rb.get("gray_mm2")},
             "regions": [{"name": n, "a": x.get(n), "b": y.get(n)} for n in [*x, *(k for k in y if k not in x)]],

@@ -24,10 +24,11 @@ def over(img: torch.Tensor, mask: torch.Tensor, color: torch.Tensor) -> torch.Te
 
 
 class Drawn:
-    def __init__(self, shapes: str, device: str = "cuda", seed: int = 0, side: int = 512, skip: tuple[str, ...] = ()):
+    def __init__(self, shapes: str, device: str = "cuda", seed: int = 0, side: int = 512, skip: tuple[str, ...] = (), exclude: tuple[str, ...] = ()):
         z = np.load(shapes)
-        keep = np.array([not str(c).startswith(skip) if skip else True for c in z["cat"]])
+        keep = np.array([not str(c).startswith(skip) and str(c) not in exclude for c in z["cat"]])
         cat = z["cat"][keep]
+        self.usage = torch.zeros(len(cat), dtype=torch.long, device=device)
         self.shape = torch.tensor(z["x"][keep], device=device)          # серое и весь срез, 0–255, на квадрате [-1, 1]
         self.canal = torch.tensor(z["canal"][keep], device=device).float()
         self.exact = torch.tensor(cat == "atlas", device=device)        # канал отмечен авторами; у остальных это середина серой спайки
@@ -91,6 +92,7 @@ class Drawn:
         """Снимки, метки ткани, карта канала и признак, что канал на этом рисунке можно спрашивать."""
         r, u, side = self.r, self.u, self.side
         i = torch.multinomial(self.weight, n, True, generator=self.gen)
+        self.usage.index_add_(0, i, torch.ones_like(i))
         canal = self.canal[i]
         cx, cy = canal[:, 0, None, None], canal[:, 1, None, None]
 

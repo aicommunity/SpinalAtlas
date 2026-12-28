@@ -380,9 +380,13 @@ def test_m9_series(page, base):
     expect(w.main.locator("table tbody tr")).to_have_count(8)
     recount = row.get_by_role("button", name=re.compile("^Пересчитать как"))
     expected = recount.inner_text().split()[-1]
-    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/again")) as started:
+    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/jobs/again/batch")) as started:
         recount.click()
-    job = started.value.json()["id"]
+    assert started.value.status == 201
+    item, = started.value.request.post_data_json["items"]
+    assert item["age_check"]
+    queued, = started.value.json()
+    job = queued["id"]
     result = wait(lambda: (q := w.api(f"/jobs/{job}"))["state"] == "done" and q["result"], 90)
     assert result["limit"] == [expected, expected] and result["level"] == expected
     expect(recount).to_have_count(0, timeout=SLOW)
@@ -507,8 +511,8 @@ def test_m14_final(page, base):
     w.dialog().get_by_role("button", name="Создать проект").click()
     w.button("Загрузить снимки").click()
     d = w.dialog()
-    for n in (1, 2, 3):
-        d.get_by_role("button", name=f"final-{n}.png").click()
+    for name in ("final-1", "final-2", "final-3b"):
+        d.get_by_role("button", name=f"{name}.png").click()
     d.get_by_label("Окраска").select_option("myelin")
     d.get_by_label("Масштаб").fill("4")
     d.get_by_role("button", name="Загрузить снимки").click()
@@ -526,7 +530,7 @@ def test_m14_final(page, base):
         if n == 3:
             w.main.get_by_role("link", name="Контуры", exact=True).click()
             expect(page.locator(".canvas svg image")).to_be_visible(timeout=SLOW)
-            w.draw(ring_of(w.truth("final-3")))
+            w.draw(ring_of(w.truth("final-3b")))
             w.save()
             w.main.get_by_role("link", name="Назад", exact=True).click()
         w.compute()

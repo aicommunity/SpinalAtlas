@@ -61,6 +61,7 @@ export function KnownPanel({ known, variant, title, young }: { known: Known; var
   const look = Object.assign({}, ...known.data.sources.map((s) => s.groups)) as Source['groups'];
   const names = [...new Map(pools.map((p) => [p.muscle!, p])).values()].sort((a, b) => a.title!.localeCompare(b.title!, 'ru')), spread = pools.some((p) => p.chance != null), used = known.data.sources.filter((s) => known.data!.levels[variant]?.[s.id]);
   return <fieldset className="layers known"><legend>{t('known.title')}</legend>
+    {known.data.warnings?.map((message) => <p className="warning" key={message}>{message}</p>)}
     {known.data.accepted && <Button small onClick={() => known.setCurrent(known.data?.mode !== 'current')}>{t(known.data.mode === 'current' ? 'known.restore' : 'known.compare')}</Button>}
     <p className="hint">{t(known.data.mode === 'saved' ? 'known.saved' : known.data.mode === 'missing' ? 'known.missing' : 'known.current')}</p>
     {known.choices.length > 1 && <select aria-label={t('known.choose')} value={source.id} onChange={(e) => known.select(e.target.value)}>

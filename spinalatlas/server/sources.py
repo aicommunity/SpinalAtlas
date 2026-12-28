@@ -16,7 +16,10 @@ from typing import Literal, Optional
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from scipy.interpolate import RBFInterpolator
+from shapely.errors import GEOSException
+from shapely.geometry import Polygon
 
+from ..core.map_quality import valid
 from ..core.paths import RESOURCES
 from ..core.report import COLORS
 from ..core.segments import about
@@ -29,7 +32,7 @@ Ring = list[tuple[float, float]]
 
 
 class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
 class Pool(_Strict):
@@ -106,6 +109,32 @@ def digest(data: dict) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _valid_ring(ring: Ring) -> bool:
+    try:
+        return len(ring) >= 3 and np.isfinite(ring).all() and valid(Polygon(ring))
+    except (ValueError, TypeError, GEOSException):
+        return False
+
+
+def checked_overlay(overlay: dict) -> dict:
+    """Проверяем именно передаваемые координаты после привязки и округления. Снимок на диске не меняем."""
+    warnings = list(overlay.get("warnings", []))
+    levels = {}
+    for pid, sources in overlay["levels"].items():
+        levels[pid] = {}
+        for sid, source in sources.items():
+            for kind, entries in source.items():
+                for entry in entries:
+                    rings = entry.get("rings", [])
+                    if not rings or not all(_valid_ring(r) for r in [*rings, *entry.get("wide", [])]):
+                        label = entry.get("name") or entry.get("muscle") or entry.get("group") or "зона мотонейронов"
+                        side = "слева" if entry["side"] == "left" else "справа"
+                        warnings.append(f"{pid}, {sid}, {label} {side}. Область скрыта из-за нарушения геометрии наложения.")
+                        continue
+                    levels[pid].setdefault(sid, {}).setdefault(kind, []).append(entry)
+    return {**overlay, "levels": levels, **({"warnings": warnings} if warnings else {})}
+
+
 class Sources:
     def __init__(self, workspace: Path):
         self.root = Path(workspace) / "sources"
@@ -173,8 +202,8 @@ class Sources:
             return None
         try:
             overlay = json.loads((self.root / "overlays" / f"{key}.json").read_text(encoding="utf-8"))
-            return overlay if digest(overlay) == key else None
-        except (OSError, ValueError):
+            return checked_overlay(overlay) if digest(overlay) == key else None
+        except (OSError, ValueError, KeyError, TypeError):
             return None
 
     def on_map(self, run: Path, candidates: list[str], species: str = "") -> dict:
@@ -213,7 +242,7 @@ class Sources:
                 for (sid, kind, n), r in rings.items():
                     d = next(q for q in found if q["id"] == sid)
                     v = d["positions"][c][kind][n]
-                    row = {"side": side, "rings": r["rings"]}
+                    row = {"side": side, "rings": r.get("rings", [])}
                     if kind == "motor":
                         row |= {"color": "#c2571a"}
                     elif kind == "regions":
@@ -223,4 +252,4 @@ class Sources:
                         if kind == "pools":
                             row |= {"muscle": v["muscle"], "title": d["muscles"].get(v["muscle"], v["muscle"]), "wide": r.get("wide", []), "chance": v.get("chance")}
                     out["levels"][c].setdefault(sid, {}).setdefault(kind, []).append(row)
-        return out
+        return checked_overlay(out)

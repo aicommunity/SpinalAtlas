@@ -12,8 +12,8 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon, mapping
 
-from . import assign, atlas, harnie, io, level, measure, neurons, orient, regions, register, report, segment, segments
-from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, read_edits, refuse, silent, species_issue, told, zoned
+from . import assign, atlas, harnie, io, level, map_quality, measure, neurons, orient, regions, register, report, segment, segments
+from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, position_issue, read_edits, refuse, silent, species_issue, told, zoned
 
 OUT = "вне серого вещества"
 
@@ -185,11 +185,14 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     at = atlas.load(cfg.get("atlas_dir", segments.BUILTIN))
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     lev = estimate_level({k: level.from_polygon(h) for k, h in halves.items()}, ref, cfg["level"])
-    if lev["refused"] and "specimen" in cfg:
+    if lev["refused"] and ("specimen" in cfg or map_quality.checked(cfg)):
         return refuse(cfg, out, gm, trace["origin"], "Сегмент определён неуверенно. Проверьте нейроны, контур и диапазон.", lev, count=len(pts))
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     traced, skipped, share_of, _ = pick(order, prob, cfg, edits)
+    doubts = []
+    if issue := position_issue(cfg, lev, traced[0], doubts):
+        return refuse(cfg, out, gm, trace["origin"], map_quality.conflict(lev["best_segment"], traced[0]), lev, count=len(pts), issue=issue)
     weights = list(share_of.values())
     hint = orient.from_ring(ring, list(ref.values()))
 
@@ -205,9 +208,18 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
             moves[f"{i}_{side}"] = {"points_atlas_mm": grid.round(4).tolist(), "points_image_px": fr.to_image(t(grid)).round(2).tolist()}
             for g in regions.warp(regs, t):
                 q = g["polygon"].intersection(halves[side])
-                if not q.is_empty:
+                if not q.is_empty and (q.area > 0 or not map_quality.checked(cfg)):
                     maps[i].append({**g, "polygon": poly_map(q, fr.to_image), "side": side})
+
+    def reject_geometry(problem):
+        issue = {"code": "invalid_geometry", "segment": lev["best_segment"], **problem}
+        return refuse(cfg, out, gm, trace["origin"], map_quality.geometry_reason(problem), lev, count=len(pts), issue=issue)
+
+    if map_quality.checked(cfg) and (issue := map_quality.invalid_region(maps)):
+        return reject_geometry(issue)
     maps = {i: partition(regs, gm) for i, regs in maps.items()}
+    if map_quality.checked(cfg) and (issue := map_quality.invalid_region(maps)):
+        return reject_geometry(issue)
 
     say(0.85, "Таблица нейронов и отчёт")
     half = {k: fr.to_half(pts) for k, fr in frames.items()}
@@ -233,7 +245,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
            "auto_contour_dice": auto_dice, "symmetry": frames["left"].symmetry,
            "level": {"best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]), "refused": bool(lev["refused"]),
                      "by_side": lev["sides"], "segments": lev["segments"], "positions": prob, **lev["extra"]},
-           "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, **told(cfg, hint)}
+           "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, **told(cfg, hint, doubts)}
     io.write_json(out / "result.json", res)
     io.write_json(out / "transforms.json", moves)
     page = _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm)

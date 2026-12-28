@@ -9,6 +9,25 @@ class OwnershipProbe
     static int Main(string[] args)
     {
         string dir = Path.GetFullPath(args[0]);
+        if (args[1] == "recover")
+        {
+            InstallSwitch.Recover(dir);
+            InstallSwitch.Recover(dir);
+            return 0;
+        }
+        if (args[1] == "before" || args[1] == "after")
+        {
+            var change = new InstallSwitch(dir);
+            foreach (string name in new[] { "launcher.exe", "new.txt", "install.json" })
+            {
+                string path = Path.Combine(dir, name);
+                change.TrackFile(path);
+                File.WriteAllText(path, "new");
+            }
+            if (args[1] == "after") change.Commit();
+            // End this disposable test process without rollback, resume or cleanup.
+            Environment.Exit(23);
+        }
         var service = Json.Parse(File.ReadAllText(Path.Combine(dir, "service.json"), Encoding.UTF8));
         string task = File.ReadAllText(Path.Combine(dir, "task.xml"), Encoding.UTF8);
         var record = new InstallRecord { ProgramDir = dir, InstallId = new string('a', 32), AllUsers = args[1] == "machine" };

@@ -48,6 +48,16 @@ $sdist = Join-Path $bundle "spinalatlas-$($report.version).tar.gz"
 python -m twine check --strict $wheel $sdist
 ```
 
+Для проверки копии комплекта перед испытаниями Windows сравните полный коммит и SHA-256 отчёта с независимо сохранёнными значениями из сборочной среды. Одинаковый номер версии может относиться к нескольким разным сборкам. В примере обе переменные окружения задают заранее по ведомости исходной сборки.
+
+```powershell
+if (!$env:EXPECTED_COMMIT -or !$env:EXPECTED_REPORT_SHA256) { throw 'Укажите коммит и SHA-256 отчёта' }
+powershell.exe -NoProfile -File installer\tests\vm_check.ps1 -Case Verify -Bundle $bundle -Evidence "$env:TEMP\SpinalAtlas-evidence" -ExpectedCommit $env:EXPECTED_COMMIT -ExpectedReportSha256 $env:EXPECTED_REPORT_SHA256
+if ($LASTEXITCODE) { throw 'Ошибка проверки комплекта' }
+```
+
+Статус `files-only` подтверждает только файлы. Установку, обновление, восстановление и удаление проверяют отдельно на чистых системах.
+
 Для `twine check` нужен отдельный Python с Twine. Перед публикацией проверьте установку обоих архивов в чистых окружениях, состав открытых данных и весь диапазон изменений по `tools/check_open.py`. Команды подготовки кандидата ничего не публикуют.
 
 ## Проверка Python на Windows и Linux

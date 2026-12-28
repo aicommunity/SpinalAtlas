@@ -25,7 +25,7 @@ from .projects import Projects
 from .sections import SectionError, Sections, write_json
 
 
-def _stage(st, data: archive.Unpacked, author: str, root: Path) -> tuple[dict, list[dict], dict]:
+def _stage(st, data: archive.Unpacked, author: str, root: Path, preview: bool, resolutions: dict | None, inspect: str | None) -> tuple[dict, list[dict], dict]:
     """Копируем только описания и правки. Исходные изображения и старые runs не дублируем."""
     ws = st.workspace
     root.mkdir(parents=True)
@@ -49,7 +49,7 @@ def _stage(st, data: archive.Unpacked, author: str, root: Path) -> tuple[dict, l
     sections = Sections(root)
     stage = SimpleNamespace(workspace=root, sections=sections, projects=Projects(root, sections),
                             atlas=AtlasEdits(root), existing=ws, known={})
-    report, rows = archive.place(stage, data, author)
+    report, rows = archive.place(stage, data, author, preview=preview, resolutions=resolutions, inspect=inspect)
     for src, dst in copied:
         if dst.read_bytes() == src.read_bytes():
             dst.unlink()
@@ -144,7 +144,7 @@ class Transfer:
                 if missing:
                     query["before"] = page[-1]["seq"]
 
-    async def apply(self, data: archive.Unpacked, author: str, preview: bool) -> dict:
+    async def apply(self, data: archive.Unpacked, author: str, preview: bool, resolutions: dict | None = None, inspect: str | None = None) -> dict:
         async with self.entry:
             await self.idle.wait()
             await self._recover()
@@ -152,7 +152,7 @@ class Transfer:
             root = self.folder / token
             try:
                 try:
-                    report, rows, known = await run_in_threadpool(_stage, self.st, data, author, root)
+                    report, rows, known = await run_in_threadpool(_stage, self.st, data, author, root, preview, resolutions, inspect)
                     await self._check_known(known)
                 except (SectionError, EditError):
                     raise

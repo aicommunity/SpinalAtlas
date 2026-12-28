@@ -247,7 +247,7 @@ class Sections:
     @synchronized
     def save_annotation(self, sid: str, kind: str, data: dict, author: str, base: int | None) -> dict:
         old = self.annotation(sid, kind)
-        if (old or {}).get("revision", 0) != (base or 0):
+        if ((old or {}).get("revision") or 0) != (base or 0):
             raise SectionError("разметку за это время изменил другой человек: откройте её заново", 409)
         if old:
             self.freeze(sid, kind)  # разметка, сделанная до появления истории
@@ -263,7 +263,7 @@ class Sections:
         if d is None:
             return None
         text = json.dumps(d, ensure_ascii=False, indent=1)
-        name = f"{kind}-{d.get('revision', 0):04d}-{hashlib.sha256(text.encode()).hexdigest()[:8]}.json"
+        name = f"{kind}-{d.get('revision') or 0:04d}-{hashlib.sha256(text.encode()).hexdigest()[:8]}.json"
         p = self.ws / "annotations" / sid / "history" / name
         if not p.is_file():
             write_json(p, d)
@@ -294,4 +294,4 @@ class Sections:
         """История разметки, новые версии первыми."""
         self.folder(sid)
         found = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((self.ws / "annotations" / sid / "history").glob(f"{kind}-*.json"))]
-        return sorted(found, key=lambda d: d.get("revision", 0), reverse=True)
+        return sorted(found, key=lambda d: d.get("revision") or 0, reverse=True)

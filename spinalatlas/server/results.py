@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..core import compare, io, neurons, section_edit
+from ..core import compare, io, map_quality, neurons, section_edit
 from ..core.paths import use_workspace
 from ..core.regions import current_edits
 from ..core.segments import about
@@ -109,8 +109,8 @@ class Results:
             if not expected or expected != section["stain"]:
                 return "окраска среза не соответствует расчёту, уточните окраску и запустите подходящий расчёт"
             result = json.loads((self.folder(job_id) / "result.json").read_text(encoding="utf-8"))
-            if result["level"].get("refused", True):
-                return result.get("reason") or "отказ от карты: проверьте контур и уровень, затем пересчитайте"
+            if reason := map_quality.saved_reason(result, self.folder(job_id) / "contours.geojson"):
+                return reason
             position = result.get("position")
             used = position.split("_")[0] if position else result["level"]["best_segment"]
             if level and level != used:
@@ -180,6 +180,9 @@ class Results:
             if not current or not self.matches(job["id"], current):
                 raise QueueError("снимок с тех пор удалён или заменён: повторить расчёт нельзя", 409)
         d, params = got[0], dict(got[0]["params"])
+        if d["type"] in ("section.myelin", "section.neurons", "section.borders"):
+            # Версию определяют фактические входы, в том числе у повторов, а не вновь провалидированная заявка очереди.
+            params.setdefault("map_version", None)
         if job.get("section") and (not params.get("specimen") or not d.get("resources")):
             raise QueueError("у старого расчёта не подтверждены условия. Выберите новый расчёт", 409)
         if d.get("resources") and d["resources"] != resources(d["type"], params.get("contour")):
@@ -209,6 +212,8 @@ class Results:
         p = self.folder(base) / "contours.geojson"
         if not p.is_file():
             raise QueueError("у этого расчёта нет карты", 404)
+        if reason := map_quality.saved_reason(json.loads((p.parent / "result.json").read_text(encoding="utf-8")), p):
+            raise QueueError(reason, 409)
         return _base(p.parent, p.stat().st_mtime)
 
     def with_borders(self, base: dict, s: dict) -> dict:

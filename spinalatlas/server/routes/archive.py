@@ -1,12 +1,14 @@
 """Выгрузка проектов и правок атласа одним архивом и их загрузка."""
 from __future__ import annotations
 
+import json
+import re
 import tempfile
 import uuid
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
@@ -14,6 +16,7 @@ from starlette.background import BackgroundTask
 from ...core import summary
 from .. import archive
 from ..access import observer, researcher
+from ..archive_choices import MAX_CHOICES
 from .series import _accepted
 
 router = APIRouter()
@@ -62,8 +65,18 @@ async def export(request: Request, project: list[str] = Query([], max_length=500
 
 
 @router.post("/archive", status_code=201)
-async def load(request: Request, file: UploadFile = File(...), preview: bool = False, user: dict = Depends(researcher)):
+async def load(request: Request, file: UploadFile = File(...), preview: bool = False,
+               resolutions: str = Form("{}", max_length=1 << 20), inspect: str | None = Query(None, pattern=r"^[a-f0-9]{64}$"),
+               user: dict = Depends(researcher)):
     """Загружает архив. Отчёт говорит, что появилось, что уже было и что оставлено как есть."""
+    try:
+        choices = json.loads(resolutions)
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(422, "решения о версиях должны быть объектом JSON") from exc
+    if not isinstance(choices, dict) or len(choices) > MAX_CHOICES or any(not re.fullmatch(r"[a-f0-9]{64}", k) or v not in ("current", "incoming") for k, v in choices.items()):
+        raise HTTPException(422, "укажите для каждой развилки current или incoming")
+    if inspect and not preview:
+        raise HTTPException(422, "сравнение версий доступно только при предварительном просмотре")
     st = request.app.state
     folder = st.workspace / "state" / "uploads"
     folder.mkdir(parents=True, exist_ok=True)
@@ -74,6 +87,6 @@ async def load(request: Request, file: UploadFile = File(...), preview: bool = F
                 await run_in_threadpool(f.write, block)
         with tempfile.TemporaryDirectory(dir=folder) as work:
             data = await run_in_threadpool(archive.unpack, tmp, Path(work))
-            return await st.transfer.apply(data, user["name"], preview)
+            return await st.transfer.apply(data, user["name"], preview, choices, inspect)
     finally:
         tmp.unlink(missing_ok=True)

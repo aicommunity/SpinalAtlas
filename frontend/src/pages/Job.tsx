@@ -92,6 +92,7 @@ function Outcome({ job, only }: { job: Job; only?: 'report' | 'files' }) {
     {only !== 'files' && report && <><h2>{t('job.report')} <a className="aside-link" href={at(report)} target="_blank" rel="noreferrer">{t('job.reportOpen')}</a></h2>
       <Report src={at(report)} /></>}
     {only !== 'report' && <><h2>{t('job.files')} <a className="aside-link" href={url(`/jobs/${job.id}/archive`)}>{t('job.archive')}</a></h2>
+    <p className="hint">{t('archive.runPrivate')}</p>
     <Loaded state={files}>{(all) => <ul className="files">{all.map((f) => <li key={f.path}><a href={`${at(f.path)}?download=1`}>{f.path}</a> <span className="hint">{bytes(f.size)}</span></li>)}</ul>}</Loaded></>}
   </>;
 }

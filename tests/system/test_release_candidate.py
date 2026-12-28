@@ -1,4 +1,5 @@
 """Контроль ложного успеха сборки на крошечных вымышленных файлах."""
+import hashlib
 import importlib
 import json
 import os
@@ -95,14 +96,18 @@ def test_vm_file_verification_is_not_a_pass_for_installer(release, tmp_path):
     item = folder / "test.bin"
     item.write_bytes(b"ok")
     release.write_report(folder, {"version": "0.0.1", "commit": "a" * 40, "variants": ["client", "lite", "full"]})
-    for changed in (False, True):
-        if changed:
+    digest = hashlib.sha256((folder / "build-report.json").read_bytes()).hexdigest()
+    for problem in ("none", "commit", "digest", "file"):
+        changed = problem != "none"
+        if problem == "file":
             item.write_bytes(b"no")
-        evidence = tmp_path / f"result-{changed}"
-        # Windows PowerShell 5.1 не должен загружать модули pwsh 7 из родительского процесса.
-        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+        evidence = tmp_path / f"result-{problem}"
+        # Windows PowerShell 5.1 должен работать и при запуске из pwsh 7.
+        env = dict(os.environ)
         proc = subprocess.run(["powershell.exe", "-NoProfile", "-File", BUILD.parent / "tests/vm_check.ps1",
-                               "-Bundle", folder, "-Evidence", evidence, "-Case", "Verify"], env=env, capture_output=True)
+                               "-Bundle", folder, "-Evidence", evidence, "-Case", "Verify",
+                               "-ExpectedCommit", ("b" if problem == "commit" else "a") * 40,
+                               "-ExpectedReportSha256", "0" * 64 if problem == "digest" else digest], env=env, capture_output=True)
         path, = evidence.glob("*/case.json")
         case = json.loads(path.read_text(encoding="utf-8-sig"))
         assert bool(proc.returncode) == changed

@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory)][string]$Evidence,
     [ValidateSet('Verify','Prerequisites','Client','Lite','Full','MissingPart','Upgrade')][string]$Case = 'Verify',
     [ValidateSet('client','cpu','cuda')][string]$Profile = 'client',
-    [string]$Old
+    [string]$Old,
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedCommit,
+    [ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedReportSha256
 )
 $ErrorActionPreference = 'Stop'
 $Bundle = (Resolve-Path -LiteralPath $Bundle).Path
@@ -31,11 +33,16 @@ function Invoke-Check([string]$script, [string[]]$options) {
     $record.steps += [ordered]@{ test = $script; exit = $rc; log = $log }
     if ($rc) { throw "$script exited $rc. See $log" }
 }
+$savedModulePath = $env:PSModulePath
 try {
+    # A caller hosted in PowerShell Core may have exported incompatible Utility modules.
+    # Put the Windows PowerShell modules first for this check and its child processes.
+    $env:PSModulePath = (Join-Path $PSHOME 'Modules') + [IO.Path]::PathSeparator + $savedModulePath
     $reportPath = Join-Path $Bundle 'build-report.json'
     $report = Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $record.commit = $report.commit
     $record.version = $report.version
+    if ($ExpectedCommit -and $report.commit -ne $ExpectedCommit) { throw 'Unexpected build commit.' }
     if ($report.commit -notmatch '^[a-f0-9]{40}$' -or ($report.variants | Sort-Object) -join ',' -ne 'client,full,lite') {
         throw 'Expected the complete candidate with a full commit ID.'
     }
@@ -43,6 +50,7 @@ try {
     $sums = @(Get-Content -LiteralPath (Join-Path $Bundle 'SHA256SUMS.txt') -Encoding UTF8)
     if ($sums.Count -ne ($report.files.Count + 1)) { throw 'Unexpected checksum list length.' }
     $receipt = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash
+    if ($ExpectedReportSha256 -and $receipt -ne $ExpectedReportSha256) { throw 'Unexpected build report SHA-256.' }
     if ($sums -notcontains "$receipt  build-report.json") { throw 'Wrong build report checksum.' }
     foreach ($item in $report.files) {
         if ([IO.Path]::GetFileName($item.name) -ne $item.name) { throw 'Invalid filename.' }
@@ -84,7 +92,9 @@ try {
     $record.error = $_.Exception.Message
     throw
 } finally {
-    $record.finished = [DateTime]::UtcNow.ToString('o')
-    $record | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dir 'case.json') -Encoding UTF8
-    Write-Output "Evidence: $dir"
+    try {
+        $record.finished = [DateTime]::UtcNow.ToString('o')
+        $record | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dir 'case.json') -Encoding UTF8
+        Write-Output "Evidence: $dir"
+    } finally { $env:PSModulePath = $savedModulePath }
 }

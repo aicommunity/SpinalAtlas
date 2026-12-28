@@ -103,7 +103,18 @@ namespace SpinalAtlas.Setup
             if (!Directory.Exists(directory)) return;
             if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("Каталог резервной копии является ссылкой: " + directory);
-            if (!File.Exists(journal)) throw new IOException("Нет журнала восстановления: " + directory);
+            if (!File.Exists(journal))
+            {
+                // A stop while creating the initial journal cannot have changed a tracked file.
+                // A retired journal means that rollback or resume already finished.
+                if (File.Exists(journal + ".done") ||
+                    Directory.EnumerateFileSystemEntries(directory).All(p => p == journal + ".tmp"))
+                {
+                    CleanupDirectory(directory);
+                    return;
+                }
+                throw new IOException("Нет журнала восстановления: " + directory);
+            }
             var serializer = new JavaScriptSerializer();
             var value = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(journal, Encoding.UTF8));
             if (!Convert.ToBoolean(value["committed"]))
@@ -150,12 +161,19 @@ namespace SpinalAtlas.Setup
         void Cleanup() { CleanupDirectory(directory); }
         static void CleanupDirectory(string directory)
         {
+            // Retire the journal before removing a single backup. Otherwise a crash
+            // after rollback can leave a live journal referring to a missing backup.
+            string journal = Path.Combine(directory, "journal.json");
+            string retired = journal + ".done";
+            if (File.Exists(journal)) File.Move(journal, retired);
             foreach (string file in Directory.GetFiles(directory))
             {
+                if (file == retired) continue;
                 if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Ссылка в резервной копии: " + file);
                 File.Delete(file);
             }
+            if (File.Exists(retired)) File.Delete(retired);
             Directory.Delete(directory);
         }
     }

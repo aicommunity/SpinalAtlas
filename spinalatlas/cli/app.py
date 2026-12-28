@@ -421,10 +421,27 @@ def project_export(projects: list[str] = typer.Argument(None, help="Номера
 
 
 @project_app.command("import")
-def project_import(archive: Path = typer.Argument(..., exists=True, dir_okay=False), server: Optional[str] = SERVER) -> None:
-    """Загрузить архив. Свои данные не затираются."""
+def project_import(archive: Path = typer.Argument(..., exists=True, dir_okay=False), server: Optional[str] = SERVER,
+                   preview: bool = typer.Option(False, "--preview", help="Проверить и вывести JSON без загрузки в коллекцию."),
+                   inspect: Optional[str] = typer.Option(None, "--inspect", help="Сравнить две правки по ключу из предварительной проверки."),
+                   resolutions: Optional[Path] = typer.Option(None, "--resolutions", exists=True, dir_okay=False, help="JSON с выбором current или incoming для каждого ключа.")) -> None:
+    """Проверить архив или загрузить его с явным выбором параллельных правок."""
+    import json
+    choices = None
+    if resolutions:
+        if preview or inspect:
+            raise typer.BadParameter("для проверки не нужны решения о загрузке")
+        try:
+            choices = json.loads(resolutions.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as e:
+            raise typer.BadParameter("не удалось прочесть JSON решений") from e
+        if not isinstance(choices, dict) or not choices or any(v not in ("current", "incoming") for v in choices.values()):
+            raise typer.BadParameter("в JSON укажите для каждого ключа current или incoming")
     with _api(server) as s:
-        r = s.load(archive)
+        if preview or inspect:
+            typer.echo(json.dumps(s.load(archive, preview=True, inspect=inspect), ensure_ascii=False, indent=2))
+            return
+        r = s.load(archive, resolutions=choices)
         for p in r["projects"]:
             typer.echo(f"проект {p['id']}: {p['name']}{'' if p['state'] == 'new' else ' (уже был)'}")
         new = sum(q["state"] == "new" for q in r["sections"])

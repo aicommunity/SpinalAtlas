@@ -1,10 +1,61 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { ImportDialog } from './Archive';
-import { call } from './api';
+import { ApiError, call } from './api';
 
 vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), call: vi.fn() }));
+afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+const blank = { projects: [], sections: [], jobs: 0, known_jobs: 1, atlas: [], notes: [], about: '' };
+const conflict = {
+  key: 'a', id: 's1', name: 'Срез 1', kind: 'gray', reason: 'parallel', current: 2, incoming: 2,
+  current_summary: { author: 'Исследователь А', note: 'Левая сторона' },
+  incoming_summary: { author: 'Исследователь Б', note: 'Правая сторона' },
+};
+
+function openArchive() {
+  const done = vi.fn();
+  render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><ImportDialog onClose={vi.fn()} onDone={done} /></MemoryRouter>);
+  screen.getByRole('dialog', { hidden: true }).setAttribute('open', '');
+  const file = new File(['abc'], 'тест.zip', { type: 'application/zip' });
+  fireEvent.change(screen.getByLabelText('Файл архива'), { target: { files: [file] } });
+  return done;
+}
+
+it('требует выбора для каждой пары и даёт сравнить обе правки до загрузки', async () => {
+  const request = vi.mocked(call);
+  request.mockResolvedValueOnce({ ...blank, conflicts: [conflict, { ...conflict, key: 'b', name: 'Срез 2', kind: 'atlas' }] });
+  const done = openArchive();
+  await screen.findByText(/Срез 1/);
+  const load = screen.getByRole('button', { name: 'Загрузить' }) as HTMLButtonElement;
+  expect(load.disabled).toBe(true);
+  request.mockResolvedValueOnce({ inspect: { current: { x: 12 }, incoming: { x: 14 } } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Сравнить полные записи' })[0]);
+  await screen.findByText(/"x": 12/);
+  expect(request.mock.calls[1][1]).toBe('/archive?preview=true&inspect=a');
+  fireEvent.click(screen.getAllByRole('radio', { name: /Оставить местную/ })[0]);
+  expect(load.disabled).toBe(true);
+  fireEvent.click(screen.getAllByRole('radio', { name: /Взять из архива/ })[1]);
+  expect(load.disabled).toBe(false);
+  request.mockResolvedValueOnce(blank);
+  fireEvent.click(load);
+  await waitFor(() => expect(done).toHaveBeenCalledOnce());
+  expect(JSON.parse(String((request.mock.calls[2][2] as FormData).get('resolutions')))).toEqual({ a: 'current', b: 'incoming' });
+});
+
+it('при расхождении после просмотра требует новой проверки и нового выбора', async () => {
+  const request = vi.mocked(call);
+  const preview = { ...blank, conflicts: [conflict] };
+  request.mockResolvedValueOnce(preview).mockRejectedValueOnce(new ApiError(409, 'Изменено')).mockResolvedValueOnce(preview);
+  const done = openArchive();
+  fireEvent.click(await screen.findByRole('radio', { name: /Взять из архива/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Загрузить' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Проверить заново' }));
+  await screen.findByText(/Срез 1/);
+  expect(screen.queryByRole('radio', { checked: true })).toBeNull();
+  expect(done).not.toHaveBeenCalled();
+});
 
 it('показывает конфликты архива до отдельного подтверждения загрузки', async () => {
   const done = vi.fn();

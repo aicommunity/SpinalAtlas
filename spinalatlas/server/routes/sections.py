@@ -14,6 +14,7 @@ from ... import tasks
 from ...core.segment import NotFound
 from ...tasks.builtin import Segment
 from ..access import observer, researcher
+from ..archive_choices import version_key
 from ..sections import Meta
 
 router = APIRouter()
@@ -225,14 +226,20 @@ async def found(request: Request, sid: str):
 
 @router.get("/sections/{sid}/versions/{kind}", dependencies=[Depends(observer)])
 def versions(request: Request, sid: str, kind: Literal["gray", "points", "control", "borders", "conclusion"]):
-    """Все сохранённые версии разметки: кто, когда, сколько точек. Сама версия — по её номеру."""
-    return [{"revision": v.get("revision", 0), "author": v.get("author"), "updated_at": v.get("updated_at"), "note": v.get("note", ""), "count": len(v.get("points") or v.get("xy") or v.get("lines") or [])}
-            for v in request.app.state.sections.versions(sid, kind)]
+    """В двух ветках возможен один номер. У каждой записи есть ещё ключ содержимого."""
+    sections = request.app.state.sections
+    active = sections.annotation(sid, kind)
+    return [{"revision": v.get("revision") or 0, "key": version_key(v), "active": v == active,
+             "author": v.get("author"), "updated_at": v.get("updated_at"), "note": v.get("note", ""), "count": len(v.get("points") or v.get("xy") or v.get("lines") or [])}
+            for v in sections.versions(sid, kind)]
 
 
 @router.get("/sections/{sid}/versions/{kind}/{revision}", dependencies=[Depends(observer)])
-def version(request: Request, sid: str, kind: Literal["gray", "points", "control", "borders", "conclusion"], revision: int):
-    found = next((v for v in request.app.state.sections.versions(sid, kind) if v.get("revision", 0) == revision), None)
+def version(request: Request, sid: str, kind: Literal["gray", "points", "control", "borders", "conclusion"], revision: int, key: str | None = None):
+    sections = request.app.state.sections
+    active = sections.annotation(sid, kind)
+    matches = [v for v in sections.versions(sid, kind) if (v.get("revision") or 0) == revision and (key is None or version_key(v) == key)]
+    found = active if active in matches else next(iter(matches), None)
     if found is None:
         raise HTTPException(404, "нет такой версии разметки")
     return found
@@ -258,6 +265,7 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
     st = request.app.state
     s = st.sections.get(sid)
     base = {**body.params, **st.sections.inputs(s), "atlas": st.atlas.snapshot(), "specimen": st.results.specimen(s)}
+    base.pop("map_version", None)  # Прежняя версия допустима только при точном повторе старых входов.
     common = {"section": sid, "priority": body.priority}
     title = lambda kind: {"type": kind, "title": st.sections.title(s, kind), **common}
     if body.pipeline == "myelin":  # возраст из проекта главнее: выбрать его для одного расчёта можно, только если в проекте он не назван

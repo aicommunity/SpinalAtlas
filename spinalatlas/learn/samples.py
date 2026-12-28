@@ -54,7 +54,9 @@ SCENES = {
     "cat14-1": Scene("C7_M", "neun", 12, um=2.0, specks=3),
     "cat15-1": Scene("L4_M", "myelin", 5),
     "cat16-1": Scene("L4_M", "myelin", 9, lying=1),
-    "final-1": Scene("C8_M", "myelin", 31), "final-2": Scene("L5_M", "myelin", 32, lying=1), "final-3": Scene("L4_M", "myelin", 33, blot=(330, 60, 190)),
+    "final-1": Scene("C8_M", "myelin", 31), "final-2": Scene("L5_M", "myelin", 32, lying=1),
+    # При зерне 33 после обводки возможен отказ по геометрии IML. Новое имя не затронет прежние учебные копии.
+    "final-3b": Scene("L4_M", "myelin", 34, blot=(330, 60, 190)),
 }
 
 

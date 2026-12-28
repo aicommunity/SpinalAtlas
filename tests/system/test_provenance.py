@@ -35,6 +35,8 @@ def specimen(tmp_path, monkeypatch):
                                              "type": job["type"], "program": {"build": "test"}})
         io.write_json(run / "result.json", {"id": "test", "candidates": {"L4_M": 1.0}, "level": {"refused": False, "best_segment": "L4"},
                                              "regions": [{"name": "I", "area_mm2": 1.0}]})
+        io.write_json(run / "contours.geojson", {"features": [{"properties": {"candidate": "L4_M", "name": "I", "side": "left"},
+                                                               "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}}]})
 
         async def queue(method, path, body=None, params=None):
             if path == "/sections":
@@ -165,6 +167,43 @@ def test_refusal_prevents_acceptance(specimen):
     data["level"]["refused"] = True
     io.write_json(run / "result.json", data)
     assert accept(c, s).status_code == 409
+
+
+@pytest.mark.parametrize("problem", ["position", "invalid", "missing", "open"])
+def test_legacy_map_is_kept_but_excluded_from_all_totals(specimen, problem):
+    c, s, job, run = specimen
+    assert accept(c, s).status_code == 200
+    prefix = f"{A}/projects/{s['project']}"
+    assert len(c.get(prefix + "/summary").json()["rows"]) == 1
+    path = run / "contours.geojson"
+    if problem == "missing":
+        path.unlink()
+    elif problem == "position":
+        result = json.loads((run / "result.json").read_bytes())
+        result["level"]["best_segment"] = "L3"
+        io.write_json(run / "result.json", result)
+    else:
+        geo = json.loads(path.read_bytes())
+        ring = [[0, 0], [2, 1], [1, 1], [2, 0], [0, 0]] if problem == "invalid" else [[0, 0], [2, 0], [0, 1]]
+        geo["features"][0]["geometry"]["coordinates"] = [ring]
+        io.write_json(path, geo)
+    assert accept(c, s).status_code == 409
+    summary = c.get(prefix + "/summary").json()
+    assert not summary["rows"] and summary["excluded"][0]["reason"]
+    assert not list(csv.DictReader(c.get(prefix + "/summary.csv").text.splitlines()))
+    assert not c.get(f"{A}/animals").json()["animals"][0]["values"]
+    assert c.get(f"{A}/sections/{s['id']}").json()["conclusion"]["job"] == job["id"]
+    params = c.app.state.results.repeat(job)["params"]
+    assert "map_version" in params and params["map_version"] is None
+
+
+def test_checked_repeat_preserves_the_new_map_version(specimen):
+    c, _, job, run = specimen
+    meta = json.loads((run / "inputs.json").read_bytes())
+    meta["params"]["map_version"] = 1
+    io.write_json(run / "inputs.json", meta)
+    assert c.app.state.results.repeat(job)["params"]["map_version"] == 1
+    assert all("map_version" not in p["params"]["properties"] for p in c.get(A + "/pipelines").json())
 
 
 def test_concurrent_annotation_only_has_one_winner(specimen):

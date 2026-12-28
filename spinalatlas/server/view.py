@@ -11,7 +11,7 @@ import numpy as np
 import shapely
 from shapely.geometry import shape
 
-from ..core import report
+from ..core import map_quality, report
 from ..core.regions import A1, ORDER
 
 SCREEN = 1  # знаков после запятой в координатах: точнее экран всё равно не покажет
@@ -25,7 +25,7 @@ def _rings(g: dict) -> list:
 def _label(g: dict) -> list[float]:
     """Место подписи: внутри самой области, а не в ядре, которое она окружает."""
     p = max(getattr(q := shape(g), "geoms", [q]), key=lambda t: t.area)
-    c = shapely.maximum_inscribed_circle(p).coords[0] if p.geom_type == "Polygon" else p.representative_point().coords[0]
+    c = shapely.maximum_inscribed_circle(p).coords[0] if p.geom_type == "Polygon" and p.is_valid else p.representative_point().coords[0]
     return [round(v, SCREEN) for v in c]
 
 
@@ -67,6 +67,10 @@ def read(run: Path, stamp: float, width: int, height: int) -> dict:
     out["table"] = [{**r, "name": r.get("name") or r.get("region"), "area": r.get("area", r.get("area_share"))} for r in res["regions"]]
     out |= {k: res.get(k) for k in ("reason", "assigned", "unassigned", "outside", "measurement_position", "unassigned_area_share", "sure_share", "gray_mm2", "um_per_px", "position", "turn_hint", "manual", "neurons", "inside", "auto_contour_dice", "fraction", "doubts", "atlas")}
     out["count"] = out.pop("neurons")
+    if "map_issue" in res:
+        out["map_issue"] = res["map_issue"]
+    if not L["refused"] and (warning := map_quality.saved_reason(res, run / "contours.geojson")):
+        out["doubts"] = [*(out["doubts"] or []), f"Только для истории. {warning}"]
     out["neurons"] = _neurons(run / "neurons.csv", turns, width, height)
     out["names"] = [{"name": n, "color": report.COLORS.get(n, "#888888"), "title": report.FULL.get(n, ""), "group": A1.get(n, "")} for n in ORDER]
     out["doubt"] = (run / "agreement.tif").is_file()

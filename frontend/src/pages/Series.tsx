@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { get, post, put, type Project } from '../api';
+import { get, put, type Project } from '../api';
 import { Plot } from '../chart';
 import { useProject, useProjectTrail } from '../here';
 import { percent, useT } from '../i18n';
 import { useSession } from '../session';
 import { Button, Loaded, Page, useLoad, useNotice } from '../ui';
+import { useAgainBatch } from './AgainAge';
 
 interface Row {
   excluded?: string; section: string; name: string; job: string | null; accepted: string | null; stale: boolean; open: boolean; refused: boolean; limit: [string, string] | null;
@@ -18,11 +19,13 @@ export function SeriesPage() {
   const { pid = '' } = useParams();
   const t = useT();
   const { can } = useSession();
-  const { ok, fail } = useNotice();
+  const { fail } = useNotice();
   const project = useLoad((s) => get<Project>(`/projects/${pid}`, s), [pid]);
   const state = useLoad((s) => get<Series>(`/projects/${pid}/series`, s), [pid], (d) => (d.rows.some((r) => r.open) ? 2500 : 0));
   const [drag, setDrag] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  const [saving, setBusy] = useState(false);
+  const batch = useAgainBatch(state.reload);
+  const busy = saving || batch.busy;
   useProject(project.data?.id, project.data?.name);
   const trail = useProjectTrail(project.data?.id, project.data?.name);
   const edit = can('researcher');
@@ -33,13 +36,9 @@ export function SeriesPage() {
     const names = Object.fromEntries([...d.rows, ...d.outside].map((r) => [r.section, r.name]));
     const byName = [...order, ...d.outside.map((r) => r.section)].sort((a, b) => names[a].localeCompare(names[b], 'ru', { numeric: true }));
     const other = d.rows.filter((r) => r.job && r.joint && r.moved && !r.open);
-    const recount = async (rows: Row[]) => {
-      setBusy(true);
-      try { for (const r of rows) await post(`/jobs/${r.job}/again`, { params: { level_from: r.joint, level_to: r.joint, note: t('series.note') } }); ok(t('next.started', { n: rows.length })); } catch (e) { fail(e); }
-      setBusy(false); state.reload();
-    };
+    const recount = (rows: Row[]) => batch.start(rows.map((r) => ({ job_id: r.job!, params: { level_from: r.joint, level_to: r.joint, note: t('series.note') } })));
     return <Page title={t('nav.series')} trail={trail} wide actions={edit && other.length > 0 && <Button kind="main" disabled={busy} onClick={() => void recount(other)}>{t('series.recountAll', { n: other.length })}</Button>}>
-      <p className="lead">{t('series.about')}</p>
+      {batch.dialog}<p className="lead">{t('series.about')}</p>
       {d.conflict && <p className="warning">{d.conflict}</p>}
       {d.rows.length > 0 && d.rows.length < d.enough && <p className="warning">{t('series.short', { n: d.enough })}</p>}
       {d.rows.some((r) => r.segments) && <Chart rows={d.rows} segments={d.segments} />}

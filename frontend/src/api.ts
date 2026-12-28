@@ -82,6 +82,7 @@ export interface Job {
   created_by: string; created_at: number; started_at: number | null; finished_at: number | null; attempt: number; worker_name: string | null; cancel: boolean; extra: { repeat_of?: string; after?: string };
 }
 export interface ResultMap {
+  map_issue?: { code: 'position_mismatch' | 'invalid_geometry'; segment?: string | null; position?: string | null; structure?: string };
   quarter_turns: number; width: number; height: number; gray: XY[][]; cord: XY[][]; canal: XY | null; origin: Partial<Record<'gray' | 'cord' | 'canal', string>>;
   candidates: { id: string; title: string; probability: number; weight: number }[];
   regions: Record<string, { name: string; side: string; origin: string; rings: XY[][]; at: XY }[]>;
@@ -96,10 +97,11 @@ export interface ResultMap {
 /** Источник знаний: места мотонейронов, работа о пулах или второй атлас. */
 export interface Source { sha256: string; id: string; title: string; source: string; rights: string; about: string; check: string; species: string; age: KnownAge | null; groups: Record<string, { title: string; color: string }>; muscles: Record<string, string>; positions: string[]; builtin: boolean; motor: boolean; pools: boolean; regions: boolean }
 export interface OnMapRow { side: string; rings: XY[][]; color: string; group?: string; muscle?: string; title?: string; cells?: number; chance?: number | null; wide?: XY[][]; name?: string }
-export interface OnMap { mode?: 'saved' | 'current' | 'missing'; snapshot?: string | null; accepted?: boolean; sources: Source[]; moved: boolean; levels: Record<string, Record<string, { motor?: OnMapRow[]; pools?: OnMapRow[]; groups?: OnMapRow[]; regions?: OnMapRow[] }>> }
+export interface OnMap { warnings?: string[]; mode?: 'saved' | 'current' | 'missing'; snapshot?: string | null; accepted?: boolean; sources: Source[]; moved: boolean; levels: Record<string, Record<string, { motor?: OnMapRow[]; pools?: OnMapRow[]; groups?: OnMapRow[]; regions?: OnMapRow[] }>> }
 interface Two<V> { a: V; b: V }
 interface AreaRow { area: number | null; area_mm2: number | null; neurons: number | null; density_per_mm2: number | null }
 export interface Comparison {
+  complete?: boolean; environment?: { what: string; a: string | null; b: string | null }[];
   same: boolean; numbers: boolean; files: string[]; inputs: string[]; params: { what: string; a: unknown; b: unknown }[];
   level: Two<{ segment: string | null; refused: boolean | null; mass_within_1: number | null; candidates: string[] }>; sure_share: Two<number | null>; neurons: Two<number | null>; gray_mm2: Two<number | null>;
   regions: { name: string; a: AreaRow | null; b: AreaRow | null }[]; program: Two<{ version: string; build: string } | null>;

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from ..core.segments import SEGMENTS, about, allowed
 from .base import Context, Task, register
@@ -45,6 +46,8 @@ class ImageParams(Params):
 
 
 class LevelParams(ImageParams):
+    # Внутренний параметр. Только точный повтор старых входов сохраняет прежний расчёт без проверок карты.
+    map_version: SkipJsonSchema[Optional[Literal[1]]] = 1
     name: str = Field("срез", title="Название", max_length=120)
     image: str = Field(..., title="Снимок", description="Путь внутри рабочего пространства", json_schema_extra={"format": "workspace-path"})
     um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель", description="Оставьте пустым, если неизвестен")
@@ -100,7 +103,7 @@ def _said(res: dict) -> dict:
 
 def run_myelin(p: MyelinParams, ctx: Context) -> dict:
     from ..core import pipeline
-    r = pipeline.run_config({"id": p.name, "specimen": p.specimen, "image": str(ctx.path(p.image)), "stain": "myelin", "um_per_px": p.um_per_px,
+    r = pipeline.run_config({"id": p.name, "specimen": p.specimen, "map_version": p.map_version, "image": str(ctx.path(p.image)), "stain": "myelin", "um_per_px": p.um_per_px,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
                              "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "note": p.note, "name_atlas": True, "contour": p.contour or CONTOUR}, ctx.out, ctx.say)
     print(r["text"])
@@ -127,7 +130,7 @@ def run_neurons(p: NeuronParams, ctx: Context) -> dict:
     notes = [*NEUN_NOTES, *([p.note] if p.note else [])]
     if not p.um_per_px:
         notes.append("Масштаб снимка неизвестен, размеры в микрометрах не приводятся.")
-    r = pipeline.run_config({"id": p.name, "specimen": p.specimen, "image": str(ctx.path(p.image)), "stain": "neun", "um_per_px": p.um_per_px,
+    r = pipeline.run_config({"id": p.name, "specimen": p.specimen, "map_version": p.map_version, "image": str(ctx.path(p.image)), "stain": "neun", "um_per_px": p.um_per_px,
                              "cells": str(ctx.path(p.cells)) if p.cells else None, "points": str(ctx.path(p.points)) if p.points else None,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
                              "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "notes": notes, "name_atlas": True}, ctx.out, ctx.say)
@@ -141,6 +144,7 @@ FILE = {"format": "workspace-path"}
 
 
 class BorderParams(ImageParams):
+    map_version: SkipJsonSchema[Optional[Literal[1]]] = 1
     name: str = Field("срез", title="Название", max_length=120)
     image: str = Field(..., title="Снимок", json_schema_extra=FILE)
     um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель")
@@ -156,7 +160,7 @@ class BorderParams(ImageParams):
 def run_borders(p: BorderParams, ctx: Context) -> dict:
     from ..core import io, section_edit
     files = {k: str(ctx.path(getattr(p, k))) if getattr(p, k) else None for k in ("image", "geometry", "numbers", "neurons", "borders")}
-    cfg = {"id": p.name, "um_per_px": p.um_per_px, "quarter_turns": p.quarter_turns, "min_agreement": p.min_agreement, "base": p.base, **files}
+    cfg = {"id": p.name, "map_version": p.map_version, "um_per_px": p.um_per_px, "quarter_turns": p.quarter_turns, "min_agreement": p.min_agreement, "base": p.base, **files}
     r = section_edit.run(cfg, io.stamp(ctx.out, cfg), ctx.say)
     print(r["text"])
     q = r["result"]

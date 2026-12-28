@@ -10,6 +10,7 @@ import { otherSpecies } from '../atlas';
 import { ProjectFields } from './Projects';
 import { staleText } from './Result';
 import { Upload } from './Upload';
+import { useAgainBatch } from './AgainAge';
 
 type Row = Section & { work: Work | null };
 type Filter = 'all' | 'noStain' | 'new' | 'refused' | 'stale' | 'done' | 'accept' | 'spoiled';
@@ -54,13 +55,7 @@ function Next({ p, reload, onEdit }: { p: FullProject; reload: () => void; onEdi
   };
   const spoiled = p.sections.filter((s) => FILTERS.spoiled(s));
   const old = p.sections.filter((s) => isStale(s) && !s.work?.open);
-  const renew = async () => {
-    setBusy(true);
-    let n = 0;
-    try { for (const s of old) { await post(`/jobs/${s.work!.done!.id}/again`); n++; } } catch (e) { fail(e); }
-    if (n) ok(t('next.started', { n }));
-    setBusy(false); reload();
-  };
+  const batch = useAgainBatch(reload);
   const list = (f: Filter, key: Key) => <Link className="btn btn-plain" to={`/projects/${p.id}/sections?show=${f}`}>{t(key)}</Link>;
   const line = (text: string, action?: ReactNode, key?: string) => <li key={key ?? text}><span>{text}</span>{action}</li>;
   return <section className="card"><h2>{t('next.title')}</h2><ul className="next">
@@ -70,12 +65,12 @@ function Next({ p, reload, onEdit }: { p: FullProject; reload: () => void; onEdi
     {ready.length > 0 && line(t('next.compute', { n: ready.length }), can('researcher') && <Button kind="main" disabled={busy} onClick={() => void run()}>{t('next.run')}</Button>)}
     {!p.age_group && !otherSpecies(p.species) && p.sections.some((s) => s.stain === 'myelin') && line(t('next.age'), can('researcher') && <Button onClick={onEdit}>{t('project.edit')}</Button>)}
     {c.no_stain > 0 && line(t('next.stain', { n: c.no_stain }), list('noStain', 'next.showStain'))}
-    {old.length > 0 && line(t('next.stale', { n: old.length }), can('researcher') && <Button disabled={busy} onClick={() => void renew()}>{t('fix.start')}</Button>)}
+    {old.length > 0 && line(t('next.stale', { n: old.length }), can('researcher') && <Button disabled={busy || batch.busy} onClick={() => void batch.start(old.map((s) => ({ job_id: s.work!.done!.id })))}>{t('fix.start')}</Button>)}
     {c.refused > 0 && line(t('next.refused', { n: c.refused }), list('refused', 'next.showStain'))}
     {c.sections > 0 && c.computed === c.sections && !c.open && !c.refused && !c.stale && c.accepted < c.sections && line(t('next.accept', { n: c.sections - c.accepted }), list('accept', 'next.check'))}
     {spoiled.length > 0 && line(t('next.spoiled', { n: spoiled.length }), list('spoiled', 'next.showStain'))}
     {c.sections > 0 && c.accepted === c.sections && !spoiled.length && line(t('next.done'))}
-  </ul>{adding && <Upload project={p} onClose={() => setAdding(false)} onDone={reload} />}</section>;
+  </ul>{batch.dialog}{adding && <Upload project={p} onClose={() => setAdding(false)} onDone={reload} />}</section>;
 }
 
 export function ProjectPage() {

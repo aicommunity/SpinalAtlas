@@ -9,10 +9,12 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,9 +35,41 @@ def git(*a: str) -> bytes:
     return subprocess.run(["git", "-C", str(ROOT), "-c", f"safe.directory={ROOT.as_posix()}", "-c", "core.quotepath=off", *a], capture_output=True, check=True).stdout
 
 
+def published_pictures() -> dict[str, str]:
+    """Сверяем копии только с известным выпуском 0.0.1, независимо от HEAD и локальных тегов."""
+    try:
+        archive = git("archive", "--format=zip", "4afc3046f7a9bda0fc701481a29b0801209aac9a", "--", *PICTURES)
+    except subprocess.CalledProcessError:
+        return {}  # В неполной истории проверяем все файлы.
+    with zipfile.ZipFile(io.BytesIO(archive)) as files:
+        return {name: hashlib.sha256(files.read(name)).hexdigest() for name in files.namelist() if name.lower().endswith(IMAGES)}
+
+
+def laboratory_pictures(folder: Path, published: dict[str, str]) -> set[str]:
+    closed = set()
+    plates = {digest for name, digest in published.items() if name.startswith(PICTURES[0])}
+    for path in folder.rglob("*"):
+        if not path.name.lower().endswith(IMAGES) or not path.is_file() or "runs" in path.parts:
+            continue
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        # В архиве проверки выпуска лежат копии исходников. При совпадении пути
+        # и байтов пропускаем отдельно каждую такую копию. Снимки из других мест
+        # по-прежнему учитываются, даже если у них совпадают хеши.
+        relative = path.relative_to(folder).as_posix()
+        match = re.fullmatch(r"tmp/release-[^/]+/quality/(?:candidates/[^/]+/src|sealed/base)/(spinalatlas/.*)", relative)
+        # В истории обсуждения есть иллюстрации открытого атласа под именами
+        # из хешей. Проверяем и имя, и полную сумму из опубликованного выпуска.
+        image = re.fullmatch(r"ClaudeHistory/[^/]+/images/\d+_([a-f0-9]{12})\.jpg", relative)
+        if image and digest.startswith(image[1]) and digest in plates:
+            continue
+        if not match or published.get(match[1]) != digest:
+            closed.add(digest)
+    return closed
+
+
 def lab() -> set[str]:
     where = os.environ.get("SPINALATLAS_LAB") or subprocess.run(["git", "-C", str(ROOT), "config", "spinalatlas.lab"], capture_output=True, text=True).stdout.strip()
-    return {hashlib.sha256(p.read_bytes()).hexdigest() for p in Path(where).rglob("*") if p.suffix.lower() in IMAGES and "runs" not in p.parts} if where and Path(where).is_dir() else set()
+    return laboratory_pictures(Path(where), published_pictures()) if where and Path(where).is_dir() else set()
 
 
 def problems(name: str, data: bytes, closed: set[str]) -> list[str]:
