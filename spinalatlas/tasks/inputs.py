@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from copy import deepcopy
 from functools import lru_cache
 
 from pydantic import BaseModel
@@ -34,24 +35,40 @@ def _atlas_version() -> str:
 
 
 @lru_cache(maxsize=8)
-def resources(task: str, contour: str | None = None) -> dict:
+def resources(task: str, contour: str | None = None, research_version: int | None = None) -> dict:
     """Идентификаторы поставляемых ресурсов. Внешние веса сверяются при загрузке вычислителем."""
     versions = {}
     if task.startswith("section."):
         versions["atlas"] = _atlas_version()
     if task == "section.myelin" and contour != "rules":
         versions["outline"] = {p.name: io.sha256(p) for p in sorted((RESOURCES / "models").glob("outline-*.onnx"))}
+    if task == "section.myelin" and research_version:
+        versions["research"] = {
+            p.relative_to(RESOURCES).as_posix(): (
+                io.sha256(p) if p.suffix == ".npz" else hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            )
+            for name in ("evidence", "section", "sequence")
+            for p in sorted((RESOURCES / name).glob("*")) if p.suffix in (".json", ".npz", ".csv") and p.is_file()
+        }
     if task in ("cells.segment", "section.neurons"):
         catalog = json.loads((RESOURCES / "models.json").read_text(encoding="utf-8"))
         versions["detector_catalog"] = {key: catalog[key]["sha256"] for key in ("cellpose", "stardist")}
     return versions
 
 
+def used_resources(task: str, params: dict) -> dict:
+    """Track only resources enabled for the recorded version and age group."""
+    version = params.get("research_version")
+    if params.get("age_group") == "young" or params.get("map_version", 1) is None:
+        version = None
+    return deepcopy(resources(task, params.get("contour"), version))
+
+
 def provenance(task: str, params: dict) -> dict:
     age = params.get("age_group")
     from_project = (params.get("specimen") or {}).get("age_group")
     source = "project" if age and age == from_project else "parameter" if age else "unknown"
-    return {"schema": 3, "resources": resources(task, params.get("contour")),
+    return {"schema": 3, "resources": used_resources(task, params),
             "age_source": source if task == "section.myelin" else "not_applied",
             "program": {"version": __version__, "build": build(), "commit": info().get("full_commit") or info()["commit"]}}
 

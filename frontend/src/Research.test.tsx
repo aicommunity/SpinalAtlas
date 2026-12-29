@@ -1,0 +1,89 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { put, type ResultMap, type SectionResearch } from './api';
+import { MeasurementsDialog, readPositions } from './pages/Measurements';
+import { ResearchEstimate } from './pages/Result';
+import { SeriesResearch } from './pages/Series';
+
+vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), put: vi.fn() }));
+afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+const level: ResultMap['level'] = { best_segment: 'T6', mass_within_1: 0.6, refused: false, limit: null, unlimited: null, top: [] };
+const research: SectionResearch = { status: 'review', segment: 'T10', baseline: 'T8', alternative: 'T11', message: 'Проверьте контур.', reasons: [] };
+
+it('показывает дополнительную оценку рядом с основной и объясняет отличия', () => {
+  const { rerender } = render(<ResearchEstimate level={{ ...level, research }} />);
+  const block = screen.getByRole('region', { name: 'Дополнительная оценка' });
+  expect(block.textContent).toContain('T10');
+  expect(block.textContent).toContain('Расходится с основной оценкой T6');
+  expect(block.textContent).toContain('Проверьте контур.');
+  fireEvent.click(screen.getByText('Как читать результат'));
+  expect(block.textContent).toContain('T8');
+  expect(block.textContent).toContain('T11');
+  rerender(<ResearchEstimate level={{ ...level, research: { ...research, segment: 'T6', status: 'research_only' } }} />);
+  expect(screen.getByText('Совпадает с основной оценкой')).toBeTruthy();
+  expect(screen.queryByText('Проверить')).toBeNull();
+});
+
+it('старым картам и отказам основного метода не приписывает гипотезу', () => {
+  const { container, rerender } = render(<ResearchEstimate level={level} />);
+  expect(container.textContent).toBe('');
+  rerender(<ResearchEstimate level={{ ...level, research, refused: true }} />);
+  expect(container.textContent).toBe('');
+  rerender(<ResearchEstimate level={{ ...level, research: { ...research, status: 'refused' } }} />);
+  expect(container.textContent).toContain('Проверьте контур.');
+  expect(container.textContent).not.toContain('T10');
+});
+
+const rows = ['a', 'b', 'c'].map((section) => ({ section, name: section.toUpperCase() }));
+it('сохраняет нулевое начало и пропуски, отклоняет нечисловые и переставленные координаты', () => {
+  expect(readPositions(rows, { a: '0', b: ' ', c: '23,0001' })).toEqual({ values: { a: 0, c: 23.0001 }, problems: {} });
+  expect(readPositions(rows, { a: '1', b: '1.000', c: '.125' }).problems).toEqual({ b: 'distance.order', c: 'distance.order' });
+  for (const a of ['NaN', '1e10', '-2', '1.00001', '.', 'К2', '1 2', 'Infinity']) {
+    expect(readPositions(rows, { a }).problems.a).toBe('distance.invalid');
+  }
+});
+
+it('ввод равномерного шага требует явного действия, правки сохраняют пропуски и ревизию', async () => {
+  const saved = vi.fn();
+  render(<MeasurementsDialog project="p" series={{ rows, revision: 3, distance_mm: {} }} changed={false} onClose={() => {}} onSaved={saved} />);
+  screen.getByRole('dialog', { hidden: true }).setAttribute('open', '');
+  fireEvent.click(screen.getByText('Заполнить с постоянным шагом'));
+  fireEvent.change(screen.getByLabelText('Шаг, мм'), { target: { value: '2,5' } });
+  expect((screen.getByLabelText('Срез 1, A, мм') as HTMLInputElement).value).toBe('');
+  fireEvent.click(screen.getByText('Заполнить от нуля'));
+  expect((screen.getByLabelText('Срез 3, C, мм') as HTMLInputElement).value).toBe('5');
+  const submit = screen.getByRole('button', { name: 'Сохранить' }) as HTMLButtonElement;
+  const second = screen.getByLabelText('Срез 2, B, мм');
+  fireEvent.change(second, { target: { value: '7,3' } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(second, { target: { value: '' } });
+  expect(submit.disabled).toBe(false);
+  fireEvent.click(submit);
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(put).toHaveBeenCalledWith('/projects/p/series', { order: ['a', 'b', 'c'], base: 3, distance_mm: { a: 0, c: 5 } });
+});
+
+it('при смене ревизии в другом окне не перезаписывает серию', () => {
+  render(<MeasurementsDialog project="p" series={{ rows, revision: 4, distance_mm: { a: 0, b: 4.5 } }} changed onClose={() => {}} onSaved={() => {}} />);
+  screen.getByRole('dialog', { hidden: true }).setAttribute('open', '');
+  expect((screen.getByLabelText('Срез 2, B, мм') as HTMLInputElement).value).toBe('4,5');
+  expect((screen.getByText('Сохранить') as HTMLButtonElement).disabled).toBe(true);
+  expect(put).not.toHaveBeenCalled();
+});
+
+it('три оценки серии отделены от пересчёта и скрыты у отказов', () => {
+  const row = { ...rows[0], job: 'j', own: 'T8', accepted: 'T8', stale: false, open: false, refused: false, limit: null, joint: 'T9',
+    research: { status: 'available' as const, primary: 'T9', sparse: 'T10', multi: 'T11', support: false, warnings: ['Сравните с соседними.'], reason: '' } };
+  const { container, rerender } = render(<SeriesResearch row={row} />);
+  expect(screen.getByText('Есть расхождение')).toBeTruthy();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(container.textContent).toContain('T9 · T10 · T11');
+  expect(container.textContent).toContain('Сравните с соседними.');
+  rerender(<SeriesResearch row={{ ...row, refused: true }} />);
+  expect(container.textContent).toBe('—');
+  rerender(<SeriesResearch row={{ ...row, stale: true }} />);
+  expect(container.textContent).toBe('—');
+  rerender(<SeriesResearch row={{ ...row, research: { status: 'unavailable', reason: 'Нет масштаба' } }} />);
+  expect(container.textContent).toBe('Нет масштаба');
+});

@@ -10,7 +10,7 @@ import { CheckTable } from './Checks';
 import { ConclusionCard } from './Conclusion';
 import { FigureDialog } from './Figure';
 import { isOpen, workTime } from './Jobs';
-import { Fix, InputsList, RegionTable, ResultMapView, Warnings } from './Result';
+import { Fix, InputsList, RegionTable, ResearchEstimate, ResultMapView, Warnings } from './Result';
 
 function Log({ job }: { job: Job }) {
   const [text, setText] = useState('');
@@ -66,6 +66,7 @@ function SectionResult({ job, section, fix, setFix, reload }: { job: Job; sectio
     const ready = !!inputs.data?.stale && inputs.data.stale.length === 0;
     return <>
     <p className="verdict"><strong>{L.refused ? (L.zone ? t('result.zone', { v: L.zone.name, p: percent(L.zone.mass) }) : t('work.refused')) : t('work.level', { level: L.best_segment })}</strong> <span className="hint">{t(L.refused ? 'result.refused' : 'result.mass', { level: L.best_segment, p: percent(L.mass_within_1), sure: m.sure_share == null ? '—' : percent(m.sure_share) })}{m.count != null && `, ${t('result.neurons', { n: m.count })}`}</span></p>
+    {ready && <ResearchEstimate level={L} />}
     <Warnings map={m} species={section.species} inputs={inputs.data} onFix={can('researcher') ? () => setFix(true) : undefined} />
     <div className="tabs" role="tablist">{(['map', 'report', 'files'] as const).map((k) => <button type="button" key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'tab tab-on' : 'tab'} onClick={() => setTab(k)}>{t(`result.tab.${k}` as Key)}</button>)}
       <span className="grow" /><Button small disabled={!ready} onClick={() => setFigure(true)}>{t('figure.open')}</Button>

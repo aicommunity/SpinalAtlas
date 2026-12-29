@@ -3,17 +3,18 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from ...core import series, summary
+from ...core import series, series_research, summary
 from ...core.regions import A1, ORDER
 from ...core.segments import SEGMENTS
 from ...tasks.builtin import Segment
 from ..access import observer, researcher
+from ..projects import NO_ANIMAL, series_distances
 from .projects import _sections, _work
 
 router = APIRouter()
@@ -23,6 +24,7 @@ class Order(BaseModel):
     """Срезы от ростральных к каудальным. Не названные в серию не входят."""
     order: list[str] = Field(..., max_length=5000)
     base: Optional[int] = None
+    distance_mm: dict[str, Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]] | None = Field(None, max_length=5000)
 
 
 def _result(st, job: str) -> dict | None:
@@ -32,17 +34,81 @@ def _result(st, job: str) -> dict | None:
         return None
 
 
+def _observation(row: dict, result: dict | None, distance_mm: dict, project: dict, scale: float | None) -> tuple | None:
+    """A missing or rejected measurement leaves a physical gap in the sequence."""
+    reason = ""
+    note = (result or {}).get("level", {}).get("research")
+    if row["section"] not in distance_mm:
+        reason = "Не указано расстояние."
+    elif row.get("excluded") or row["refused"] or row["stale"]:
+        reason = row.get("excluded") or "Нет пригодного расчёта."
+    elif project.get("age_group") == "young" or row["stain"] != "myelin":
+        reason = "Метод рассчитан на миелин у взрослых кошек."
+    elif project["name"] == NO_ANIMAL and not project.get("animal"):
+        reason = "Объедините срезы одного животного в отдельном проекте."
+    elif not scale:
+        reason = "Неизвестен масштаб снимка."
+    elif isinstance(note, dict) and "ambiguous_orientation" in (note.get("reasons") or []):
+        reason = "Направление неоднозначно. Проверьте дорсальную сторону."
+    elif isinstance(note, dict) and note.get("status") in ("refused", "unavailable"):
+        reason = note.get("message") or "Исследовательская оценка среза недоступна."
+    elif not result or not result.get("series_evidence"):
+        reason = "Нет измерений для серии. Проверьте срез и пересчитайте карту."
+    elif not isinstance(note, dict) or note.get("status") not in ("research_only", "review"):
+        reason = "Исследовательская оценка среза недоступна."
+    else:
+        try:
+            return series_research.observation(result["series_evidence"], scale)
+        except (KeyError, TypeError, ArithmeticError, ValueError):
+            reason = "Проверьте измерения и пересчитайте карту."
+    row["research"] = {"status": "unavailable", "reason": reason}
+    return None
+
+
+def _suggest(rows: list[dict], distance_mm: dict, project: dict, usable: list[tuple]) -> None:
+    if not usable:
+        return
+    message = ""
+    locations = [distance_mm[r["section"]] for r in rows if r["section"] in distance_mm]
+    if any(b <= a for a, b in zip(locations, locations[1:])):
+        message = "Проверьте порядок и расстояния. Они должны возрастать от головы к хвосту."
+    elif len(usable) < 2:
+        message = "Для совместного расчёта нужны минимум два пригодных среза с расстояниями."
+    elif any(r.get("conflict") for r in rows):
+        message = "Устраните противоречие в порядке срезов."
+    else:
+        try:
+            guesses = series_research.estimate([distance_mm[r["section"]] for r, _, _ in usable], [obs for _, obs, _ in usable])
+        except (ValueError, ArithmeticError, OSError):
+            message = "Не удалось сопоставить измерения с атласом. Проверьте расстояния и масштаб."
+    if message:
+        for row, _, _ in usable:
+            row["research"] = {"status": "unavailable", "reason": message}
+        return
+    for (row, _, review), guess in zip(usable, guesses):
+        row["research"] = guess
+        if len(usable) < len(rows):
+            guess["warnings"].append("В расчёт вошли только срезы с проверенными измерениями и расстояниями.")
+        if project.get("age_group") != "adult":
+            guess["warnings"].append("Взрослый возраст животного не подтверждён.")
+        if review:
+            guess["warnings"].append("Одиночная оценка требует проверки.")
+        if row.get("limit") or row.get("position_override"):
+            guess["warnings"].append("Гипотезы рассчитаны без ограничения по протоколу. Заданные границы или позиция карты сохраняются.")
+
+
 @router.get("/projects/{pid}/series", dependencies=[Depends(observer)])
 async def get_series(request: Request, pid: str):
     """Порядок срезов и уровни, определённые вместе. Считается сразу, ничего не меняет."""
     st = request.app.state
-    st.projects.get(pid)
+    project = st.projects.get(pid)
     mine = {s["id"]: s for s in await run_in_threadpool(_sections, request, await _work(request)) if s["project"] == pid}
     saved = st.projects.series(pid)
     order = [i for i in saved["order"] if i in mine]
+    distance_mm = series_distances(saved, {i: mine[i]["uid"] for i in order})
 
     def compute() -> list[dict]:
-        rows, known = [], []
+        rows, known, usable = [], [], []
         for i in order:
             s = mine[i]
             # Уровень берётся из последнего расчёта, а не из принятого: заключение человека показано рядом
@@ -56,17 +122,23 @@ async def get_series(request: Request, pid: str):
                 row["excluded"] = reason
             elif r and r.get("level", {}).get("positions"):
                 known.append((row, r["level"]["positions"]))
+            obs = _observation(row, r, distance_mm, project, s.get("um_per_px"))
+            if obs is not None:
+                row["position_override"] = bool(r.get("position"))
+                usable.append((row, obs, r["level"]["research"]["status"] == "review"))
         try:
             path = series.together([p for _, p in known])
         except ValueError as e:
             for row, _ in known:
                 row["conflict"] = str(e)
-            return rows
-        for (row, _), q in zip(known, path):
-            row |= q
+        else:
+            for (row, _), q in zip(known, path):
+                row |= q
+        _suggest(rows, distance_mm, project, usable)
         return rows
     rows = await run_in_threadpool(compute)
     return {"revision": saved.get("revision", 0), "author": saved.get("author"), "updated_at": saved.get("updated_at"), "enough": series.ENOUGH, "segments": SEGMENTS, "rows": rows,
+            "distance_mm": distance_mm,
             "conflict": next((row["conflict"] for row in rows if row.get("conflict")), None),
             "outside": [{"section": i, "name": s["name"], "level": s["conclusion"]["level"] if s["conclusion"] and not s["conclusion"]["excluded"] else None} for i, s in mine.items() if i not in order]}
 
@@ -74,10 +146,20 @@ async def get_series(request: Request, pid: str):
 @router.put("/projects/{pid}/series")
 def put_series(request: Request, pid: str, body: Order, user: dict = Depends(researcher)):
     st = request.app.state
-    mine = {s["id"] for s in st.sections.all() if s["project"] == pid}
-    if len(set(body.order)) != len(body.order) or set(body.order) - mine:
-        raise HTTPException(422, "в порядке должны быть срезы этого проекта, каждый один раз")
-    return st.projects.save_series(pid, body.order, user["name"], body.base)
+    distances = None
+    if body.distance_mm is not None:
+        if set(body.distance_mm) - set(body.order):
+            raise HTTPException(422, "расстояния можно задать только для срезов серии")
+        distances = {i: round(body.distance_mm[i], 4) for i in body.order if i in body.distance_mm}
+        positions = list(distances.values())
+        if any(b <= a for a, b in zip(positions, positions[1:])):
+            raise HTTPException(422, "расстояния должны возрастать от головы к хвосту с точностью 0,0001 мм")
+    # Prevent a concurrent move or replacement between checking membership and binding the UID.
+    with st.sections.lock:
+        mine = {s["id"]: s["uid"] for s in st.sections.all() if s["project"] == pid}
+        if len(set(body.order)) != len(body.order) or set(body.order) - mine.keys():
+            raise HTTPException(422, "в порядке должны быть срезы этого проекта, каждый один раз")
+        return st.projects.save_series(pid, body.order, user["name"], body.base, distance_mm=distances, uids=mine)
 
 
 def _accepted(st, project: dict, excluded: list[dict] | None = None) -> list[dict]:

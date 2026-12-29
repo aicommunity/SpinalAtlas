@@ -12,7 +12,7 @@ from ..core.paths import use_workspace
 from ..core.regions import current_edits
 from ..core.segments import about
 from ..orchestrator.store import QueueError
-from ..tasks.inputs import ATLAS, FILE, IMAGE, resources
+from ..tasks.inputs import ATLAS, FILE, IMAGE, used_resources
 from .projects import AGES, Projects
 from .sections import SectionError, Sections, content
 
@@ -133,7 +133,7 @@ class Results:
         before = p.get("specimen")
         if not before or not d.get("resources") or not d.get("age_source"):
             return None
-        if d["resources"] != resources(d["type"], p.get("contour")):
+        if d["resources"] != used_resources(d["type"], p):
             out.append({"what": "resources"})
         current = self.specimen(section)
         for key in ("project_uid", "animal", "species", "age_group", "age", "stain"):
@@ -183,9 +183,11 @@ class Results:
         if d["type"] in ("section.myelin", "section.neurons", "section.borders"):
             # Версию определяют фактические входы, в том числе у повторов, а не вновь провалидированная заявка очереди.
             params.setdefault("map_version", None)
+        if d["type"] == "section.myelin":
+            params.setdefault("research_version", None)
         if job.get("section") and (not params.get("specimen") or not d.get("resources")):
             raise QueueError("у старого расчёта не подтверждены условия. Выберите новый расчёт", 409)
-        if d.get("resources") and d["resources"] != resources(d["type"], params.get("contour")):
+        if d.get("resources") and d["resources"] != used_resources(d["type"], params):
             raise QueueError("изменились встроенные ресурсы. Выберите новый расчёт", 409)
         if "fraction_log_sd" in params and not params.get("measure"):  # какой мерой считали на самом деле, сказано в результате
             made = json.loads((self.ws / "runs" / job["id"] / "result.json").read_text(encoding="utf-8"))

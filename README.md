@@ -19,6 +19,15 @@ A missing or unsupported species prevents atlas projection. A refused map has no
 
 The built-in course teaches a domain specialist to use the program: 14 short lessons in a separate training copy, about 2.5 hours, no server or GPU needed.
 
+## Comparing segment estimates in the development version
+
+Use the built-in atlas and myelin sections from one adult cat. Unknown age triggers a warning. These checks are unavailable for kittens, NeuN, other atlases or sections rejected by the main method.
+
+- **[Single section](spinalatlas/help/04-result.md).** Start a fresh calculation with **Рассчитать**. On the map, expand **Дополнительная оценка → Как читать результат**. If estimates disagree, check orientation, contours and the specimen record. A thoracic estimate can be several segments off.
+- **[Incomplete series](spinalatlas/help/08-series.md).** Set the image scale for each section before calculation. In **Серия → Координаты срезов**, enter at least two measured positions in mm from a common origin, increasing from head to tail. Leave unknown positions blank. Save and expand **По измерениям** to compare three estimates.
+
+These research estimates can fall outside the specified range. They leave the map and accepted conclusions unchanged. Accuracy on new animals is unknown. Both guides are in Russian.
+
 ## Install
 
 Python 3.10–3.13, Windows or Linux.

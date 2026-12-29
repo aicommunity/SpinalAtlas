@@ -202,8 +202,26 @@ def test_checked_repeat_preserves_the_new_map_version(specimen):
     meta = json.loads((run / "inputs.json").read_bytes())
     meta["params"]["map_version"] = 1
     io.write_json(run / "inputs.json", meta)
-    assert c.app.state.results.repeat(job)["params"]["map_version"] == 1
-    assert all("map_version" not in p["params"]["properties"] for p in c.get(A + "/pipelines").json())
+    params = c.app.state.results.repeat(job)["params"]
+    assert params["map_version"] == 1 and params["research_version"] is None
+    for pipeline in c.get(A + "/pipelines").json():
+        assert not {"map_version", "research_version"}.intersection(pipeline["params"]["properties"])
+
+
+def test_research_repeat_tracks_numeric_resources(specimen):
+    c, _, job, run = specimen
+    meta = json.loads((run / "inputs.json").read_bytes())
+    meta["params"].update(map_version=1, research_version=1)
+    assert "research" not in provenance(job["type"], meta["params"])["resources"]
+    meta["params"]["age_group"] = "adult"
+    meta.update(provenance(job["type"], meta["params"]))
+    io.write_json(run / "inputs.json", meta)
+    assert c.app.state.results.repeat(job)["params"]["research_version"] == 1
+    assert c.get(A + "/jobs/test1/inputs").json()["stale"] == []
+    meta["resources"]["research"]["section/atlas.npz"] = "0" * 64
+    io.write_json(run / "inputs.json", meta)
+    assert c.get(A + "/jobs/test1/inputs").json()["stale"] == [{"what": "resources"}]
+    assert c.post(A + "/jobs/test1/repeat").status_code == 409
 
 
 def test_concurrent_annotation_only_has_one_winner(specimen):

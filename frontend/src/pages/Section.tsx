@@ -13,7 +13,7 @@ import { AgeChoice, known } from './Age';
 import { Limits, type Range } from './Limits';
 import { Workspace } from '../Workspace';
 import { turned } from './Gray';
-import { shapeOf, sideOf, staleText } from './Result';
+import { ResearchEstimate, shapeOf, sideOf, staleText } from './Result';
 import { MetaFields } from './Upload';
 
 const meta = ({ name, project, stain, um_per_px, segment, quarter_turns, note }: Section): SectionMeta => ({ name, project, stain, um_per_px, segment, quarter_turns, note });
@@ -124,6 +124,7 @@ export function SectionPage() {
           <dt>{t('section.original')}</dt><dd>{s.original_name}</dd>
           <dt>{t('section.by')}</dt><dd>{s.created_by}</dd>
         </dl>
+        {last && map.data && inputs.data?.stale?.length === 0 && <ResearchEstimate key={last.id} level={map.data.level} />}
         {s.note && <p className="note">{s.note}</p>}
         {s.stain === 'neun' && <><h2>{t('section.markup')}</h2>
         <ul className="plain">

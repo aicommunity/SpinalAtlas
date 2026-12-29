@@ -261,6 +261,8 @@ def run_config(cfg: dict, out: Path | None = None, say=silent) -> dict:
 
 
 def run(cfg: dict, out: Path, say=silent) -> dict:
+    from .section_research import integration
+
     edits = read_edits(cfg)
     say(0.02, "Чтение снимка")
     img = turned(io.imread(cfg["image"]), cfg.get("quarter_turns", 0))
@@ -367,9 +369,12 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     if trace:
         a = s["auto"]
         res["auto_contour_dice"] = float(2 * (a & s["gm"]).sum() / (a.sum() + s["gm"].sum())) if a is not None else None
+    integration.attach(res, cfg, upright, sides, s)
     io.write_json(out / "result.json", res)
     page = report.build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, {i: at[i] for i in traced})
     text = (f"сегмент: {'отказ' + zoned(lev['extra']) if lev['refused'] else lev['best_segment']} (±1 сегмент: {lev['mass_within_1']:.0%}); варианты: "
             + ", ".join(f"{i} {prob[i]:.0%}" for i in traced) + f"\nуверенная часть карты: {res['sure_share']:.0%}")
+    if extra := res["level"].get("research"):
+        text += ("\nДополнительная оценка — " + extra.get("segment", "нет ответа") + ". Исследовательский расчёт. " + extra["message"]).rstrip()
     say(1.0, "Готово")
     return {"report": str(page), "text": text, "out": str(out), "result": res}

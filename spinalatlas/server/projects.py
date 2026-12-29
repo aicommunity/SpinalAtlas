@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -17,6 +18,17 @@ from .sections import ID, SectionError, Sections, identity, slug, write_json
 
 NO_ANIMAL = "Без животного"
 AGES = ("adult", "young")  # возраст, который меняет расчёт
+
+
+def series_distances(saved: dict, uids: dict[str, str]) -> dict[str, float]:
+    """Keep measured coordinates tied to the same sections across moves, restores and imports."""
+    data = saved.get("distance_mm", {})
+    ids = saved.get("distance_uids", {})
+    if not isinstance(data, dict) or not isinstance(ids, dict):
+        raise SectionError("неверные данные расстояний в серии", 422)
+    if any(type(v) not in (int, float) or not 0 <= v <= sys.float_info.max for v in data.values()):
+        raise SectionError("нужны неотрицательные конечные расстояния в миллиметрах", 422)
+    return {i: round(float(data[i]), 4) for i in saved["order"] if i in data and i in uids and ids.get(i) == uids[i]}
 
 
 class ProjectMeta(BaseModel):
@@ -116,12 +128,20 @@ class Projects:
         p = self.folder(pid) / "series.json"
         return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {"order": [], "revision": 0}
 
-    def save_series(self, pid: str, order: list[str], author: str, base: int | None) -> dict:
+    def save_series(self, pid: str, order: list[str], author: str, base: int | None, *,
+                    distance_mm: dict[str, float] | None = None, uids: dict[str, str] | None = None) -> dict:
         with self._lock:
             old = self.series(pid)
             if old["revision"] != (base or 0):
                 raise SectionError("порядок срезов за это время изменил другой человек: откройте серию заново", 409)
             new = {"order": order, "author": author, "updated_at": time.time(), "revision": old["revision"] + 1}
+            # An order-only editor must not erase the coordinates of the retained sections.
+            if uids is None:
+                uids = {i: self.sections.get(i)["uid"] for i in order}
+            if distance_mm is None:
+                distance_mm = series_distances(old, uids)
+            new["distance_mm"] = {i: distance_mm[i] for i in order if i in distance_mm}
+            new["distance_uids"] = {i: uids[i] for i in new["distance_mm"]}
             if old["order"]:  # прежние порядки остаются рядом
                 write_json(self.folder(pid) / "history" / f"series-{old['revision']:04d}.json", old)
             write_json(self.folder(pid) / "series.json", new)

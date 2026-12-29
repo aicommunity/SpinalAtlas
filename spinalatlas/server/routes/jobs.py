@@ -66,7 +66,8 @@ async def jobs(request: Request):
 
 @router.post("/jobs", status_code=201)
 async def submit(request: Request, body: Submit, user: dict = Depends(researcher)):
-    if any(item.type in ("section.myelin", "section.neurons", "section.borders") and item.params.get("map_version", 1) is None for item in body.items):
+    if any((item.type in ("section.myelin", "section.neurons", "section.borders") and item.params.get("map_version", 1) is None)
+           or (item.type == "section.myelin" and item.params.get("research_version", 1) is None) for item in body.items):
         raise HTTPException(422, "прежняя версия расчёта доступна только при повторе замороженных входов")
     return await request.app.state.queue.call("POST", "/jobs", {**body.model_dump(), "created_by": user["name"]})
 
@@ -184,6 +185,7 @@ async def _again_item(st, job_id: str, body: Again, *, check: bool = False) -> d
                                  "Укажите params.age_group (young или adult) либо передайте null для расчёта без поправки.")
     p = {k: v for k, v in {**j["params"], **body.params}.items() if v is not None}
     p.pop("map_version", None)
+    p.pop("research_version", None)
     p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot(), "specimen": specimen}
     if myelin:
         p["age_group"] = project_age or (body.params.get("age_group") if supported else None)

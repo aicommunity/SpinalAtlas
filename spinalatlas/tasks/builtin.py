@@ -83,6 +83,8 @@ TURNS = dict(ge=0, le=3, title="Повороты на 90° против часо
 
 
 class MyelinParams(LevelParams):
+    # Older frozen tasks must not acquire new estimates on exact replay.
+    research_version: SkipJsonSchema[Optional[Literal[1]]] = 1
     gray: Optional[str] = Field(None, **GRAY)
     atlas: Optional[str] = Field(None, **ATLAS)
     quarter_turns: int = Field(0, **TURNS)
@@ -104,11 +106,13 @@ def _said(res: dict) -> dict:
 def run_myelin(p: MyelinParams, ctx: Context) -> dict:
     from ..core import pipeline
     r = pipeline.run_config({"id": p.name, "specimen": p.specimen, "map_version": p.map_version, "image": str(ctx.path(p.image)), "stain": "myelin", "um_per_px": p.um_per_px,
+                             "research_version": p.research_version,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
                              "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "note": p.note, "name_atlas": True, "contour": p.contour or CONTOUR}, ctx.out, ctx.say)
     print(r["text"])
     lev = r["result"]["level"]
-    return {"report": "report.html", "text": r["text"], "level": lev["best_segment"], "refused": lev["refused"], "sure_share": r["result"]["sure_share"], **_said(r["result"])}
+    return {"report": "report.html", "text": r["text"], "level": lev["best_segment"], "refused": lev["refused"], "sure_share": r["result"]["sure_share"],
+            **({"research": lev["research"]} if "research" in lev else {}), **_said(r["result"])}
 
 
 class NeuronParams(LevelParams):

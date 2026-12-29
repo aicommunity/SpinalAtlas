@@ -63,6 +63,8 @@ def read(run: Path, stamp: float, width: int, height: int) -> dict:
     L, weights = res["level"], res.get("weights") or res["candidates"]
     out["candidates"] = [{"id": i, "title": report.pos_name(i), "probability": L["positions"][i], "weight": weights[i]} for i in res["candidates"]]
     out["level"] = {k: L.get(k) for k in ("best_segment", "mass_within_1", "refused", "limit", "unlimited", "age", "zone")}
+    if "research" in L:
+        out["level"]["research"] = L["research"]
     out["level"]["top"] = sorted(L["segments"].items(), key=lambda t: -t[1])[:6]
     out["table"] = [{**r, "name": r.get("name") or r.get("region"), "area": r.get("area", r.get("area_share"))} for r in res["regions"]]
     out |= {k: res.get(k) for k in ("reason", "assigned", "unassigned", "outside", "measurement_position", "unassigned_area_share", "sure_share", "gray_mm2", "um_per_px", "position", "turn_hint", "manual", "neurons", "inside", "auto_contour_dice", "fraction", "doubts", "atlas")}

@@ -77,6 +77,46 @@ input:not([type=checkbox], [type=radio]), select, textarea { font: inherit; widt
 .trust { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 1rem; margin-bottom: 1.2rem; } .trust .card { margin: 0; } .stats { margin: .4rem 0 .9rem; } .stats div { display: grid; grid-template-columns: 5.6rem 1fr; gap: .8rem; align-items: baseline; padding: .35rem 0; border-top: 1px solid var(--line); } .stats dd { margin: 0; font-size: 1.35rem; font-weight: 600; order: -1; white-space: nowrap; } .stats dt { color: var(--soft); font-size: .93rem; }
 .pairing { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; background: var(--warn-bg); color: var(--warn); padding: .6rem 1.2rem; } .pairing > span { flex: 1 1 300px; } .code { font-variant-numeric: tabular-nums; letter-spacing: .06em; } .code-big { font-size: 2.4rem; font-weight: 600; text-align: center; margin: .4rem 0; }
 .verdict { font-size: 1.1rem; margin: .2rem 0 .8rem; } .verdict .hint { font-size: .95rem; } .minimap { width: 100%; height: auto; } .contents { display: contents; }
+.estimate { margin: .5rem 0 .8rem; padding: .5rem .85rem; border-radius: 8px; background: var(--panel); border-left: 3px solid var(--accent); font-size: .92rem; overflow-wrap: anywhere; }
+.estimate-review, .estimate.warning { border-color: var(--warn); }
+.estimate-line, .series-head, .distance-head { display: flex; flex-wrap: wrap; gap: .3rem .85rem; align-items: center; }
+.estimate-line b { margin-left: .3rem; padding: .08rem .4rem; border-radius: .3rem; color: var(--accent); background: var(--accent-soft); }
+.estimate p, .series-estimate p { margin: .3rem 0 0; }
+.estimate details { margin: 0; }
+.estimate summary { display: block; font-weight: 400; }
+.estimate-action { color: var(--accent); font-size: .88rem; font-weight: 600; }
+.estimate-action::before { content: '▸ '; }
+.estimate details[open] .estimate-action::before { content: '▾ '; }
+.estimate-message { display: block; margin-top: .3rem; }
+.estimate details p { color: var(--soft); }
+.estimate details > .estimate-line { margin-block: .4rem; }
+.page-work > .estimate ~ .work-place .result { --head: calc(172px + 5rem); }
+@media (max-height: 860px) {
+  .estimate { margin-block: .3rem; padding: .25rem .6rem; }
+  .estimate-line { gap: .15rem .65rem; }
+  .estimate details:not([open]) .estimate-message { display: none; }
+  .page-work > .estimate ~ .note { margin-block: .3rem; padding: .15rem .6rem; font-size: .9rem; }
+  .page-work > .estimate ~ .work-place .result { --head: calc(172px + 2.5rem); }
+  .page-work > .estimate ~ .note ~ .work-place .result { --head: calc(172px + 5rem); }
+}
+.estimate-weights { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin-block: .3rem; }
+.estimate-weights span { white-space: nowrap; font-variant-numeric: tabular-nums; } .estimate-weights meter { width: 4.5rem; }
+.series > section { min-width: 0; }
+.series-head { margin: 0 0 .6rem; } .series-head h2 { margin: 0 auto 0 0; }
+.series-overlay { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; margin: .7rem 0; font-size: .9rem; }
+.series-overlay select { width: auto; max-width: 100%; padding: .25rem .4rem; }
+.estimate-diamond { stroke: #9d367d; stroke-width: 2; fill: none; }
+.key-diamond { display: inline-block; width: .66rem; height: .66rem; border: 2px solid #9d367d; transform: rotate(45deg); margin: 0 .25rem; }
+:root[data-theme='dark'] .estimate-diamond { stroke: #ffa8e6; }
+:root[data-theme='dark'] .key-diamond { border-color: #ffa8e6; }
+.measured { min-width: 13rem; max-width: 20rem; } .series-estimate { margin: 0; font-size: .9rem; }
+.series-estimate summary { color: var(--accent); } .series-estimate .mark { margin-block: .1rem; }
+.distance-fields { padding: 0; margin: 0; border: 0; min-width: 0; }
+.distance-fill { border-radius: .4rem; padding: .5rem .75rem; background: var(--mute); }
+.distance-head { justify-content: space-between; padding-bottom: .4rem; }
+.distance-row { display: grid; grid-template-columns: 2rem minmax(0, 1fr) clamp(6rem, 27%, 11rem); gap: .15rem .5rem; align-items: center; padding: .3rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.distance-row .field-error { grid-column: 2 / -1; }
+.distance-row input[aria-invalid=true] { border-color: var(--bad); }
 .tabs[role=tablist] { display: flex; gap: .2rem; border-bottom: 1px solid var(--line); margin: 0 0 .8rem; } .tab { font: inherit; background: none; border: 0; border-bottom: 3px solid transparent; padding: .5rem .9rem; color: var(--soft); cursor: pointer; } .tab-on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .result { --head: 172px; margin-bottom: 1rem; } .layers { border: 0; padding: 0; margin: 0 0 .8rem; } .layers legend { font-weight: 600; font-size: .92rem; padding: 0; } .tools h3 { margin: .6rem 0 .2rem; font-size: 1rem; } .swatch { display: inline-block; width: 14px; height: 14px; border: 1px solid #777; margin-right: .5rem; vertical-align: -2px; }
 .result .border, .whole .border, .minimap .border { stroke: #1c2b30; stroke-width: 1.2px; } .canvas .border-cord { stroke: #d33a2c; stroke-width: 2px; } .canvas .border-gray { stroke: #00864b; stroke-width: 2px; } .canvas .border-found { stroke-dasharray: 7 5; } .canvas .border-second { stroke: #7a1fa2; stroke-width: 1.8px; stroke-dasharray: 6 4; } .canvas .motor-zone { fill-opacity: .2; stroke-width: 2px; vector-effect: non-scaling-stroke; } .canvas .pool { fill-opacity: 0.38; stroke-width: 1.8px; vector-effect: non-scaling-stroke; } .canvas .pool-wide { fill: none; stroke-width: 1.8px; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; } .known select { width: 100%; margin: .3rem 0; } .sources { list-style: none; padding: 0; margin: 0; display: grid; gap: .8rem; } .sources li { display: flex; gap: 1rem; justify-content: space-between; align-items: start; } .sources p { margin: .2rem 0; } .canvas .border-own { stroke: #c2185b; stroke-width: 2.6; } .canvas .neuron { stroke-width: 1.4; vector-effect: non-scaling-stroke; } .canvas .spot { fill: #fff; stroke: #000; stroke-width: 2; vector-effect: non-scaling-stroke; } .canvas .canal { fill: none; stroke: #0b4fc4; stroke-width: 2; vector-effect: non-scaling-stroke; } .canvas .canal-found { stroke-dasharray: 3 3; }

@@ -81,12 +81,19 @@ export interface Job {
   error: string | null; result: Record<string, unknown> | null; section: string | null; group_id: string | null; depends_on: string[];
   created_by: string; created_at: number; started_at: number | null; finished_at: number | null; attempt: number; worker_name: string | null; cancel: boolean; extra: { repeat_of?: string; after?: string };
 }
+export interface SectionResearch {
+  status: 'review' | 'research_only' | 'refused' | 'unavailable';
+  segment?: string | null; region?: 'C' | 'T' | 'L' | 'S' | 'Co' | null;
+  baseline?: string | null; alternative?: string | null; reasons: string[]; message: string;
+  contour?: string; donor?: string; regional?: string; profile?: string;
+  region_weights?: Record<string, number>; local_changes?: string[];
+}
 export interface ResultMap {
   map_issue?: { code: 'position_mismatch' | 'invalid_geometry'; segment?: string | null; position?: string | null; structure?: string };
   quarter_turns: number; width: number; height: number; gray: XY[][]; cord: XY[][]; canal: XY | null; origin: Partial<Record<'gray' | 'cord' | 'canal', string>>;
   candidates: { id: string; title: string; probability: number; weight: number }[];
   regions: Record<string, { name: string; side: string; origin: string; rings: XY[][]; at: XY }[]>;
-  level: { best_segment: string; mass_within_1: number; refused: boolean; limit: [string, string] | null; unlimited: { best_segment: string; mass_within_1: number } | null; age?: { group?: KnownAge; seems?: KnownAge } | null; zone?: { name: string; mass: number } | null; top: [string, number][] };
+  level: { best_segment: string; mass_within_1: number; refused: boolean; limit: [string, string] | null; unlimited: { best_segment: string; mass_within_1: number } | null; age?: { group?: KnownAge; seems?: KnownAge } | null; zone?: { name: string; mass: number } | null; top: [string, number][]; research?: SectionResearch | null };
   table: { name: string; area: number | null; area_mm2?: number; density_per_mm2?: number | null; neurons?: number; sure: number | null; manual?: boolean }[];
   unassigned_area_share?: number; reason?: string; cell_source?: 'cells' | 'points' | null; assigned?: number; unassigned?: number; outside?: number; measurement_position?: string;
   sure_share: number | null; gray_mm2: number | null; um_per_px: number | null; position: string | null; turn_hint: 1 | 2 | 3 | null; doubts: string[] | null; atlas: { id: string; species: string; source: string } | null; count: number | null; inside: number | null; auto_contour_dice: number | null; fraction: number | null;

@@ -16,6 +16,25 @@ FULL = {"CN": "ядро Кларка", "IML": "промежуточно-лате
 PART = {"R": "ростральная часть", "M": "средняя часть", "C": "каудальная часть"}
 
 
+def research(level: dict) -> str:
+    """Keep the original conclusion and display the independent estimate separately."""
+    data = level.get("research")
+    if not isinstance(data, dict) or level.get("refused"):
+        return ""
+    name = data.get("segment")
+    title = "Дополнительная оценка" + (f" — {escape(str(name))}" if name else " недоступна")
+    message = escape(str(data.get("message", "")))
+    if name:
+        agrees = name == level.get("best_segment")
+        status = "Совпадает с основной оценкой." if agrees else "Расходится с основной оценкой."
+        message = f"{status} {message}"
+        if other := data.get("alternative"):
+            message += f" Пограничная гипотеза — {escape(str(other))}."
+        message += " Расчёт исследовательский. Построение карты и заданные человеком ограничения сохранены."
+    css = ' class="warn"' if data.get("status") in ("review", "refused") else ""
+    return f"<section{css}><h2>{title}</h2><p>{message}</p></section>"
+
+
 def _bgr(h: str):
     return tuple(int(h[i:i + 2], 16) for i in (5, 3, 1))
 
@@ -169,7 +188,7 @@ def build(out, cfg, res, reg, img, s, maps, traced, names, lab, agree, at) -> st
 th{{font-weight:600;font-size:14px}}td i{{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:1px solid #777}}li{{margin-bottom:6px}}</style>
 <h1>{escape(cfg['id'])}: сегмент среза и карта пластин</h1>
 <p class="lead">{verdict} Варианты согласны между собой на {pct(res['sure_share'])} площади серого вещества.</p>
-{told(res)}{f'<p class="warn">{escape(cfg["level"]["validation"])}</p>' if cfg["level"].get("validation") else ''}
+{told(res)}{f'<p class="warn">{escape(cfg["level"]["validation"])}</p>' if cfg["level"].get("validation") else ''}{research(L)}
 <h2>Карта пластин и ядер</h2><figure>{_img(best[crop], 'Карта пластин')}<figcaption>Цвет — {'метка из варианта, выбранного человеком' if 'position' in res else f'метка с наибольшим весом по {len(traced)} вариантам уровня'}. Штриховка — зоны, где за метку меньше {pct(cfg['min_agreement'])} веса. Тонкие линии и подписи — лучший вариант, {pos_name(traced[0])}.</figcaption></figure>
 <table><tr><th>Область<th>Доля серого вещества{'<th>Площадь, мм²' if 'gray_mm2' in res else ''}<th>Уверенная часть{reg_rows}</table>
 <h2>Что найдено на снимке</h2><figure>{_img(contour, 'Контуры')}<figcaption>Красный — внешний контур, зелёный — серое вещество, синий — канал и срединная линия. Серое вещество занимает {100 * res['fraction']:.1f} % среза, наклон оси {res['tilt_deg']:.1f}°, симметрия половин {res['symmetry']:.2f}.</figcaption></figure>
@@ -239,7 +258,7 @@ img{{width:100%;height:auto;display:block;border:1px solid #ddd}}figure{{margin:
 th{{font-size:14px}}td i{{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:1px solid #777}}li{{margin-bottom:6px}}</style>
 <h1>{escape(cfg['id'])}: карта пластин с правкой границ</h1>
 <p class="lead">Границы правил человек: {escape(m['author'] or 'имя не указано')}. Вручную проведено {pct(m['share'])} длины границ, остальные перенесены из атласа программой.</p>
-{told(res)}<figure>{_img(v, 'Карта пластин с правкой границ')}<figcaption>Толстые линии провёл человек, тонкие перенесены из атласа. Зелёная линия — край серого вещества.</figcaption></figure>
+{told(res)}{research(L)}<figure>{_img(v, 'Карта пластин с правкой границ')}<figcaption>Толстые линии провёл человек, тонкие перенесены из атласа. Зелёная линия — край серого вещества.</figcaption></figure>
 <h2>Области</h2><table><tr><th>Область<th>Границы<th>Доля серого вещества{'<th>Площадь, мм²' if mm else ''}{'<th>Нейронов' if cells else ''}{'<th>Плотность, на мм²' if mm and cells else ''}<th>Согласны варианты программы{rows}</table>
 {details}
 <h2>Ограничения</h2><ul><li>Сегмент ({'не определён, ближе всего ' if L['refused'] else ''}{L['best_segment']}), контур{' и нейроны' if cells else ''} взяты из исходного расчёта {escape(m['base'])}.<li>Правка отражает суждение того, кто её сделал. Программа проверяет только то, что области замкнуты и подписаны.<li>Границы, которых человек не касался, по-прежнему предположение программы: они перенесены из атласа по форме контура.</ul></html>"""

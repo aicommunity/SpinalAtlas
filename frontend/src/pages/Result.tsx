@@ -109,6 +109,52 @@ export function RegionTable({ map }: { map: ResultMap }) {
       {cells && <td>{r.neurons}</td>}<td>{r.area == null || !color[r.name] ? '—' : percent(r.area)}</td>{mm && <td>{r.area_mm2 == null ? '—' : num(r.area_mm2, 3)}</td>}{mm && cells && <td>{r.density_per_mm2 == null ? '—' : num(Math.round(r.density_per_mm2))}</td>}<td>{r.sure == null ? '—' : percent(r.sure)}</td>{hand && <td>{t(r.manual ? 'result.byHuman' : 'result.byProgram')}</td>}</tr>)}</tbody></table></div>;
 }
 
+const researchLevels = ['baseline', 'contour', 'donor', 'profile', 'regional'] as const;
+const validSegment = (s?: string | null): s is string => typeof s === 'string' && /^(C[1-8]|T([1-9]|1[0-3])|L[1-7]|S[1-3]|Co[12])$/.test(s);
+
+/** Дополнительный расчёт оставляет рабочий сегмент, варианты карты и заключение без изменений. */
+export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
+  const t = useT();
+  const r = level.research;
+  if (!r || level.refused) return null;
+  const message = typeof r.message === 'string' && r.message;
+  if (r.status === 'refused' || r.status === 'unavailable') {
+    return <p className={`estimate ${r.status === 'refused' ? 'warning' : 'note'}`}>
+      <strong>{t('research.unavailable')}</strong> {message}
+    </p>;
+  }
+  if ((r.status !== 'research_only' && r.status !== 'review') || !validSegment(r.segment)) return null;
+  const different = r.segment !== level.best_segment;
+  const review = r.status === 'review' || different;
+  const weights = ['C', 'T', 'L', 'S', 'Co'].map((key) => ({ key, value: r.region_weights?.[key] }));
+  const sensitive = (['dorsal', 'middle', 'ventral'] as const).filter((part) =>
+    Array.isArray(r.local_changes) && r.local_changes.some((change) => typeof change === 'string' && change.startsWith(part + '_')));
+  return <section className={`estimate${review ? ' estimate-review' : ''}`} aria-label={t('research.title')}>
+    <details>
+      <summary>
+        <span className="estimate-line">
+          <strong>{t('research.title')} <b>{r.segment}</b></strong>
+          <span>{different ? t('research.differs', { level: level.best_segment }) : t('research.same')}</span>
+          {review && <span className="mark mark-waiting">{t('research.review')}</span>}
+          <span className="estimate-action">{t('research.explain')}</span>
+        </span>
+        {message && <span className="estimate-message">{message}</span>}
+      </summary>
+      <p>{t('research.limits')}</p>
+      {validSegment(r.alternative) && r.alternative !== r.segment && <p>{t('research.boundary', { level: r.alternative })}</p>}
+      {sensitive.length > 0 && <p>{t('research.changes', { locations: sensitive.map((part) => t(`research.${part}`)).join(', ') })}</p>}
+      <div className="estimate-line">
+        {researchLevels.map((k) => validSegment(r[k]) && <span key={k}>{t(`research.${k}`)} <strong>{r[k]}</strong></span>)}
+      </div>
+      {weights.every(({ value }) => typeof value === 'number' && value >= 0 && value <= 1) && <>
+        <p>{t('research.weights')}</p>
+        <div className="estimate-weights">{weights.map(({ key, value }) =>
+          <span key={key}>{key} <meter value={value} min={0} max={1} aria-label={key} /> {percent(value!)}</span>)}</div>
+      </>}
+    </details>
+  </section>;
+}
+
 /** Что задал человек, что изменилось после расчёта, что подозрительно. */
 export function Warnings({ map, species, inputs, onFix }: { map: ResultMap; species?: string; inputs?: Inputs; onFix?: () => void }) {
   const t = useT();

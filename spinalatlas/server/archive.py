@@ -21,7 +21,7 @@ from ..core import io
 from ..orchestrator.store import replace_dir
 from .archive_choices import Choices, histories
 from .archive_files import check_logs, check_run, portable, same_file, write_member
-from .projects import ProjectMeta
+from .projects import ProjectMeta, series_distances
 from .routes.jobs import Borders
 from .routes.sections import Conclusion, Gray, Points
 from .sections import Meta as SectionMeta
@@ -331,13 +331,19 @@ def place(st, a: Unpacked, author: str, *, preview: bool = False, resolutions: d
         order = f"{p['path']}/series.json"
         if order in a.files:
             current = st.projects.series(homes[p["id"]])
-            series = [where[i] for i in a.json(order)["order"] if i in where]
-            if len(series) != len(a.json(order)["order"]):
+            saved = a.json(order)
+            uids = {s["id"]: s["uid"] for s in a.m["sections"] if s["project"] == p["id"]}
+            series = [where[i] for i in saved["order"] if i in uids]
+            measurements = {where[i]: v for i, v in series_distances(saved, uids).items()}
+            if len(series) != len(saved["order"]):
                 out["notes"].append(f"В порядке серии «{p['name']}» пропущены отсутствующие срезы.")
             if not current["revision"]:
-                st.projects.save_series(homes[p["id"]], series, author, 0)
+                st.projects.save_series(homes[p["id"]], series, author, 0, distance_mm=measurements,
+                                        uids={where[i]: uid for i, uid in uids.items()})
             elif current["order"] != series:
                 out["notes"].append(f"Сохранён местный порядок серии «{p['name']}».")
+            elif current.get("distance_mm", {}) != measurements:
+                out["notes"].append(f"Сохранены местные расстояния серии «{p['name']}».")
     for rel in a.m["snapshots"]:
         name, text = PurePosixPath(rel).name, a.files[rel].read_bytes()
         existing = st.existing / "atlas_edits" / "snapshots" / name

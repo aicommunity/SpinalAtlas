@@ -266,6 +266,7 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
     s = st.sections.get(sid)
     base = {**body.params, **st.sections.inputs(s), "atlas": st.atlas.snapshot(), "specimen": st.results.specimen(s)}
     base.pop("map_version", None)  # Прежняя версия допустима только при точном повторе старых входов.
+    base.pop("research_version", None)
     common = {"section": sid, "priority": body.priority}
     title = lambda kind: {"type": kind, "title": st.sections.title(s, kind), **common}
     if body.pipeline == "myelin":  # возраст из проекта главнее: выбрать его для одного расчёта можно, только если в проекте он не назван

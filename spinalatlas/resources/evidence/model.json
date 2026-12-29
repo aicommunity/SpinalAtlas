@@ -1,0 +1,146 @@
+{
+  "levels": [
+    "C1",
+    "C2",
+    "C3",
+    "C4",
+    "C5",
+    "C6",
+    "C7",
+    "C8",
+    "T1",
+    "T2",
+    "T3",
+    "T4",
+    "T5",
+    "T6",
+    "T7",
+    "T8",
+    "T9",
+    "T10",
+    "T11",
+    "T12",
+    "T13",
+    "L1",
+    "L2",
+    "L3",
+    "L4",
+    "L5",
+    "L6",
+    "L7",
+    "S1",
+    "S2",
+    "S3",
+    "Co1",
+    "Co2"
+  ],
+  "production": {
+    "holdout": 5,
+    "temperature": 0.06764917992941517
+  },
+  "validation": {
+    "1": {
+      "donors": [
+        0,
+        3,
+        5
+      ],
+      "n": 115,
+      "temperature": 0.05809094864310122,
+      "weights": {
+        "blur1": 0.754132637291405,
+        "blur4": 0.6352636190359886,
+        "width": 1.2416126301012287,
+        "curve": 1.0493872989451454,
+        "quant": 2.329434536172289,
+        "size": 0.0360602242171236,
+        "frac": 1.9208126528184692,
+        "axis": 0.8139598445407588,
+        "relative": 1.8365219123440162,
+        "location": 1.898333703005129,
+        "whole": 1.7100173935151632,
+        "whitened": 2.0674576268868443,
+        "cord": 1.7834062454573698
+      }
+    },
+    "3": {
+      "donors": [
+        0,
+        1,
+        5
+      ],
+      "n": 199,
+      "temperature": 0.06764917992941517,
+      "weights": {
+        "blur1": 0.7183431973049178,
+        "blur4": 0.5992453678774877,
+        "width": 0.5992562567270313,
+        "curve": 0.11809818632109408,
+        "quant": 1.089384585240658,
+        "size": 0.0,
+        "frac": 1.0057944028714307,
+        "axis": 0.12065457159508945,
+        "relative": 1.4062699240072405,
+        "location": 1.5391247675141229,
+        "whole": 1.5105201917752795,
+        "whitened": 2.2389063853243685,
+        "cord": 1.4999867121241073
+      }
+    },
+    "5": {
+      "donors": [
+        0,
+        1,
+        3
+      ],
+      "n": 220,
+      "temperature": 0.0643000307202112,
+      "weights": {
+        "blur1": 0.8568039994637839,
+        "blur4": 0.7377918300519,
+        "width": 0.9006509793904944,
+        "curve": 0.07885373595658822,
+        "quant": 0.9448339652207618,
+        "size": 0.44721411013831996,
+        "frac": 1.3422751370586585,
+        "axis": 0.8163497941129011,
+        "relative": 1.471342517024747,
+        "location": 1.4814328246352444,
+        "whole": 1.1986280661327855,
+        "whitened": 1.7681350554438668,
+        "cord": 1.463158747113409
+      }
+    }
+  },
+  "sha256": "c7f462de4fea6b1fe5c86482e01d2ead9cd08aad37d2434fbca1bc31cbb31704",
+  "inputs": {
+    "geometry.npz": "df619e9ea1f1b430109ee8a1ce547783112ee5b63d83528c3ddcc955c16301bc",
+    "profiles.npz": "3a0e93ed80d761e3a76afbb49fcd1a70bc02f4d6f36e9b914574c85e487afe0f",
+    "weights.json": "e4b7ed1deedc985e23861a4e7be19978af3db8d0c3290ff6a6df676553b5e3cd"
+  },
+  "sources": [
+    {
+      "subject": 0,
+      "n": 84,
+      "authors": "Veshchitskii, Shkorbatova and Merkulyeva, Neurochemical atlas of the cat spinal cord (2022)",
+      "url": "https://doi.org/10.3389/fnana.2022.1034395"
+    },
+    {
+      "subject": 1,
+      "n": 152,
+      "authors": "Harnie et al., 3D reconstruction of cat spinal cord",
+      "url": "https://doi.org/10.5281/zenodo.15333383"
+    },
+    {
+      "subjects": [
+        3,
+        5
+      ],
+      "n": 115,
+      "authors": "Liang et al., SPARC dataset 482",
+      "url": "https://doi.org/10.26275/mwdy-ycay"
+    }
+  ],
+  "license": "https://creativecommons.org/licenses/by/4.0/",
+  "transformations": "Derived binary masks and features only. Paired half-sections registered at the central canal, gray and cord masks normalized together, gray fraction, aspect ratios, donor labels, distance weights and calibration. No laboratory photographs."
+}
