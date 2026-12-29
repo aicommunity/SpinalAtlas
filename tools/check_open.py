@@ -38,7 +38,7 @@ def git(*a: str) -> bytes:
 def published_pictures() -> dict[str, str]:
     """Сверяем копии только с известным выпуском 0.0.1, независимо от HEAD и локальных тегов."""
     try:
-        archive = git("archive", "--format=zip", "4afc3046f7a9bda0fc701481a29b0801209aac9a", "--", *PICTURES)
+        archive = git("archive", "--format=zip", "6e56afa9348606d8cfd7dc112d10fa8f17b74fa0", "--", *PICTURES)
     except subprocess.CalledProcessError:
         return {}  # В неполной истории проверяем все файлы.
     with zipfile.ZipFile(io.BytesIO(archive)) as files:
@@ -57,6 +57,13 @@ def laboratory_pictures(folder: Path, published: dict[str, str]) -> set[str]:
         # по-прежнему учитываются, даже если у них совпадают хеши.
         relative = path.relative_to(folder).as_posix()
         match = re.fullmatch(r"tmp/release-[^/]+/quality/(?:candidates/[^/]+/src|sealed/base)/(spinalatlas/.*)", relative)
+        # A distribution matrix installs the same public plates into each
+        # disposable environment. Still require the exact published path and digest.
+        if not match:
+            match = re.fullmatch(
+                r"docs/[^/]+/(?:release/)?matrix/31[0-3]-(?:wheel|sdist)/env/Lib/site-packages/(spinalatlas/.*)",
+                relative,
+            )
         # В истории обсуждения есть иллюстрации открытого атласа под именами
         # из хешей. Проверяем и имя, и полную сумму из опубликованного выпуска.
         image = re.fullmatch(r"ClaudeHistory/[^/]+/images/\d+_([a-f0-9]{12})\.jpg", relative)
