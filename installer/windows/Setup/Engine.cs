@@ -199,7 +199,8 @@ namespace SpinalAtlas.Setup
             string runtimeManifest = Path.Combine(runtime, "runtime-manifest.json");
             WriteRuntimeManifest(runtimeManifest, runtime, plan.ComputeProfile, payload.BuildId, payload.Version);
             string validation = Path.Combine(runtime, "runtime-validation.json");
-            Step(82, "Проверка установленной программы");
+            Step(82, plan.ComputeProfile == "client" ? "Проверка интерфейса и курса"
+                : "Проверка программы и нейросетей. Расчёт на процессоре может занять несколько минут.");
             var environment = new Dictionary<string, string>(temp) { { "SPINALATLAS_MODELS", models } };
             int validationRc = Proc.Run(python, new[] { "-E", "-X", "utf8", "-s", Path.Combine(toolsDir, "runtime_validation.py"),
                 "--profile", plan.ComputeProfile, "--lock", lockPath, "--manifest", runtimeManifest, "--output", validation },
@@ -211,7 +212,11 @@ namespace SpinalAtlas.Setup
             cancel.ThrowIfCancellationRequested();
 
             switchTransaction = new InstallSwitch(dir, plan.StartMenuOverride, plan.ArpKeyName);
-            if (existing != null) CloseExisting(existing, plan, cancel);
+            if (existing != null)
+            {
+                Step(89, "Остановка предыдущей версии");
+                CloseExisting(existing, plan, temp, cancel);
+            }
             Step(91, "Удаление временных файлов");
             if (Directory.Exists(wheels)) DeleteTreeWithoutFollowingLinks(wheels, cancel);
             if (Directory.Exists(payloadDir)) DeleteTreeWithoutFollowingLinks(payloadDir, cancel);
@@ -298,13 +303,14 @@ namespace SpinalAtlas.Setup
         }
 
         /// <summary>Закрывает только прежнюю копию. Список активных заданий сохраняется до их остановки.</summary>
-        void CloseExisting(InstallRecord existing, InstallPlan plan, CancellationToken cancel)
+        void CloseExisting(InstallRecord existing, InstallPlan plan, IDictionary<string, string> temp, CancellationToken cancel)
         {
             if (TrayControl.IsRunning(existing.LauncherExe) && !plan.Quiet && MessageBox.Show("SpinalAtlas сейчас работает. Его нужно закрыть перед обновлением. Незаконченные расчёты вернутся в очередь. Продолжить?",
                 "SpinalAtlas", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 throw new OperationCanceledException("Обновление отменено пользователем.");
             cancel.ThrowIfCancellationRequested();
-            Autostart.Pause(existing, switchTransaction.Remember, log.Write, plan.AllUsers != existing.AllUsers);
+            Autostart.Pause(existing, switchTransaction.Remember, log.Write, plan.AllUsers != existing.AllUsers, temp, cancel);
+            cancel.ThrowIfCancellationRequested();
             if (!TrayControl.Close(existing, log.Write, cancel))
                 throw new InvalidOperationException("SpinalAtlas не удалось закрыть. Завершите его через значок возле часов и повторите обновление.");
         }

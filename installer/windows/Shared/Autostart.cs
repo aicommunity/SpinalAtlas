@@ -86,21 +86,27 @@ namespace SpinalAtlas.Setup
             }
         }
 
-        public static void Pause(InstallRecord record, Action<string> remember, Action<string> log, bool changingScope)
+        public static void Pause(InstallRecord record, Action<string> remember, Action<string> log, bool changingScope,
+            IDictionary<string, string> temp = null, CancellationToken cancel = default(CancellationToken))
         {
             Visit(record, (name, service, folder, task) => {
+                cancel.ThrowIfCancellationRequested();
                 if (changingScope)
                     throw new InvalidOperationException("Перед сменой области установки снимите автозапуск " + name + ".");
                 if ((int)task.State != 4) return; // TASK_STATE_RUNNING
                 remember(name);
                 if (Json.Str(service, "role") == "system")
                 {
-                    if (UserData.Python(record, log, "-w", Json.Str(service, "folder"), "down") != 0)
+                    if (UserData.Python(record, log, temp, cancel, "-w", Json.Str(service, "folder"), "down") != 0)
                         throw new IOException("Не удалось остановить службу " + name + ".");
                 }
                 else task.Stop(0);
                 var until = DateTime.UtcNow.AddSeconds(15);
-                while ((int)task.State == 4 && DateTime.UtcNow < until) Thread.Sleep(100);
+                while ((int)task.State == 4 && DateTime.UtcNow < until)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    Thread.Sleep(100);
+                }
                 if ((int)task.State == 4) throw new IOException("Задание ещё работает: " + name);
             });
         }

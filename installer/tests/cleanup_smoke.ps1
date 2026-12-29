@@ -89,4 +89,27 @@ Invoke-CleanupCheck 0
 Assert-Missing $legacy
 if ([IO.File]::ReadAllText((Join-Path $data 'keep.txt')) -ne 'research') { throw 'Changed research files' }
 if (@(Get-ChildItem -LiteralPath $env:TEMP -Force -Filter 'spinalatlas*').Count) { throw 'Host TEMP contains setup files.' }
-Write-Output "PASS: interrupted preflight, locked file, repeat cleanup, active runtime and data, legacy attempt. Evidence: $root"
+# Check legacy cache and abandoned process folders in this process only.
+# Do not pass /legacycache to a child that could see the real user's cache.
+$assembly = [Reflection.Assembly]::LoadFile($SetupPath)
+$attempt = $assembly.GetType('SpinalAtlas.Setup.InstallAttempt')
+$cache = Join-Path $root 'old-cache'
+$attempt.GetField('LegacyCache').SetValue($null, $cache)
+if ($attempt.GetField('LegacyCache').GetValue($null) -ne $cache) { throw 'Expected an isolated cache' }
+$bucket = Join-Path $cache ('ab\ab' + ('7' * 62))
+$old = Join-Path $env:TEMP 'spinalatlas-setup-2147483647'
+$other = Join-Path $env:TEMP 'spinalatlas-setup-2147483646'
+$live = Join-Path $env:TEMP "spinalatlas-setup-$PID"
+foreach ($path in @($bucket,$old,$other,$live)) { [IO.Directory]::CreateDirectory($path) | Out-Null }
+[IO.File]::WriteAllText("$bucket\broken.whl.part", 'incomplete')
+[IO.File]::WriteAllText("$old\probe.py", 'test')
+[IO.File]::WriteAllText("$old\install.log", 'test')
+[IO.File]::WriteAllText("$other\foreign.txt", 'preserve')
+[IO.File]::WriteAllText("$live\probe.py", 'preserve')
+$attempt.GetMethod('CleanLegacyCache').Invoke($null, [object[]]@([Threading.CancellationToken]::None))
+Assert-Missing $cache
+Assert-Missing $old
+if (-not (Test-Path -LiteralPath "$live\probe.py") -or -not (Test-Path -LiteralPath "$other\foreign.txt")) {
+    throw 'Legacy cleanup removed active or unrelated files'
+}
+Write-Output "PASS: interrupted preflight, locked file, repeat cleanup, active runtime and data, legacy attempt and cache. Evidence: $root"

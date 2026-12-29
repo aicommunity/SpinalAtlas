@@ -230,7 +230,7 @@ namespace SpinalAtlas.Setup
             {
                 case PageCleanupIndex: StartCleanup(); break;
                 case PageWelcomeIndex:
-                    if (s.Options.Action == "cleanup") s.Options.Action = "install";
+                    if (s.Options.Action == "cleanup") { s.Options.Action = "install"; s.Options.LegacyCache = false; }
                     Show(PageAnalysisIndex);
                     break;
                 case PageAnalysisIndex: Show(PageActionIndex); break;
@@ -327,9 +327,9 @@ namespace SpinalAtlas.Setup
             browse.Top = cleanupDir.Top;
             browse.Click += (o, e) => Browse(cleanupDir);
             chkLegacy = Below(Place(new CheckBox { AutoSize = true, Checked = s.Options.LegacyCache,
-                Text = "Также очистить общий кэш старых установщиков SpinalAtlas" }, 0, 0), browse, 14);
-            chkLegacy.Visible = Directory.Exists(InstallAttempt.LegacyCache);
-            if (chkLegacy.Visible) Below(Para(InstallAttempt.LegacyCache, 0, 20, Color.DimGray), chkLegacy, 6);
+                Text = "Также удалить старый кэш и временные файлы установщиков SpinalAtlas" }, 0, 0), browse, 14);
+            chkLegacy.Visible = InstallAttempt.HasLegacyFiles();
+            if (chkLegacy.Visible) Below(Para(InstallAttempt.LegacyCache + "\n" + Path.Combine(Path.GetTempPath(), "spinalatlas-setup-<номер процесса>"), 0, 20, Color.DimGray), chkLegacy, 6);
             back.Enabled = true;
             next.Text = "Очистить";
         }
@@ -341,7 +341,7 @@ namespace SpinalAtlas.Setup
             catch (Exception e) { MessageBox.Show(this, e.Message, Text); return; }
             bool legacy = chkLegacy.Checked;
             if (MessageBox.Show(this, "Очистить остатки установки в папке " + dir + "?"
-                + (legacy ? "\nБудет также удалён старый кэш загрузок." : ""), Text,
+                + (legacy ? "\nБудут также удалены старый кэш и временные файлы завершённых установщиков." : ""), Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             s.Options.Dir = dir;
             body.Controls.Clear();
@@ -442,23 +442,24 @@ namespace SpinalAtlas.Setup
                 "Переустановить программу с теми же параметрами.",
                 top, found, s.Options.Action == "repair", out top);
             rbActionModify = AddActionOption("Изменить параметры установки",
-                "Выбрать другой состав: клиент, вся система для процессора или для видеокарты.",
+                s.Payload.IsFullCpu ? "Перейти на процессор или изменить настройки Python и ярлыков."
+                    : "Выбрать другой состав: клиент, вся система для процессора или для видеокарты.",
                 top, found, s.Options.Action == "modify", out top);
             rbActionUninstall = AddActionOption("Удалить SpinalAtlas",
                 "Удалить программу и ярлыки. Срезы, разметка, результаты и успехи в курсе останутся.",
                 top, found, s.Options.Action == "uninstall", out top);
             if (!found && !(s.Options.ActionSpecified && s.Options.Action != "install"))
-                Para("Остальные действия появятся после установки.", top + D(2), 0, Color.DimGray);
+                Para("Остальные действия появятся после установки.", top + 2, 0, Color.DimGray);
             next.Text = "Продолжить";
         }
 
         RadioButton AddActionOption(string title, string detail, int top, bool enabled, bool selected, out int nextTop)
         {
             var radio = Place(new RadioButton { Text = title, AutoSize = true, Enabled = enabled, Checked = selected }, 0, top);
-            var note = Place(new Label { ForeColor = Color.DimGray }, 20, radio.Bottom + D(2));
+            var note = Below(Place(new Label { ForeColor = Color.DimGray }, 20, 0), radio, 2);
             note.Width = BodyWidth - D(20);
             SetText(note, detail);
-            nextTop = note.Bottom + D(8);
+            nextTop = (int)Math.Ceiling((note.Bottom - body.Padding.Top) / scale) + 10;
             return radio;
         }
 
@@ -481,7 +482,8 @@ namespace SpinalAtlas.Setup
 
         void PageMode()
         {
-            SetHeader("Что установить", "Состав можно будет изменить, запустив установщик ещё раз");
+            SetHeader("Что установить", s.Payload.IsFullCpu ? "Автономная установка Full CPU"
+                : "Состав можно будет изменить, запустив установщик ещё раз");
             var computeChoices = Place(new Panel { Name = "computeProfileChoices", BackColor = Color.Transparent, TabStop = false }, 0, 0);
             computeChoices.Width = BodyWidth;
             rbClient = AddProfile(computeChoices, "client", "Интерфейс и курс, расчёты на другом сервере", null);
@@ -647,10 +649,19 @@ namespace SpinalAtlas.Setup
                 return false;
             }
             bool sameAsExisting = s.Report.Existing != null && Engine.SameDirectory(dir, s.Report.ExistingDir);
-            if (!sameAsExisting && Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any()
-                && !Directory.EnumerateFiles(dir, ".spinalatlas-setup-*").Any())
+            try
             {
-                MessageBox.Show(this, "Папка " + dir + " не пуста. Выберите пустую папку или вернитесь к очистке на первом экране.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                dir = InstallAttempt.Target(dir);
+                if (!sameAsExisting && Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any()
+                    && !InstallAttempt.MarkedIds(dir).Any())
+                {
+                    MessageBox.Show(this, "Папка " + dir + " не пуста. Выберите пустую папку или вернитесь к очистке на первом экране.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+            }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
             plan = new InstallPlan
@@ -775,7 +786,7 @@ namespace SpinalAtlas.Setup
                 if (t.Exception != null)
                 {
                     var e = t.Exception.InnerException;
-                    if (e is DownloadFailedException) { OfferFull("Не удалось получить установочные файлы.\n" + e.Message); return; }
+                    if (e is DownloadFailedException) { OfferFull("Не удалось получить установочные файлы.\r\n" + e.Message); return; }
                     if (e is LongPathException) { ShowLongPathFailure(e.Message); return; }
                     if (e is RuntimeValidationException && ((RuntimeValidationException)e).Profile == "cuda")
                     { ShowCudaFailure(e.Message); return; }

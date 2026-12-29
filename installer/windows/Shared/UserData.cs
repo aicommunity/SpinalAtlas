@@ -21,11 +21,14 @@ namespace SpinalAtlas.Setup
             };
         }
 
-        public static int Python(InstallRecord record, Action<string> log, params string[] command)
+        public static int Python(InstallRecord record, Action<string> log, IDictionary<string, string> temp,
+            CancellationToken cancel, params string[] command)
         {
             var args = new List<string> { "-E", "-X", "utf8", "-s", "-m", "spinalatlas" };
             args.AddRange(command);
-            return Proc.Run(record.Python, args, record.ProgramDir, log, 2 * 60 * 1000, record.Python, Variables(record));
+            var env = Variables(record);
+            if (temp != null) foreach (var item in temp) env[item.Key] = item.Value;
+            return Proc.Run(record.Python, args, record.ProgramDir, log, 2 * 60 * 1000, record.Python, env, cancel);
         }
 
         public static void Ensure(InstallRecord record, Action<string> log,
@@ -35,10 +38,7 @@ namespace SpinalAtlas.Setup
             Directory.CreateDirectory(record.LearnDir);
             if (record.ComputeProfile == "client" || File.Exists(Path.Combine(record.WorkspaceDir, "spinalatlas.json"))) return;
             Directory.CreateDirectory(record.WorkspaceDir);
-            var env = Variables(record);
-            if (temp != null) foreach (var item in temp) env[item.Key] = item.Value;
-            int rc = Proc.Run(record.Python, new[] { "-E", "-X", "utf8", "-s", "-m", "spinalatlas", "init" },
-                record.ProgramDir, log, 2 * 60 * 1000, record.Python, env, cancel);
+            int rc = Python(record, log, temp, cancel, "init");
             if (rc != 0) throw new InvalidOperationException("Не удалось подготовить рабочее пространство " + record.WorkspaceDir + " (код " + rc + ").");
         }
 

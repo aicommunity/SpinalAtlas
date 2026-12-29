@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -142,6 +143,19 @@ namespace SpinalAtlas.Setup
                 && Directory.Exists(Path.Combine(path, "wheelhouse"));
         }
 
+        internal static IEnumerable<string> MarkedIds(string dir)
+        {
+            foreach (var marker in Directory.GetFiles(dir, Prefix + "*"))
+            {
+                string name = Path.GetFileName(marker);
+                if (!name.StartsWith(Prefix, StringComparison.Ordinal)) continue;
+                string id = name.Substring(Prefix.Length);
+                var info = new FileInfo(marker);
+                if (IdFormat.IsMatch(id) && (info.Attributes & FileAttributes.ReparsePoint) == 0 && info.Length == 0)
+                    yield return id;
+            }
+        }
+
         public static InstallRecord Recover(string dir, string menu, string arp, bool includeLegacy,
             Action<string> log, CancellationToken cancel)
         {
@@ -151,16 +165,7 @@ namespace SpinalAtlas.Setup
             var active = InstallRecord.Load(dir);
             if (active == null && File.Exists(InstallRecord.PathIn(dir)))
                 throw new IOException("Не удалось прочитать install.json. Установка сохранена для проверки.");
-            var ids = new HashSet<string>();
-            foreach (var marker in Directory.GetFiles(dir, Prefix + "*"))
-            {
-                string name = Path.GetFileName(marker);
-                if (!name.StartsWith(Prefix, StringComparison.Ordinal)) continue;
-                string id = name.Substring(Prefix.Length);
-                var info = new FileInfo(marker);
-                if (IdFormat.IsMatch(id) && (info.Attributes & FileAttributes.ReparsePoint) == 0 && info.Length == 0)
-                    ids.Add(id);
-            }
+            var ids = new HashSet<string>(MarkedIds(dir));
             string runtimes = Path.Combine(dir, "r");
             if (includeLegacy && Directory.Exists(runtimes))
             {
@@ -174,7 +179,8 @@ namespace SpinalAtlas.Setup
                     using (File.Open(Path.Combine(dir, Prefix + id), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
                     ids.Add(id);
                 }
-                if (active == null && !Directory.EnumerateFileSystemEntries(runtimes).Any())
+                if (active == null && !Directory.EnumerateFileSystemEntries(runtimes).Any()
+                    && Directory.EnumerateFileSystemEntries(dir).Count() == 1)
                 {
                     DeleteEmpty(runtimes);
                     DeleteEmpty(dir);
@@ -192,6 +198,34 @@ namespace SpinalAtlas.Setup
         public static readonly string LegacyCache = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SpinalAtlas", "installer-cache");
 
+        static IEnumerable<string> LegacySessions()
+        {
+            // Previous Setup created probe.py and, unless /log was supplied, install.log.
+            // Ignore active/reused process ids and any folder with unexpected contents.
+            string temp = Path.GetTempPath();
+            if (!Directory.Exists(temp)) yield break;
+            foreach (var path in Directory.GetDirectories(temp, "spinalatlas-setup-*"))
+            {
+                var match = Regex.Match(Path.GetFileName(path), @"\Aspinalatlas-setup-([0-9]+)\z");
+                int pid;
+                if (!match.Success || !int.TryParse(match.Groups[1].Value, out pid)) continue;
+                try { using (Process.GetProcessById(pid)) { continue; } }
+                catch (ArgumentException) { }
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
+                var entries = Directory.GetFileSystemEntries(path);
+                if (entries.All(item => (File.GetAttributes(item) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0
+                    && (Path.GetFileName(item) == "probe.py" || Path.GetFileName(item) == "install.log")))
+                    yield return path;
+            }
+        }
+
+        public static bool HasLegacyFiles()
+        {
+            try { return Directory.Exists(LegacyCache) || LegacySessions().Any(); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
         // Explicit opt-in only. Older installers shared this cache across targets.
         public static void CleanLegacyCache(CancellationToken cancel)
         {
@@ -202,9 +236,17 @@ namespace SpinalAtlas.Setup
                 if (!acquired) throw new IOException("Кэш занят другим установщиком. Повторите очистку после его закрытия.");
                 try
                 {
-                    CheckDirectory(Path.GetDirectoryName(LegacyCache));
+                    InstallSwitch.CheckPath(LegacyCache);
                     CleanHashes(Path.Combine(LegacyCache, "parts"), cancel);
                     CleanHashes(LegacyCache, cancel);
+                    foreach (var session in LegacySessions())
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        InstallSwitch.CheckPath(session);
+                        File.Delete(Path.Combine(session, "probe.py"));
+                        File.Delete(Path.Combine(session, "install.log"));
+                        DeleteEmpty(session);
+                    }
                 }
                 finally { mutex.ReleaseMutex(); }
             }
