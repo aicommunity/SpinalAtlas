@@ -8,47 +8,54 @@ import cv2
 import numpy as np
 
 from .. import evidence, map_quality, segments, series_research
-from . import diagnostics, horn, orientation, stability
+from . import diagnostics, horn, orientation, stability, ventral
 
 LOG = logging.getLogger(__name__)
 INVALID = (ValueError, ArithmeticError, np.linalg.LinAlgError, cv2.error, OSError, LookupError, EOFError, BadZipFile)
-VERSION = 1
+VERSION = 2
 
 
-def _skip(code: str, message: str, *, refused: bool = True) -> dict:
-    return {"version": VERSION, "status": "refused" if refused else "unavailable", "reasons": [code], "message": message}
+def _skip(version: int, code: str, message: str, *, refused: bool = True) -> dict:
+    return {"version": version, "status": "refused" if refused else "unavailable", "reasons": [code], "message": message}
 
 
-def _sensitivity(masks: np.ndarray, base: np.ndarray, result: int) -> list[str]:
+def _sensitivity(masks: np.ndarray, base: np.ndarray, result: int, predict) -> tuple[list[str], list[str]]:
     """Local one-pixel changes at fixed weights, a warning only."""
     shifted = []
+    probes = []
     for name, pair in diagnostics.local_probes(masks):
         try:
-            candidate = int(stability.predict(pair, base)["segment"][0])
+            candidate = int(predict(pair, base)["segment"][0])
         except INVALID:
             shifted.append(name + "_invalid")
             continue
         if abs(candidate - result) > 1:
             shifted.append(name)
-    return shifted
+        if name.startswith("ventral_"):
+            probes.append(segments.CAT[candidate])
+    return shifted, probes if len(probes) == 2 else []
 
 
 def hypothesis(data: dict, cfg: dict, level: dict) -> dict:
     """A previous rejection takes precedence over any extra numerical prediction."""
+    version = cfg.get("research_version", VERSION)
     if not data["valid_geometry"][0]:
-        return _skip("geometry", "Проверьте контуры серого вещества и всего сечения.")
+        return _skip(version, "geometry", "Проверьте контуры серого вещества и всего сечения.")
     masks, base = data["masks"], data["base"]
     if orientation.alert(masks)[0]:
-        return _skip("orientation", "Возможно, срез перевёрнут. Проверьте, что дорсальная сторона сверху, и повторите расчёт.")
+        return _skip(version, "orientation", "Возможно, срез перевёрнут. Проверьте, что дорсальная сторона сверху, и повторите расчёт.")
     if not data["accepted"][0]:
-        return _skip("low_mass", "На самый вероятный сегмент и два соседних приходится меньше половины веса дополнительной модели.")
-    result = stability.predict(masks, base)
+        return _skip(version, "low_mass", "На самый вероятный сегмент и два соседних приходится меньше половины веса дополнительной модели.")
+    predict = stability.predict if version == 1 else ventral.predict
+    result = predict(masks, base)
     proposed = int(result["segment"][0])
+    previous = int(result.get("before", result["segment"])[0])
+    before = segments.CAT[previous]
     name = segments.CAT[proposed]
     alternate = segments.CAT[int(result["alternative"][0])]
     original = segments.CAT[int(base[0].argmax())]
     compare = diagnostics.fuse(base, data["learned"], calls=result["stable"])
-    shifted = _sensitivity(masks, base, proposed)
+    shifted, probes = _sensitivity(masks, base, proposed, predict)
     reasons: list[str] = []
     notes: list[str] = []
     if not orientation.alert(masks[:, :, ::-1, ::-1])[0]:
@@ -77,13 +84,27 @@ def hypothesis(data: dict, cfg: dict, level: dict) -> dict:
     if rule := str(result["thoracic"][0]):
         reasons.append("thoracic_" + rule)
         earlier = segments.CAT[int(result["safe"][0])]
-        notes.append(f"Проверка формы всего среза и серого вещества изменила грудную оценку с {earlier} на {name}.")
-        if abs(int(result["safe"][0]) - proposed) >= 4:
+        notes.append(f"Проверка формы всего среза и серого вещества изменила грудную оценку с {earlier} на {before}.")
+        if abs(int(result["safe"][0]) - previous) >= 4:
             reasons.append("large_correction")
             notes.append("Поправка составляет не менее четырёх сегментов. Проверьте обе гипотезы по соседним срезам.")
     if result["thoracic_veto"][0]:
         reasons.append("thoracic_veto")
         notes.append("Наружный контур указывает на T10, но форма серого вещества вызывает сомнения. Проверьте обводку.")
+    extra = {}
+    if version == 2 and (previous != proposed or before.startswith("T") or name.startswith("T")):
+        changed = previous != proposed
+        unstable = any(item.startswith("ventral_") for item in shifted)
+        extra["ventral"] = {"before": before, "probes": probes, "changed": changed, "review": changed or unstable}
+        if changed:
+            reasons.append("ventral_" + str(result["ventral_rule"][0]))
+            notes.append(f"Дополнительная проверка формы среза изменила гипотезу с {before} на {name}. Проверьте контуры и соседние срезы.")
+            if horn.DEPT[previous] != horn.DEPT[proposed]:
+                reasons.append("department_change")
+                notes.append("Гипотезы относятся к разным отделам. Сверьте отдел по независимым данным.")
+            if abs(previous - proposed) >= 4 and "large_correction" not in reasons:
+                reasons.append("large_correction")
+                notes.append("Расхождение составляет не менее четырёх сегментов.")
     if alternate != name:
         reasons.append("boundary")
     if compare["flag"][0]:
@@ -93,7 +114,8 @@ def hypothesis(data: dict, cfg: dict, level: dict) -> dict:
         reasons.append("sensitive")
         notes.append("Оценка чувствительна к небольшим изменениям обводки.")
     return {
-        "version": VERSION,
+        "version": version,
+        **extra,
         "status": "review" if reasons else "research_only",
         "segment": name, "region": horn.REGIONS[horn.DEPT[proposed]], "baseline": original,
         "mass_within_1_baseline": float(data["mass_1"][0]),
@@ -122,7 +144,8 @@ def _series(data: dict, section: dict, um_per_px: float) -> dict:
 def attach(res: dict, cfg: dict, upright: dict, sides: dict, section: dict) -> None:
     """Append advisory fields after the primary map has passed all of its checks."""
     level = res["level"]
-    if (level["refused"] or not map_quality.checked(cfg) or cfg.get("research_version", VERSION) != VERSION
+    version = cfg.get("research_version", VERSION)
+    if (level["refused"] or not map_quality.checked(cfg) or version not in (1, VERSION)
             or cfg.get("atlas_dir", segments.BUILTIN) != segments.BUILTIN
             or cfg["stain"] != "myelin" or cfg["level"].get("age") not in (None, "", "adult")):
         return
@@ -131,7 +154,7 @@ def attach(res: dict, cfg: dict, upright: dict, sides: dict, section: dict) -> N
         note = hypothesis(data, cfg, level)
     except INVALID:
         LOG.warning("Дополнительная оценка среза недоступна", exc_info=True)
-        level["research"] = _skip("invalid_input", "Проверьте полноту контуров и доступность данных модели.", refused=False)
+        level["research"] = _skip(version, "invalid_input", "Проверьте полноту контуров и доступность данных модели.", refused=False)
         return
     level["research"] = note
     if (cfg.get("um_per_px") and note.get("segment") and "ambiguous_orientation" not in note["reasons"]):

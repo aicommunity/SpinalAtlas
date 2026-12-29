@@ -538,6 +538,7 @@ def test_picture_takes_most_of_the_page(local, browser, tmp_path):
     p.goto(f"{url}/training/jobs/{q['id']}")
     expect(p.locator(".dock")).to_be_visible()
     assert share() > 0.33
+    shot(p, "research-compact-lesson")
     c.close()
 
 

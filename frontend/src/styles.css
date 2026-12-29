@@ -97,7 +97,7 @@ input:not([type=checkbox], [type=radio]), select, textarea { font: inherit; widt
   .estimate details:not([open]) .estimate-message { display: none; }
   .page-work > .estimate ~ .note { margin-block: .3rem; padding: .15rem .6rem; font-size: .9rem; }
   .page-work > .estimate ~ .work-place .result { --head: calc(172px + 2.5rem); }
-  .page-work > .estimate ~ .note ~ .work-place .result { --head: calc(172px + 5rem); }
+  .page-work > .estimate ~ .note ~ .work-place .result { --head: calc(172px + 6rem); }
 }
 .estimate-weights { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin-block: .3rem; }
 .estimate-weights span { white-space: nowrap; font-variant-numeric: tabular-nums; } .estimate-weights meter { width: 4.5rem; }

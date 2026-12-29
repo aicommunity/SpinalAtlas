@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { post, put, url, type Inputs, type Job, type ResultMap, type Section, type SectionMeta, type XY } from '../api';
+import { post, put, url, type Inputs, type Job, type ResultMap, type Section, type SectionMeta, type SectionResearch, type XY } from '../api';
 import { Canvas, type Pointer } from '../Canvas';
 import { dist, path } from '../geometry';
 import { num, percent, useT, type Key, type T } from '../i18n';
@@ -112,6 +112,14 @@ export function RegionTable({ map }: { map: ResultMap }) {
 const researchLevels = ['baseline', 'contour', 'donor', 'profile', 'regional'] as const;
 const validSegment = (s?: string | null): s is string => typeof s === 'string' && /^(C[1-8]|T([1-9]|1[0-3])|L[1-7]|S[1-3]|Co[12])$/.test(s);
 
+function ventralCheck(r: SectionResearch) {
+  const v = r.ventral;
+  if (r.version !== 2 || !v || !validSegment(v.before) || !Array.isArray(v.probes)
+    || ![0, 2].includes(v.probes.length) || !v.probes.every(validSegment)
+    || typeof v.changed !== 'boolean' || typeof v.review !== 'boolean') return null;
+  return v;
+}
+
 /** Дополнительный расчёт оставляет рабочий сегмент, варианты карты и заключение без изменений. */
 export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
   const t = useT();
@@ -125,7 +133,8 @@ export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
   }
   if ((r.status !== 'research_only' && r.status !== 'review') || !validSegment(r.segment)) return null;
   const different = r.segment !== level.best_segment;
-  const review = r.status === 'review' || different;
+  const ventral = ventralCheck(r);
+  const review = r.status === 'review' || different || ventral?.review;
   const weights = ['C', 'T', 'L', 'S', 'Co'].map((key) => ({ key, value: r.region_weights?.[key] }));
   const sensitive = (['dorsal', 'middle', 'ventral'] as const).filter((part) =>
     Array.isArray(r.local_changes) && r.local_changes.some((change) => typeof change === 'string' && change.startsWith(part + '_')));
@@ -143,6 +152,11 @@ export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
       <p>{t('research.limits')}</p>
       {validSegment(r.alternative) && r.alternative !== r.segment && <p>{t('research.boundary', { level: r.alternative })}</p>}
       {sensitive.length > 0 && <p>{t('research.changes', { locations: sensitive.map((part) => t(`research.${part}`)).join(', ') })}</p>}
+      {ventral && <p className="estimate-ventral">
+        <strong>{t('research.horns')}.</strong> {t('research.hornsMask')} {t('research.hornsStart', { level: ventral.before })},{' '}
+        {ventral.probes.length === 2 ? t('research.hornsShifts', { narrow: ventral.probes[0], wide: ventral.probes[1] }) : t('research.hornsMissing')}{' '}
+        {t(ventral.changed ? 'research.hornsChanged' : 'research.hornsSame')}{ventral.review && ' ' + t('research.hornsReview')}
+      </p>}
       <div className="estimate-line">
         {researchLevels.map((k) => validSegment(r[k]) && <span key={k}>{t(`research.${k}`)} <strong>{r[k]}</strong></span>)}
       </div>

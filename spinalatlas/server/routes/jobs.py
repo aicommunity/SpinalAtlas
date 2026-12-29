@@ -23,6 +23,7 @@ from ...core.pipeline import turned
 from ...core.regions import ORDER
 from ...core.segments import about
 from ...orchestrator.store import QueueError, inside
+from ...tasks.builtin import RESEARCH_VERSION
 from .. import view
 from ..access import RANK, observer, researcher
 from ..projects import AGES
@@ -67,7 +68,7 @@ async def jobs(request: Request):
 @router.post("/jobs", status_code=201)
 async def submit(request: Request, body: Submit, user: dict = Depends(researcher)):
     if any((item.type in ("section.myelin", "section.neurons", "section.borders") and item.params.get("map_version", 1) is None)
-           or (item.type == "section.myelin" and item.params.get("research_version", 1) is None) for item in body.items):
+           or (item.type == "section.myelin" and item.params.get("research_version", RESEARCH_VERSION) != RESEARCH_VERSION) for item in body.items):
         raise HTTPException(422, "прежняя версия расчёта доступна только при повторе замороженных входов")
     return await request.app.state.queue.call("POST", "/jobs", {**body.model_dump(), "created_by": user["name"]})
 

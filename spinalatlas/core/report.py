@@ -7,6 +7,8 @@ from html import escape
 import cv2
 import numpy as np
 
+from .segments import CAT
+
 COLORS = {"I": "#4c9be8", "II": "#9fd0f5", "III": "#2f7f6f", "IV": "#8fd3b6", "V": "#d9c94f", "VI": "#e8a13a", "VII": "#d8d2c4",
           "VIII": "#c98bb9", "IX": "#c0392b", "X": "#7d6bb3", "CN": "#8c5a2b", "IML": "#5f7d3a", "IMM": "#3a5f7d",
           "CCN": "#b5793f", "CDN": "#d98880", "CoN": "#7b241c", "ON": "#e84393", "SPN": "#9aa83a", "DGC": "#a99be0", "LCN": "#444444", "?": "#888888"}
@@ -14,6 +16,24 @@ FULL = {"CN": "ядро Кларка", "IML": "промежуточно-лате
         "CCN": "центральное шейное ядро", "CDN": "центродорсальное ядро", "CoN": "комиссуральное ядро", "ON": "ядро Онуфа",
         "SPN": "сакральное парасимпатическое ядро", "DGC": "дорсальная серая спайка", "LCN": "латеральное шейное ядро", "?": "в атласе не подписано"}
 PART = {"R": "ростральная часть", "M": "средняя часть", "C": "каудальная часть"}
+
+
+def _ventral(data: dict) -> str:
+    """A missing or malformed probe must not turn into a reassuring statement."""
+    check = data.get("ventral")
+    if data.get("version") != 2 or not isinstance(check, dict):
+        return ""
+    before, probes = check.get("before"), check.get("probes")
+    changed, review = check.get("changed"), check.get("review")
+    if (not isinstance(before, str) or before not in CAT or not isinstance(probes, list) or len(probes) not in (0, 2)
+            or any(not isinstance(s, str) or s not in CAT for s in probes)
+            or not isinstance(changed, bool) or not isinstance(review, bool)):
+        return ""
+    shifts = f"сужение {probes[0]}, расширение {probes[1]}" if probes else "при сдвиге получить оценки не удалось"
+    outcome = "Дополнительная оценка изменилась." if changed else "Дополнительная оценка сохранилась."
+    caution = " Проверьте обводку." if review else ""
+    return ("<p><strong>Вентральные рога.</strong> На нормированной маске проверили чувствительность к изменению границ "
+            f"при неизменном весовом профиле. До проверки {before}, {shifts}. {outcome}{caution}</p>")
 
 
 def research(level: dict) -> str:
@@ -32,7 +52,8 @@ def research(level: dict) -> str:
             message += f" Пограничная гипотеза — {escape(str(other))}."
         message += " Расчёт исследовательский. Построение карты и заданные человеком ограничения сохранены."
     css = ' class="warn"' if data.get("status") in ("review", "refused") else ""
-    return f"<section{css}><h2>{title}</h2><p>{message}</p></section>"
+    probes = _ventral(data) if name else ""
+    return f"<section{css}><h2>{title}</h2><p>{message}</p>{probes}</section>"
 
 
 def _bgr(h: str):

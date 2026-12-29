@@ -81,21 +81,47 @@ def test_section_and_measured_series_are_additional(local, page, tmp_path):  # n
         for job in jobs:
             state = wait(lambda j=job: (r := api.get(f"/jobs/{j}").json())["state"] in ("done", "failed") and r, 100)
             assert state["state"] == "done", state["error"]
+            assert state["params"]["research_version"] == 2
         level = api.get(f"/jobs/{jobs[0]}/map").raise_for_status().json()["level"]
         research = level["research"]
         assert research["status"] in ("review", "research_only")
+        assert research["version"] == 2
+        probe = research["ventral"]
+        narrow, wide = probe["probes"]
+        check = f"До проверки {probe['before']}, сужение {narrow}, расширение {wide}."
+        lumbar = api.get(f"/jobs/{jobs[2]}/map").raise_for_status().json()["level"]["research"]
+        assert "ventral" not in lumbar
+        page.set_viewport_size({"width": 1536, "height": 730})
         page.goto(f"{url}/jobs/{jobs[0]}")
         estimate = page.get_by_role("region", name="Дополнительная оценка")
         expect(estimate.locator("b")).to_have_text(research["segment"])
         expect(page.locator(".verdict")).to_contain_text(level["best_segment"])
+        expect(estimate.locator(".estimate-ventral")).to_be_hidden()
+        expect(page.locator(".result .region-name").first).to_be_visible()
+        canvas = page.locator(".canvas svg").bounding_box()
+        assert canvas["y"] + canvas["height"] <= 731
+        shot(page, "research-compact-map")
         estimate.get_by_text("Как читать результат").click()
+        expect(estimate.locator(".estimate-ventral")).to_contain_text(check)
+        expect(estimate.locator(".estimate-ventral")).to_be_visible()
         expect(estimate.get_by_text("Точность на новом животном", exact=False)).to_be_visible()
         expect(estimate.get_by_role("meter")).to_have_count(5)
         expect(page.locator(".result .region-name").first).to_be_visible()
         page.set_viewport_size({"width": 1440, "height": 1120})
         shot(page, "research-map")
+        page.get_by_role("tab", name="Отчёт").click()
+        report = page.frame_locator("iframe")
+        expect(report.get_by_text(check, exact=False)).to_be_visible()
+        expect(report.get_by_text("при неизменном весовом профиле", exact=False)).to_be_visible()
+        shot(page, "research-report")
+        page.set_viewport_size({"width": 1536, "height": 730})
         page.goto(f"{url}/sections/{ids[0]}")
         expect(estimate.locator("b")).to_have_text(research["segment"])
+        expect(page.locator(".canvas .border").first).to_be_visible()
+        shot(page, "research-compact-section")
+        estimate.get_by_text("Как читать результат").click()
+        expect(estimate.locator(".estimate-ventral")).to_contain_text(check)
+        page.set_viewport_size({"width": 1440, "height": 1120})
         shot(page, "research-section")
         path = f"/projects/{p}/series"
         initial = api.get(path).raise_for_status().json()

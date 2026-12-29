@@ -6,12 +6,14 @@ from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
-from spinalatlas.core import io, synthetic
+from spinalatlas.core import io, report, synthetic
 from spinalatlas.core.paths import init_workspace
 from spinalatlas.server.app import create_app
 from spinalatlas.server.sections import SectionError
 from spinalatlas.service.settings import Settings
+from spinalatlas.tasks.builtin import MyelinParams
 from spinalatlas.tasks.inputs import provenance
 from tests.system.test_frozen import finished, live, ws  # noqa: F401
 from tests.system.test_server import png, upload
@@ -208,20 +210,77 @@ def test_checked_repeat_preserves_the_new_map_version(specimen):
         assert not {"map_version", "research_version"}.intersection(pipeline["params"]["properties"])
 
 
-def test_research_repeat_tracks_numeric_resources(specimen):
+@pytest.mark.parametrize("version", [1, 2])
+def test_research_repeat_tracks_numeric_resources(specimen, version):
     c, _, job, run = specimen
     meta = json.loads((run / "inputs.json").read_bytes())
-    meta["params"].update(map_version=1, research_version=1)
+    meta["params"].update(map_version=1, research_version=version)
     assert "research" not in provenance(job["type"], meta["params"])["resources"]
     meta["params"]["age_group"] = "adult"
     meta.update(provenance(job["type"], meta["params"]))
     io.write_json(run / "inputs.json", meta)
-    assert c.app.state.results.repeat(job)["params"]["research_version"] == 1
+    assert c.app.state.results.repeat(job)["params"]["research_version"] == version
+    other = {**meta["params"], "research_version": 3 - version}
+    assert provenance(job["type"], other)["resources"] == meta["resources"]
     assert c.get(A + "/jobs/test1/inputs").json()["stale"] == []
     meta["resources"]["research"]["section/atlas.npz"] = "0" * 64
     io.write_json(run / "inputs.json", meta)
     assert c.get(A + "/jobs/test1/inputs").json()["stale"] == [{"what": "resources"}]
     assert c.post(A + "/jobs/test1/repeat").status_code == 409
+
+
+def test_myelin_version_is_internal_and_strict():
+    assert MyelinParams(image="a.png").model_dump()["research_version"] == 2
+    assert "research_version" not in MyelinParams.model_json_schema()["properties"]
+    for version in (None, 1, 2):
+        assert MyelinParams(image="a.png", research_version=version).research_version == version
+    for invalid in (False, True, 0, "1", 1.0, 3):
+        with pytest.raises(ValidationError):
+            MyelinParams(image="a.png", research_version=invalid)
+
+
+@pytest.mark.parametrize("version", [None, 1, 2])
+def test_only_exact_replay_uses_the_frozen_myelin_version(specimen, monkeypatch, version):
+    c, s, job, run = specimen
+    meta = json.loads((run / "inputs.json").read_bytes())
+    meta["params"].update(map_version=1, research_version=version)
+    io.write_json(run / "inputs.json", meta)
+    job["params"]["research_version"] = version
+
+    async def queue(method, path, body=None, params=None):
+        if method == "POST":
+            return [{**i, "params": MyelinParams.model_validate(i["params"]).model_dump()} for i in body["items"]]
+        return job
+
+    monkeypatch.setattr(c.app.state.queue, "call", queue)
+    direct = {"type": job["type"], "params": job["params"]}
+    assert c.post(A + "/jobs", json={"items": [direct]}).status_code == (201 if version == 2 else 422)
+    assert c.post(A + "/jobs/test1/repeat").raise_for_status().json()["params"]["research_version"] == version
+    changed = {"params": {"research_version": version}}
+    assert c.post(A + "/jobs/test1/again", json=changed).raise_for_status().json()["params"]["research_version"] == 2
+    fresh = c.post(f"{A}/sections/{s['id']}/process", json={**changed, "pipeline": "myelin"})
+    assert fresh.raise_for_status().json()[0]["params"]["research_version"] == 2
+
+
+def test_report_preserves_the_original_version_and_checks_ventral_fields():
+    note = {"version": 1, "segment": "T9", "status": "review", "message": "Проверить."}
+    level = {"best_segment": "T6", "research": note}
+    old = ('<section class="warn"><h2>Дополнительная оценка — T9</h2><p>Расходится с основной оценкой. Проверить. '
+           'Расчёт исследовательский. Построение карты и заданные человеком ограничения сохранены.</p></section>')
+    assert report.research(level) == old
+    probes = {"before": "T6", "probes": ["T8", "T10"], "changed": True, "review": True}
+    note["ventral"] = probes
+    assert report.research(level) == old
+    note["version"] = 2
+    html = report.research(level)
+    assert "До проверки T6, сужение T8, расширение T10." in html
+    assert "изменилась" in html and "Проверьте обводку" in html
+    note["ventral"] = {**probes, "probes": [], "changed": False}
+    assert "получить оценки не удалось" in report.research(level)
+    for invalid in (None, 5, {"before": None}, {**probes, "before": "<tag>"}, {**probes, "changed": 0},
+                    {**probes, "review": "Да"}, {**probes, "probes": ["T7"]}, {**probes, "probes": ["T8", "<script>"]}):
+        note["ventral"] = invalid
+        assert report.research(level) == old
 
 
 def test_concurrent_annotation_only_has_one_winner(specimen):

@@ -35,6 +35,42 @@ it('старым картам и отказам основного метода 
   expect(container.textContent).not.toContain('T10');
 });
 
+it('показывает обе пробы вентральных рогов в подробностях, отдельно от рабочего сегмента', () => {
+  const ventral = { before: 'T9', probes: ['T8', 'T10'], changed: true, review: true };
+  const current: SectionResearch = { ...research, version: 2, ventral };
+  const { container, rerender } = render(<ResearchEstimate level={{ ...level, research: current }} />);
+  const details = container.querySelector('details')!;
+  const summary = details.querySelector('summary')!;
+  expect(details.open).toBe(false);
+  expect(summary.textContent).toContain('Расходится с основной оценкой T6');
+  expect(summary.textContent).not.toContain('Вентральные рога');
+  fireEvent.click(summary);
+  expect(details.open).toBe(true);
+  const line = () => container.querySelector('.estimate-ventral')!.textContent;
+  expect(line()).toContain('Проверка чувствительности на нормированной маске при неизменном весовом профиле.');
+  expect(line()).toContain('До проверки T9, сужение T8, расширение T10.');
+  expect(line()).toContain('Гипотеза изменилась. Проверьте обводку.');
+  rerender(<ResearchEstimate level={{ ...level, research: { ...current, ventral: { ...ventral, probes: [], changed: false } } }} />);
+  expect(line()).toContain('при сдвиге получить оценки не удалось.');
+  expect(line()).not.toContain('сужение');
+  rerender(<ResearchEstimate level={{ ...level, research: { ...current, ventral: { ...ventral, changed: false, review: false } } }} />);
+  expect(line()).toContain('Гипотеза сохранилась.');
+  expect(line()).not.toContain('Проверьте обводку.');
+});
+
+it('пропускает старые и некорректные данные о вентральных рогах, сохраняя дополнительную оценку', () => {
+  const ventral = { before: 'T9', probes: ['T8', 'T10'], changed: true, review: true };
+  const { container, rerender } = render(<ResearchEstimate level={{ ...level, research: { ...research, version: 1, ventral } }} />);
+  expect(container.querySelector('.estimate-ventral')).toBeNull();
+  for (const bad of [null, 8, undefined, {}, { ...ventral, before: 'T14' }, { ...ventral, review: 'да' }, { ...ventral, changed: 1 },
+    { ...ventral, probes: 'T10' }, { ...ventral, probes: ['T10'] }, { ...ventral, probes: [null, 'T10'] }]) {
+    const r = { ...research, version: 2, ventral: bad } as unknown as SectionResearch;
+    rerender(<ResearchEstimate level={{ ...level, research: r }} />);
+    expect(container.querySelector('.estimate-ventral')).toBeNull();
+    expect(container.querySelector('summary b')?.textContent).toBe('T10');
+  }
+});
+
 const rows = ['a', 'b', 'c'].map((section) => ({ section, name: section.toUpperCase() }));
 it('сохраняет нулевое начало и пропуски, отклоняет нечисловые и переставленные координаты', () => {
   expect(readPositions(rows, { a: '0', b: ' ', c: '23,0001' })).toEqual({ values: { a: 0, c: 23.0001 }, problems: {} });

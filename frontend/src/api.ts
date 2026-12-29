@@ -82,11 +82,13 @@ export interface Job {
   created_by: string; created_at: number; started_at: number | null; finished_at: number | null; attempt: number; worker_name: string | null; cancel: boolean; extra: { repeat_of?: string; after?: string };
 }
 export interface SectionResearch {
+  version?: number;
   status: 'review' | 'research_only' | 'refused' | 'unavailable';
   segment?: string | null; region?: 'C' | 'T' | 'L' | 'S' | 'Co' | null;
   baseline?: string | null; alternative?: string | null; reasons: string[]; message: string;
   contour?: string; donor?: string; regional?: string; profile?: string;
   region_weights?: Record<string, number>; local_changes?: string[];
+  ventral?: { before: string; probes: string[]; changed: boolean; review: boolean };
 }
 export interface ResultMap {
   map_issue?: { code: 'position_mismatch' | 'invalid_geometry'; segment?: string | null; position?: string | null; structure?: string };
