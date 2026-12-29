@@ -210,7 +210,7 @@ def test_checked_repeat_preserves_the_new_map_version(specimen):
         assert not {"map_version", "research_version"}.intersection(pipeline["params"]["properties"])
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_research_repeat_tracks_numeric_resources(specimen, version):
     c, _, job, run = specimen
     meta = json.loads((run / "inputs.json").read_bytes())
@@ -220,7 +220,7 @@ def test_research_repeat_tracks_numeric_resources(specimen, version):
     meta.update(provenance(job["type"], meta["params"]))
     io.write_json(run / "inputs.json", meta)
     assert c.app.state.results.repeat(job)["params"]["research_version"] == version
-    other = {**meta["params"], "research_version": 3 - version}
+    other = {**meta["params"], "research_version": 1 if version != 1 else 2}
     assert provenance(job["type"], other)["resources"] == meta["resources"]
     assert c.get(A + "/jobs/test1/inputs").json()["stale"] == []
     meta["resources"]["research"]["section/atlas.npz"] = "0" * 64
@@ -230,16 +230,16 @@ def test_research_repeat_tracks_numeric_resources(specimen, version):
 
 
 def test_myelin_version_is_internal_and_strict():
-    assert MyelinParams(image="a.png").model_dump()["research_version"] == 2
+    assert MyelinParams(image="a.png").model_dump()["research_version"] == 3
     assert "research_version" not in MyelinParams.model_json_schema()["properties"]
-    for version in (None, 1, 2):
+    for version in (None, 1, 2, 3):
         assert MyelinParams(image="a.png", research_version=version).research_version == version
-    for invalid in (False, True, 0, "1", 1.0, 3):
+    for invalid in (False, True, 0, "1", 1.0, 4):
         with pytest.raises(ValidationError):
             MyelinParams(image="a.png", research_version=invalid)
 
 
-@pytest.mark.parametrize("version", [None, 1, 2])
+@pytest.mark.parametrize("version", [None, 1, 2, 3])
 def test_only_exact_replay_uses_the_frozen_myelin_version(specimen, monkeypatch, version):
     c, s, job, run = specimen
     meta = json.loads((run / "inputs.json").read_bytes())
@@ -254,12 +254,12 @@ def test_only_exact_replay_uses_the_frozen_myelin_version(specimen, monkeypatch,
 
     monkeypatch.setattr(c.app.state.queue, "call", queue)
     direct = {"type": job["type"], "params": job["params"]}
-    assert c.post(A + "/jobs", json={"items": [direct]}).status_code == (201 if version == 2 else 422)
+    assert c.post(A + "/jobs", json={"items": [direct]}).status_code == (201 if version == 3 else 422)
     assert c.post(A + "/jobs/test1/repeat").raise_for_status().json()["params"]["research_version"] == version
     changed = {"params": {"research_version": version}}
-    assert c.post(A + "/jobs/test1/again", json=changed).raise_for_status().json()["params"]["research_version"] == 2
+    assert c.post(A + "/jobs/test1/again", json=changed).raise_for_status().json()["params"]["research_version"] == 3
     fresh = c.post(f"{A}/sections/{s['id']}/process", json={**changed, "pipeline": "myelin"})
-    assert fresh.raise_for_status().json()[0]["params"]["research_version"] == 2
+    assert fresh.raise_for_status().json()[0]["params"]["research_version"] == 3
 
 
 def test_report_preserves_the_original_version_and_checks_ventral_fields():
@@ -280,6 +280,31 @@ def test_report_preserves_the_original_version_and_checks_ventral_fields():
     for invalid in (None, 5, {"before": None}, {**probes, "before": "<tag>"}, {**probes, "changed": 0},
                     {**probes, "review": "Да"}, {**probes, "probes": ["T7"]}, {**probes, "probes": ["T8", "<script>"]}):
         note["ventral"] = invalid
+        assert report.research(level) == old
+
+
+def test_report_distinguishes_the_original_mass_from_the_updated_peak():
+    check = {"before": "L4", "shape": "T1", "after": "T2", "review": True}
+    probes = {"before": "T1", "probes": ["T2", "T1"], "changed": False, "review": False}
+    note = {"version": 2, "segment": "T1", "status": "review", "baseline": "T2", "mass_within_1_baseline": 0.815,
+            "ventral": probes, "profile_check": check}
+    level = {"best_segment": "T1", "research": note}
+    old = report.research(level)
+    assert "Вентральные рога." in old and "Проверка профиля." not in old
+    note["version"] = 3
+    html = report.research(level)
+    assert "Пик до поправки L4, по нормированной форме T1, пик после поправки T2." in html
+    assert "До поправки на L4 и его соседей приходилось 82 % веса." in html
+    assert "Сверьте контуры и отдел" in html and "сужение T2, расширение T1" in html
+    assert report.research({**level, "refused": True}) == ""
+    for status in ("refused", "unavailable", None):
+        assert "Проверка профиля." not in report.research({**level, "research": {**note, "status": status}})
+    for mass in (None, True, "0.83", -0.5, 1.1, float("nan")):
+        note["mass_within_1_baseline"] = mass
+        assert "% веса" not in report.research(level)
+    for invalid in (None, {}, "T1", {**check, "shape": "T14"}, {**check, "before": "<tag>"},
+                    {**check, "after": "L1"}, {**check, "review": 1}):
+        note["profile_check"] = invalid
         assert report.research(level) == old
 
 

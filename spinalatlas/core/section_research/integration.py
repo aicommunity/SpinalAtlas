@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from zipfile import BadZipFile
 
 import cv2
 import numpy as np
 
 from .. import evidence, map_quality, segments, series_research
-from . import diagnostics, horn, orientation, stability, ventral
+from . import diagnostics, horn, orientation, profile, stability, ventral
 
 LOG = logging.getLogger(__name__)
 INVALID = (ValueError, ArithmeticError, np.linalg.LinAlgError, cv2.error, OSError, LookupError, EOFError, BadZipFile)
-VERSION = 2
+VERSION = 3
 
 
 def _skip(version: int, code: str, message: str, *, refused: bool = True) -> dict:
@@ -46,15 +47,23 @@ def hypothesis(data: dict, cfg: dict, level: dict) -> dict:
         return _skip(version, "orientation", "Возможно, срез перевёрнут. Проверьте, что дорсальная сторона сверху, и повторите расчёт.")
     if not data["accepted"][0]:
         return _skip(version, "low_mass", "На самый вероятный сегмент и два соседних приходится меньше половины веса дополнительной модели.")
-    predict = stability.predict if version == 1 else ventral.predict
-    result = predict(masks, base)
+    if version == 3:
+        result = profile.predict(masks, base, data["learned"])
+        weights = result["adjusted"]
+        predict = partial(profile.predict, learned=data["learned"], fixed=weights)
+    else:
+        predict = stability.predict if version == 1 else ventral.predict
+        result = predict(masks, base)
+        weights = base
     proposed = int(result["segment"][0])
+    contour_level = int(result.get("previous_segment", result["segment"])[0])
     previous = int(result.get("before", result["segment"])[0])
     before = segments.CAT[previous]
     name = segments.CAT[proposed]
     alternate = segments.CAT[int(result["alternative"][0])]
-    original = segments.CAT[int(base[0].argmax())]
-    compare = diagnostics.fuse(base, data["learned"], calls=result["stable"])
+    raw_peak = int(base[0].argmax())
+    peak = int(weights[0].argmax())
+    compare = diagnostics.fuse(weights, data["learned"], calls=result["stable"])
     shifted, probes = _sensitivity(masks, base, proposed, predict)
     reasons: list[str] = []
     notes: list[str] = []
@@ -92,19 +101,45 @@ def hypothesis(data: dict, cfg: dict, level: dict) -> dict:
         reasons.append("thoracic_veto")
         notes.append("Наружный контур указывает на T10, но форма серого вещества вызывает сомнения. Проверьте обводку.")
     extra = {}
-    if version == 2 and (previous != proposed or before.startswith("T") or name.startswith("T")):
+    if version == 3:
+        # Keep the actual evidence for auditing a peak change without
+        # replacing the calibrated inputs used by the series estimator.
+        extra["profile_weights"] = {
+            "input": dict(zip(segments.CAT, map(float, base[0]))),
+            "adjusted": dict(zip(segments.CAT, map(float, weights[0]))),
+        }
+    if version >= 2 and (previous != proposed or before.startswith("T") or name.startswith("T")):
         changed = previous != proposed
         unstable = any(item.startswith("ventral_") for item in shifted)
         extra["ventral"] = {"before": before, "probes": probes, "changed": changed, "review": changed or unstable}
-        if changed:
+        if previous != contour_level:
             reasons.append("ventral_" + str(result["ventral_rule"][0]))
-            notes.append(f"Дополнительная проверка формы среза изменила гипотезу с {before} на {name}. Проверьте контуры и соседние срезы.")
-            if horn.DEPT[previous] != horn.DEPT[proposed]:
+            interim = segments.CAT[contour_level]
+            notes.append(f"Дополнительная проверка формы среза изменила гипотезу с {before} на {interim}. Проверьте контуры и соседние срезы.")
+            if horn.DEPT[previous] != horn.DEPT[contour_level]:
                 reasons.append("department_change")
                 notes.append("Гипотезы относятся к разным отделам. Сверьте отдел по независимым данным.")
-            if abs(previous - proposed) >= 4 and "large_correction" not in reasons:
+            if abs(previous - contour_level) >= 4 and "large_correction" not in reasons:
                 reasons.append("large_correction")
                 notes.append("Расхождение составляет не менее четырёх сегментов.")
+    if version == 3 and (raw_peak != peak or contour_level != proposed):
+        switched = horn.DEPT[raw_peak] != horn.DEPT[peak] or horn.DEPT[contour_level] != horn.DEPT[proposed]
+        review = bool(switched or abs(raw_peak - peak) > 1 or contour_level != proposed)
+        extra["profile_check"] = {
+            "before": segments.CAT[raw_peak], "shape": segments.CAT[int(result["shape"][0])],
+            "after": segments.CAT[peak], "review": review,
+        }
+        if review:
+            reasons.append("profile_review")
+        if contour_level != proposed:
+            reasons.append("profile_revision")
+            notes.append(f"После проверки профиля дополнительная оценка изменилась с {segments.CAT[contour_level]} на {name}.")
+        if switched and "department_change" not in reasons:
+            reasons.append("department_change")
+            notes.append("При проверке профиля изменился предполагаемый отдел. Сверьте его по протоколу и соседним срезам.")
+        if max(abs(raw_peak - peak), abs(contour_level - proposed)) >= 4 and "large_correction" not in reasons:
+            reasons.append("large_correction")
+            notes.append("Расхождение составляет не менее четырёх сегментов.")
     if alternate != name:
         reasons.append("boundary")
     if compare["flag"][0]:
@@ -117,7 +152,7 @@ def hypothesis(data: dict, cfg: dict, level: dict) -> dict:
         "version": version,
         **extra,
         "status": "review" if reasons else "research_only",
-        "segment": name, "region": horn.REGIONS[horn.DEPT[proposed]], "baseline": original,
+        "segment": name, "region": horn.REGIONS[horn.DEPT[proposed]], "baseline": segments.CAT[peak],
         "mass_within_1_baseline": float(data["mass_1"][0]),
         "donor": segments.CAT[int(result["horn"][0])],
         "contour": segments.CAT[int(result["stable"][0])],
@@ -145,7 +180,7 @@ def attach(res: dict, cfg: dict, upright: dict, sides: dict, section: dict) -> N
     """Append advisory fields after the primary map has passed all of its checks."""
     level = res["level"]
     version = cfg.get("research_version", VERSION)
-    if (level["refused"] or not map_quality.checked(cfg) or version not in (1, VERSION)
+    if (level["refused"] or not map_quality.checked(cfg) or version not in (1, 2, VERSION)
             or cfg.get("atlas_dir", segments.BUILTIN) != segments.BUILTIN
             or cfg["stain"] != "myelin" or cfg["level"].get("age") not in (None, "", "adult")):
         return

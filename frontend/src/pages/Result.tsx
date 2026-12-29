@@ -112,9 +112,16 @@ export function RegionTable({ map }: { map: ResultMap }) {
 const researchLevels = ['baseline', 'contour', 'donor', 'profile', 'regional'] as const;
 const validSegment = (s?: string | null): s is string => typeof s === 'string' && /^(C[1-8]|T([1-9]|1[0-3])|L[1-7]|S[1-3]|Co[12])$/.test(s);
 
+function profileCheck(r: SectionResearch) {
+  const c = r.profile_check;
+  if (r.version !== 3 || !c || !validSegment(c.before) || !validSegment(c.shape) || !validSegment(c.after)
+    || typeof c.review !== 'boolean' || (r.baseline !== undefined && r.baseline !== c.after)) return null;
+  return c;
+}
+
 function ventralCheck(r: SectionResearch) {
   const v = r.ventral;
-  if (r.version !== 2 || !v || !validSegment(v.before) || !Array.isArray(v.probes)
+  if ((r.version !== 2 && r.version !== 3) || !v || !validSegment(v.before) || !Array.isArray(v.probes)
     || ![0, 2].includes(v.probes.length) || !v.probes.every(validSegment)
     || typeof v.changed !== 'boolean' || typeof v.review !== 'boolean') return null;
   return v;
@@ -133,8 +140,10 @@ export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
   }
   if ((r.status !== 'research_only' && r.status !== 'review') || !validSegment(r.segment)) return null;
   const different = r.segment !== level.best_segment;
+  const profile = profileCheck(r);
+  const mass = r.mass_within_1_baseline;
   const ventral = ventralCheck(r);
-  const review = r.status === 'review' || different || ventral?.review;
+  const review = r.status === 'review' || different || profile?.review || ventral?.review;
   const weights = ['C', 'T', 'L', 'S', 'Co'].map((key) => ({ key, value: r.region_weights?.[key] }));
   const sensitive = (['dorsal', 'middle', 'ventral'] as const).filter((part) =>
     Array.isArray(r.local_changes) && r.local_changes.some((change) => typeof change === 'string' && change.startsWith(part + '_')));
@@ -150,6 +159,12 @@ export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
         {message && <span className="estimate-message">{message}</span>}
       </summary>
       <p>{t('research.limits')}</p>
+      {profile && <p className="estimate-profile">
+        <strong>{t('research.profileCheck')}.</strong>{' '}
+        {t('research.profilePeaks', { before: profile.before, shape: profile.shape, after: profile.after })}
+        {typeof mass === 'number' && mass >= 0 && mass <= 1 && ' ' + t('research.profileMass', { before: profile.before, mass: percent(mass) })}
+        {profile.review && ' ' + t('research.profileReview')}
+      </p>}
       {validSegment(r.alternative) && r.alternative !== r.segment && <p>{t('research.boundary', { level: r.alternative })}</p>}
       {sensitive.length > 0 && <p>{t('research.changes', { locations: sensitive.map((part) => t(`research.${part}`)).join(', ') })}</p>}
       {ventral && <p className="estimate-ventral">
@@ -158,10 +173,10 @@ export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
         {t(ventral.changed ? 'research.hornsChanged' : 'research.hornsSame')}{ventral.review && ' ' + t('research.hornsReview')}
       </p>}
       <div className="estimate-line">
-        {researchLevels.map((k) => validSegment(r[k]) && <span key={k}>{t(`research.${k}`)} <strong>{r[k]}</strong></span>)}
+        {researchLevels.map((k) => !(profile && k === 'baseline') && validSegment(r[k]) && <span key={k}>{t(`research.${k}`)} <strong>{r[k]}</strong></span>)}
       </div>
       {weights.every(({ value }) => typeof value === 'number' && value >= 0 && value <= 1) && <>
-        <p>{t('research.weights')}</p>
+        <p>{t(profile ? 'research.newWeights' : 'research.weights')}</p>
         <div className="estimate-weights">{weights.map(({ key, value }) =>
           <span key={key}>{key} <meter value={value} min={0} max={1} aria-label={key} /> {percent(value!)}</span>)}</div>
       </>}

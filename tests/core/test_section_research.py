@@ -127,7 +127,7 @@ def test_review_and_incomplete_probe_do_not_affect_replay(monkeypatch):
         return {"segment": np.array([12])}
 
     monkeypatch.setattr(ventral, "predict", controlled)
-    result = integration.hypothesis(d, cfg, level)
+    result = integration.hypothesis(d, dict(cfg, research_version=2), level)
     assert result["version"] == 2 and result["status"] == "review"
     assert result["ventral"] == {"before": "T9", "probes": [], "changed": True, "review": True}
     assert {"ventral_dorsal_spacing", "large_correction", "manual_position", "sensitive"} <= set(result["reasons"])
@@ -186,7 +186,7 @@ def test_legacy_and_invalid_inputs(monkeypatch, error):
 
 def test_report_and_frozen_resources():
     param = MyelinParams(image="file.png")
-    assert param.research_version == 2
+    assert param.research_version == integration.VERSION == 3
     assert "research_version" not in param.model_json_schema()["properties"]
     old = provenance("section.myelin", {"map_version": 1})["resources"]
     new = provenance("section.myelin", param.model_dump())["resources"]

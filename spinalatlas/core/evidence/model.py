@@ -31,6 +31,7 @@ class _Bank:
     votes: np.ndarray
     descriptors: dict[str, np.ndarray]
     ratio: np.ndarray
+    masks: np.ndarray
 
 
 def _balance(subjects, labels):
@@ -70,7 +71,7 @@ def _bank(holdout: int | None) -> _Bank:
     # Для усреднения 480 вариантов атлас и остальные доноры имеют по одному голосу на уровень.
     counts = np.concatenate([np.bincount(y)[y] for y in (labels[:-N_ATLAS], labels[ATLAS])])
     return _Bank(fold["weights"], temperature, halves[ATLAS, 0], targets, _balance(subjects, labels),
-                 targets / counts[:, None], descriptors, ratio)
+                 targets / counts[:, None], descriptors, ratio, masks)
 
 
 def _normalize(scores):

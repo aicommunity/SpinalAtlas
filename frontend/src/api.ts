@@ -88,6 +88,8 @@ export interface SectionResearch {
   baseline?: string | null; alternative?: string | null; reasons: string[]; message: string;
   contour?: string; donor?: string; regional?: string; profile?: string;
   region_weights?: Record<string, number>; local_changes?: string[];
+  mass_within_1_baseline?: number;
+  profile_check?: { before: string; shape: string; after: string; review: boolean };
   ventral?: { before: string; probes: string[]; changed: boolean; review: boolean };
 }
 export interface ResultMap {

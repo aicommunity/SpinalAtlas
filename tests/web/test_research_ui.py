@@ -15,21 +15,70 @@ from playwright.sync_api import expect  # noqa: E402
 pytestmark = pytest.mark.browser
 
 
+def _upload(api, tmp_path, project, index, pos, seed):
+    image = tmp_path / f"{index}.png"
+    io.imwrite(image, synthetic.section(pos, "myelin", seed)[0])
+    meta = {"project": project, "name": f"Срез {index}", "stain": "myelin", "um_per_px": 4}
+    upload = api.post("/sections", data={"meta": json.dumps(meta)}, files={"file": (image.name, image.read_bytes(), "image/png")})
+    return upload.raise_for_status().json()["id"]
+
+
 def _project(api, tmp_path, *, calculate):
     p = api.post("/projects", json={"name": "Измеренная серия", "animal": "1", "species": "кошка", "age_group": "adult"}).raise_for_status().json()["id"]
     ids, jobs = [], []
     for i, pos in enumerate(("T8_R", "T12_R", "L2_R"), start=1):
-        image = tmp_path / f"{i}.png"
-        io.imwrite(image, synthetic.section(pos, "myelin", 64 + i)[0])
-        meta = {"project": p, "name": f"Срез {i}", "stain": "myelin", "um_per_px": 4}
-        upload = api.post("/sections", data={"meta": json.dumps(meta)}, files={"file": (image.name, image.read_bytes(), "image/png")})
-        sid = upload.raise_for_status().json()["id"]
+        sid = _upload(api, tmp_path, p, i, pos, 64 + i)
         ids.append(sid)
         if calculate:
             response = api.post(f"/sections/{sid}/process", json={"pipeline": "myelin", "params": {"candidates": 2}})
             jobs.append(response.raise_for_status().json()[0]["id"])
     api.put(f"/projects/{p}/series", json={"order": ids, "base": 0}).raise_for_status()
     return p, ids, jobs
+
+
+def test_synthetic_t1_profile_and_report(local, page, tmp_path):  # noqa: F811
+    _, url = local
+    with httpx.Client(base_url=f"{url}/api/v1", timeout=30) as api:
+        project = {"name": "Проверка профиля", "animal": "1", "species": "кошка", "age_group": "adult"}
+        pid = api.post("/projects", json=project).raise_for_status().json()["id"]
+        sid = _upload(api, tmp_path, pid, 1, "T1_C", 31415)
+        task = api.post(f"/sections/{sid}/process", json={"pipeline": "myelin", "params": {}}).raise_for_status().json()[0]
+        job = task["id"]
+        state = wait(lambda: (r := api.get(f"/jobs/{job}").json())["state"] in ("done", "failed") and r, 100)
+        assert state["state"] == "done", state["error"]
+        level = api.get(f"/jobs/{job}/map").raise_for_status().json()["level"]
+        research = level["research"]
+        assert research == state["result"]["research"]
+        assert research["version"] == 3 and level["best_segment"] == research["segment"] == "T1"
+        assert research["profile_check"] == {"before": "L4", "shape": "T1", "after": "T1", "review": True}
+        assert research["baseline"] == "T1"
+        peaks = "Пик до поправки L4, по нормированной форме T1, пик после поправки T1."
+        mass = f"До поправки на L4 и его соседей приходилось {int(research['mass_within_1_baseline'] * 100 + 0.5)} % веса."
+        page.set_viewport_size({"width": 1536, "height": 730})
+        page.goto(f"{url}/jobs/{job}")
+        estimate = page.get_by_role("region", name="Дополнительная оценка")
+        expect(estimate.locator("b")).to_have_text(research["segment"])
+        expect(page.locator(".verdict")).to_contain_text("T1")
+        expect(page.locator(".result .region-name").first).to_be_visible()
+        expect(estimate.locator(".estimate-profile")).to_be_hidden()
+        canvas = page.locator(".canvas svg").bounding_box()
+        assert canvas["y"] + canvas["height"] <= 731
+        shot(page, "research-profile-compact")
+        estimate.get_by_text("Как читать результат").click()
+        line = estimate.locator(".estimate-profile")
+        expect(line).to_be_visible()
+        expect(line).to_contain_text(peaks)
+        expect(line).to_contain_text(mass)
+        expect(line).to_contain_text("Сверьте контуры и отдел")
+        page.set_viewport_size({"width": 1440, "height": 1120})
+        shot(page, "research-profile")
+        page.get_by_role("tab", name="Отчёт").click()
+        report = page.frame_locator("iframe")
+        expect(report.get_by_text(peaks, exact=False)).to_be_visible()
+        expect(report.get_by_text(mass, exact=False)).to_be_visible()
+        page.goto(f"{url}/api/v1/jobs/{job}/files/report.html")
+        expect(page.get_by_text(peaks, exact=False)).to_be_visible()
+        shot(page, "research-profile-report")
 
 
 def test_distance_dialog_keeps_gaps_and_checks_order(local, page, tmp_path):  # noqa: F811
@@ -81,11 +130,11 @@ def test_section_and_measured_series_are_additional(local, page, tmp_path):  # n
         for job in jobs:
             state = wait(lambda j=job: (r := api.get(f"/jobs/{j}").json())["state"] in ("done", "failed") and r, 100)
             assert state["state"] == "done", state["error"]
-            assert state["params"]["research_version"] == 2
+            assert state["params"]["research_version"] == 3
         level = api.get(f"/jobs/{jobs[0]}/map").raise_for_status().json()["level"]
         research = level["research"]
         assert research["status"] in ("review", "research_only")
-        assert research["version"] == 2
+        assert research["version"] == 3
         probe = research["ventral"]
         narrow, wide = probe["probes"]
         check = f"До проверки {probe['before']}, сужение {narrow}, расширение {wide}."

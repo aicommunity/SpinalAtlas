@@ -35,6 +35,49 @@ it('старым картам и отказам основного метода 
   expect(container.textContent).not.toContain('T10');
 });
 
+it('показывает исходную массу, пересмотренный пик и пробу рогов без изменения рабочего сегмента', () => {
+  const check = { before: 'L4', shape: 'T1', after: 'T2', review: true };
+  const r: SectionResearch = {
+    version: 3, status: 'research_only', segment: 'T1', message: '', reasons: [], profile_check: check,
+    baseline: 'T2', mass_within_1_baseline: 0.815, region_weights: { C: 0, T: 0.9, L: 0.1, S: 0, Co: 0 },
+    ventral: { before: 'T1', probes: ['T1', 'T2'], changed: false, review: false },
+  };
+  const show = (research: SectionResearch) => <ResearchEstimate level={{ ...level, best_segment: 'T1', research }} />;
+  const { container, rerender } = render(show(r));
+  const summary = container.querySelector('summary')!;
+  expect(summary.textContent).toContain('Дополнительная оценка T1');
+  expect(summary.textContent).toContain('Проверить');
+  expect(summary.textContent).not.toContain('Проверка профиля');
+  fireEvent.click(summary);
+  const line = () => container.querySelector('.estimate-profile')!.textContent;
+  expect(line()).toContain('Пик до поправки L4, по нормированной форме T1, пик после поправки T2.');
+  expect(line()).toContain('До поправки на L4 и его соседей приходилось 82 % веса.');
+  expect(line()).toContain('Сверьте контуры и отдел');
+  expect(container.textContent).toContain('Веса отделов после поправки');
+  expect(container.textContent).not.toContain('Исходный профиль T2');
+  expect(container.querySelector('.estimate-ventral')?.textContent).toContain('сужение T1, расширение T2');
+  rerender(show({ ...r, profile_check: { ...check, review: false }, mass_within_1_baseline: 1.1 }));
+  expect(line()).not.toContain('% веса');
+  expect(line()).not.toContain('Сверьте');
+  expect(summary.textContent).not.toContain('Проверить');
+});
+
+it('не выводит пересмотр профиля у старых, отклонённых и неполных оценок', () => {
+  const check = { before: 'L4', shape: 'T1', after: 'T2', review: false };
+  const r = { ...research, version: 3, baseline: 'T2', profile_check: check };
+  const { container, rerender } = render(<ResearchEstimate level={{ ...level, research: { ...r, version: 2 } }} />);
+  expect(container.querySelector('.estimate-profile')).toBeNull();
+  rerender(<ResearchEstimate level={{ ...level, research: { ...r, status: 'refused' } }} />);
+  expect(container.querySelector('.estimate-profile')).toBeNull();
+  for (const bad of [null, 8, undefined, {}, { ...check, before: ['L4'] }, { ...check, shape: 'T14' },
+    { ...check, review: 'да' }, { ...check, after: 'T6' }]) {
+    const invalid = { ...r, profile_check: bad } as unknown as SectionResearch;
+    rerender(<ResearchEstimate level={{ ...level, research: invalid }} />);
+    expect(container.querySelector('.estimate-profile')).toBeNull();
+    expect(container.querySelector('summary b')?.textContent).toBe('T10');
+  }
+});
+
 it('показывает обе пробы вентральных рогов в подробностях, отдельно от рабочего сегмента', () => {
   const ventral = { before: 'T9', probes: ['T8', 'T10'], changed: true, review: true };
   const current: SectionResearch = { ...research, version: 2, ventral };

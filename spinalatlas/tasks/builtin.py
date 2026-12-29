@@ -31,7 +31,7 @@ AGE_NOTES = {  # возраст меняет расчёт, поэтому и п�
 }
 CONTOUR = "checked"  # чем искать контуры, если в задании это не сказано
 MEASURE = "iou_stretch"  # как сравнивается форма, если в задании это не сказано
-RESEARCH_VERSION = 2
+RESEARCH_VERSION = 3
 
 
 class Params(BaseModel):
@@ -84,7 +84,7 @@ TURNS = dict(ge=0, le=3, title="Повороты на 90° против часо
 
 
 class MyelinParams(LevelParams):
-    # Exact replay keeps version 1 without ventral probes, or None without research.
+    # Exact replay retains the historical algorithm, including None without research.
     research_version: SkipJsonSchema[Optional[int]] = Field(RESEARCH_VERSION, strict=True, ge=1, le=RESEARCH_VERSION)
     gray: Optional[str] = Field(None, **GRAY)
     atlas: Optional[str] = Field(None, **ATLAS)

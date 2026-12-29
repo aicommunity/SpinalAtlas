@@ -18,10 +18,28 @@ FULL = {"CN": "ядро Кларка", "IML": "промежуточно-лате
 PART = {"R": "ростральная часть", "M": "средняя часть", "C": "каудальная часть"}
 
 
+def _profile(data: dict) -> str:
+    """A revised peak and the original mass refer to different profiles."""
+    check = data.get("profile_check")
+    if (data.get("version") != 3 or not isinstance(check, dict)
+            or data.get("status") not in ("review", "research_only") or data.get("segment") not in CAT):
+        return ""
+    before, shape, after = check.get("before"), check.get("shape"), check.get("after")
+    if (not all(isinstance(s, str) and s in CAT for s in (before, shape, after))
+            or not isinstance(check.get("review"), bool) or data.get("baseline", after) != after):
+        return ""
+    mass = data.get("mass_within_1_baseline")
+    weight = (f" До поправки на {before} и его соседей приходилось {int(mass * 100 + 0.5)} % веса."
+              if type(mass) in (float, int) and 0 <= mass <= 1 else "")
+    caution = " Сверьте контуры и отдел спинного мозга." if check["review"] else ""
+    return (f"<p><strong>Проверка профиля.</strong> Пик до поправки {before}, по нормированной форме {shape}, "
+            f"пик после поправки {after}.{weight}{caution}</p>")
+
+
 def _ventral(data: dict) -> str:
     """A missing or malformed probe must not turn into a reassuring statement."""
     check = data.get("ventral")
-    if data.get("version") != 2 or not isinstance(check, dict):
+    if data.get("version") not in (2, 3) or not isinstance(check, dict):
         return ""
     before, probes = check.get("before"), check.get("probes")
     changed, review = check.get("changed"), check.get("review")
@@ -52,7 +70,7 @@ def research(level: dict) -> str:
             message += f" Пограничная гипотеза — {escape(str(other))}."
         message += " Расчёт исследовательский. Построение карты и заданные человеком ограничения сохранены."
     css = ' class="warn"' if data.get("status") in ("review", "refused") else ""
-    probes = _ventral(data) if name else ""
+    probes = _profile(data) + _ventral(data) if name else ""
     return f"<section{css}><h2>{title}</h2><p>{message}</p>{probes}</section>"
 
 
