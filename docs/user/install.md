@@ -28,7 +28,7 @@
 Установщик пока не подписан, поэтому Windows может показать предупреждение SmartScreen. Проверьте контрольную сумму по файлу `SHA256SUMS.txt`:
 
 ```powershell
-Get-FileHash .\SpinalAtlasSetup-0.0.1-x64-lite.exe
+Get-FileHash .\SpinalAtlasSetup-0.0.2-x64-lite.exe
 ```
 
 Перед завершением установщик проверяет программу: считает сегмент нарисованного среза, а для полной системы ещё и запускает обе нейросети. Если проверка не пройдёт, прежняя версия останется на месте.
@@ -58,13 +58,13 @@ Get-FileHash .\SpinalAtlasSetup-0.0.1-x64-lite.exe
 ### Установка без окон
 
 ```powershell
-.\SpinalAtlasSetup-0.0.1-x64-lite.exe /quiet /profile=cuda /log=C:\setup.log
+.\SpinalAtlasSetup-0.0.2-x64-lite.exe /quiet /profile=cuda /log=C:\setup.log
 ```
 
 Для повторной очистки без окон укажите исходную папку программы. Ключ `/legacycache` добавляет очистку общего кэша старых версий. Если при установке задавали `/startmenu` или `/arpkey`, повторите их с теми же значениями.
 
 ```powershell
-.\SpinalAtlasSetup-0.0.2.dev0-x64-full-cpu.exe /quiet /action=cleanup /dir=D:\SpinalAtlas
+.\SpinalAtlasSetup-0.0.2-x64-full-cpu.exe /quiet /action=cleanup /dir=D:\SpinalAtlas
 ```
 
 Параметр `/profile` принимает `client`, `cpu`, `cuda` или `auto`. Остальные ключи покажет `/help`.

@@ -32,7 +32,7 @@ These research estimates can fall outside the specified range. They leave the ma
 
 Python 3.10–3.13, Windows or Linux.
 
-For installation from a verified wheel or a Windows bundle, follow the [0.0.1 release notes](RELEASE_NOTES_0.0.1.md#english). To install from source, run these commands in a fresh virtual environment.
+For the Windows installers, including offline Full CPU, and the Python packages, see the [0.0.2 alpha release notes](RELEASE_NOTES_0.0.2.md#english). To install from source, run these commands in a fresh virtual environment.
 
 ```bash
 pip install "spinalatlas @ git+https://github.com/aicommunity/SpinalAtlas"           # server, web interface, course, CPU computations
