@@ -43,6 +43,7 @@
     <Compile Include="Analysis.cs" />
     <Compile Include="GpuProbe.cs" />
     <Compile Include="Engine.cs" />
+    <Compile Include="WindowsShortcut.cs" />
     <Compile Include="InstallAttempt.cs" />
     <Compile Include="InstallSwitch.cs" />
     <Compile Include="$(ShareDir)Autostart.cs" Link="Shared\Autostart.cs" />

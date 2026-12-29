@@ -169,7 +169,7 @@ namespace SpinalAtlas.Setup
             if (!HasVCRedist(log.Write))
             {
                 string redist = source.Get(redistArtifact, payloadDir, null, cancel);
-                EnsureVCRedist(redist, cancel);
+                EnsureVCRedist(redist, attempt.Temp, cancel);
             }
 
             Step(28, "Установка пакетов Python");
@@ -256,12 +256,14 @@ namespace SpinalAtlas.Setup
             record.InstalledAt = DateTime.Now.ToString("s");
             record.LastValidation = validation;
 
+            // These operations can be rolled back, unlike a user's workspace.
+            CreateShortcuts(record, plan);
+            if (plan.RegisterArp) RegisterArp(record);
+            cancel.ThrowIfCancellationRequested();
             if (!plan.AllUsers)
                 UserData.Ensure(record, log.Write, temp, cancel);
             cancel.ThrowIfCancellationRequested();
             DeleteTreeWithoutFollowingLinks(attempt.Work, cancel);
-            CreateShortcuts(record, plan);
-            if (plan.RegisterArp) RegisterArp(record);
             cancel.ThrowIfCancellationRequested();
             record.Save(); // Still rollback-safe until the journal is committed.
             cancel.ThrowIfCancellationRequested();
@@ -347,12 +349,13 @@ namespace SpinalAtlas.Setup
             return false;
         }
 
-        void EnsureVCRedist(string path, CancellationToken cancel)
+        void EnsureVCRedist(string path, string temp, CancellationToken cancel)
         {
             if (HasVCRedist(log.Write)) return;
             cancel.ThrowIfCancellationRequested();
             log.Write("Устанавливаю Microsoft Visual C++ Redistributable x64 с запросом UAC.");
-            var psi = new ProcessStartInfo(path, "/install /quiet /norestart") { UseShellExecute = true, Verb = "runas", WorkingDirectory = Path.GetDirectoryName(path) };
+            string arguments = Proc.Join(new[] { "/install", "/quiet", "/norestart", "/log", Path.Combine(temp, "vc-redist.log") });
+            var psi = new ProcessStartInfo(path, arguments) { UseShellExecute = true, Verb = "runas", WorkingDirectory = Path.GetDirectoryName(path) };
             using (var process = Process.Start(psi))
             {
                 if (process == null) throw new InvalidOperationException("Не удалось запустить установщик Visual C++ Runtime.");
@@ -492,22 +495,8 @@ namespace SpinalAtlas.Setup
             string path = Path.Combine(folder, name);
             if (switchTransaction != null) switchTransaction.TrackFile(path);
             Directory.CreateDirectory(folder);
-            Type type = Type.GetTypeFromProgID("WScript.Shell");
-            if (type == null) throw new InvalidOperationException("Не удалось создать ярлыки Windows через WScript.Shell.");
-            dynamic shell = Activator.CreateInstance(type);
-            try
-            {
-                dynamic shortcut = shell.CreateShortcut(path);
-                shortcut.TargetPath = record.LauncherExe;
-                shortcut.Arguments = args;
-                shortcut.WorkingDirectory = record.ProgramDir;
-                shortcut.Description = description;
-                string icon = Path.Combine(record.ProgramDir, "spinalatlas.ico");
-                if (File.Exists(icon)) shortcut.IconLocation = icon + ",0";
-                shortcut.Save();
-                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);
-            }
-            finally { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell); }
+            WindowsShortcut.Save(path, record.LauncherExe, args, record.ProgramDir, description,
+                Path.Combine(record.ProgramDir, "spinalatlas.ico"));
             record.Shortcuts.Add(path);
             log.Write("Ярлык: " + path);
         }
