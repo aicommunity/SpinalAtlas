@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.Win32;
 
 namespace SpinalAtlas.Setup
@@ -80,16 +81,18 @@ namespace SpinalAtlas.Setup
     /// <summary>Анализ системы перед установкой: Windows, Python и прежняя установка.</summary>
     internal static class Analysis
     {
-        public static SystemReport Run(Payload payload, string probePath,
-            string preferredInstallDir, string arpKeyName, Action<string> log)
+        public static SystemReport Run(Payload payload, string probeSource,
+            string preferredInstallDir, string arpKeyName, Action<string> log, CancellationToken cancel = default(CancellationToken))
         {
+            cancel.ThrowIfCancellationRequested();
             var r = new SystemReport();
             r.Is64 = Environment.Is64BitOperatingSystem;
             r.IsAdmin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
             r.Windows = WindowsName();
             try
             {
-                var drive = new DriveInfo(Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)));
+                string destination = string.IsNullOrWhiteSpace(preferredInstallDir) ? InstallPlan.DefaultProgramDir(false) : preferredInstallDir;
+                var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(destination)));
                 r.FreeBytes = drive.AvailableFreeSpace;
                 r.FreeDrive = drive.Name;
             }
@@ -100,19 +103,26 @@ namespace SpinalAtlas.Setup
                 if (!string.IsNullOrEmpty(value) && v.StartsWith("PYTHON")) r.PythonEnv[v] = value;
             }
             log("Windows: " + r.Windows);
-            r.LongPaths = LongPathPolicy.Probe();
-            log("Длинные пути Windows: " + r.LongPaths.Detail);
-
             FindExisting(r, preferredInstallDir, arpKeyName, log);
-            foreach (var p in FindPythons(log))
+            cancel.ThrowIfCancellationRequested();
+            foreach (var p in FindPythons(log, cancel))
             {
-                Probe(p, probePath, log);
+                cancel.ThrowIfCancellationRequested();
+                Probe(p, probeSource, log, cancel);
                 Judge(p);
                 r.Pythons.Add(p);
             }
+            cancel.ThrowIfCancellationRequested();
+            if (payload.IsFullCpu)
+            {
+                r.GpuSummary = "проверка не требуется";
+                r.CudaReason = "Full CPU содержит только версию для процессора. Для CUDA нужен Full или Lite.";
+                return r;
+            }
             try
             {
-                var gpu = GpuProbe.RunIsolated(log);
+                var gpu = GpuProbe.RunIsolated(log, cancel);
+                cancel.ThrowIfCancellationRequested();
                 r.CudaSupported = Json.Bool(gpu, "cuda_supported");
                 r.RecommendedCompute = Json.Str(gpu, "recommended_profile", "cpu");
                 r.CudaReason = Json.Str(gpu, "summary", r.CudaReason);
@@ -125,6 +135,7 @@ namespace SpinalAtlas.Setup
                 r.GpuSummary = names.Count > 0 ? string.Join("; ", names) : "видеокарты не перечислены";
                 foreach (var item in Json.Strings(gpu, "diagnostics")) log("GPU probe: " + item);
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception e)
             {
                 r.CudaSupported = false;
@@ -243,7 +254,7 @@ namespace SpinalAtlas.Setup
 
         // --- поиск Python ---------------------------------------------------
 
-        static List<PythonInfo> FindPythons(Action<string> log)
+        static List<PythonInfo> FindPythons(Action<string> log, CancellationToken cancel)
         {
             var found = new Dictionary<string, PythonInfo>(StringComparer.OrdinalIgnoreCase);
             Action<string, string> add = (exe, source) =>
@@ -258,7 +269,8 @@ namespace SpinalAtlas.Setup
 
             // 1) лаунчер py
             int rc;
-            string py = Proc.Capture("py", new[] { "--list-paths" }, 15000, out rc);
+            string py = Proc.Capture("py", new[] { "--list-paths" }, 15000, out rc, cancel);
+            cancel.ThrowIfCancellationRequested();
             if (py != null && rc == 0)
                 foreach (string line in py.Split('\n'))
                 {
@@ -270,6 +282,7 @@ namespace SpinalAtlas.Setup
             foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
                 foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
                 {
+                    cancel.ThrowIfCancellationRequested();
                     try
                     {
                         using (var baseKey = RegistryKey.OpenBaseKey(hive, view))
@@ -301,6 +314,7 @@ namespace SpinalAtlas.Setup
             // 3) PATH
             foreach (string dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
             {
+                cancel.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(dir)) continue;
                 try { add(Path.Combine(dir.Trim(), "python.exe"), "PATH"); } catch (Exception) { }
             }
@@ -315,10 +329,11 @@ namespace SpinalAtlas.Setup
             try { return new FileInfo(exe).Length == 0; } catch (Exception) { return true; }
         }
 
-        static void Probe(PythonInfo p, string probePath, Action<string> log)
+        static void Probe(PythonInfo p, string probeSource, Action<string> log, CancellationToken cancel)
         {
             int rc;
-            string output = Proc.Capture(p.Exe, new[] { "-E", "-s", probePath }, 20000, out rc);
+            string output = Proc.Capture(p.Exe, new[] { "-I", "-B", "-c", probeSource }, 20000, out rc, cancel);
+            cancel.ThrowIfCancellationRequested();
             if (output == null || rc != 0)
             {
                 p.Problems.Add("не запускается или слишком старый (код " + rc + ")");

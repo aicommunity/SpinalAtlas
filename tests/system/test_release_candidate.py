@@ -95,7 +95,7 @@ def test_vm_file_verification_is_not_a_pass_for_installer(release, tmp_path):
     folder.mkdir()
     item = folder / "test.bin"
     item.write_bytes(b"ok")
-    release.write_report(folder, {"version": "0.0.1", "commit": "a" * 40, "variants": ["client", "lite", "full"]})
+    release.write_report(folder, {"version": "0.0.1", "commit": "a" * 40, "variants": ["client", "lite", "full", "full-cpu"]})
     digest = hashlib.sha256((folder / "build-report.json").read_bytes()).hexdigest()
     for problem in ("none", "commit", "digest", "file"):
         changed = problem != "none"

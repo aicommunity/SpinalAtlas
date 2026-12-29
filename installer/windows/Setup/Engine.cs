@@ -5,7 +5,6 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32;
@@ -83,28 +82,11 @@ namespace SpinalAtlas.Setup
 
         InstallSwitch switchTransaction;
 
-        public InstallRecord Run(InstallPlan plan, InstallRecord existing, CancellationToken cancel)
-        {
-            string normalized = Path.GetFullPath(plan.ProgramDir).TrimEnd('\\').ToUpperInvariant();
-            string key;
-            using (var hash = SHA256.Create()) key = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(normalized))).Replace("-", "");
-            using (var mutex = new Mutex(false, @"Global\SpinalAtlas.Setup." + key))
-            {
-                bool acquired;
-                try { acquired = mutex.WaitOne(0); } catch (AbandonedMutexException) { acquired = true; }
-                if (!acquired) throw new IOException("Для этой папки уже выполняется установка SpinalAtlas.");
-                try { return RunCore(plan, existing, cancel); }
-                finally { mutex.ReleaseMutex(); }
-            }
-        }
-
-        InstallRecord RunCore(InstallPlan plan, InstallRecord existing, CancellationToken cancel)
+        public InstallRecord Run(InstallPlan plan, InstallRecord existing, InstallAttempt attempt, CancellationToken cancel)
         {
             if (!payload.HasProfile(plan.ComputeProfile))
                 throw new InvalidOperationException("В этом установщике нет профиля " + plan.ComputeProfile);
             string dir = Path.GetFullPath(plan.ProgramDir);
-            InstallSwitch.Recover(dir);
-            existing = InstallRecord.Load(dir) ?? existing;
             if (existing != null && !SameDirectory(dir, existing.ProgramDir))
                 throw new InvalidOperationException("Найденная установка находится в другой папке. Выберите её каталог или отдельный пустой каталог.");
             string userRoot = string.IsNullOrWhiteSpace(plan.UserDir)
@@ -114,9 +96,6 @@ namespace SpinalAtlas.Setup
             string plannedLearn = string.IsNullOrWhiteSpace(plan.LearnDir)
                 ? Path.Combine(userRoot, "Learn") : plan.LearnDir;
             UserData.ValidateLocations(dir, plannedWorkspace, plannedLearn);
-            if (Directory.Exists(dir) && (existing == null && Directory.EnumerateFileSystemEntries(dir).Any()))
-                throw new InvalidOperationException("Каталог программы не пуст и не принадлежит найденной SpinalAtlas-установке: " + dir);
-
             var selected = payload.ArtifactsFor(plan.ComputeProfile)
                 .Where(a => plan.OwnPython || a.Kind != "python").ToList();
             var pythonArtifact = selected.FirstOrDefault(a => a.Kind == "python");
@@ -127,202 +106,182 @@ namespace SpinalAtlas.Setup
             if (modelArtifact == null && plan.ComputeProfile != "client" || docsArtifact == null || toolsArtifact == null || redistArtifact == null)
                 throw new InvalidDataException("Манифест не содержит обязательные модель, документацию, runtime-проверку или prerequisite.");
 
-            string runtimeId = DateTime.UtcNow.ToString("yyyyMMddTHHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            string runtimeId = attempt.Id;
             string runtime = Path.Combine(dir, "r", runtimeId);
-            bool runtimeCreated = false;
-            bool committed = false;
+            var temp = attempt.ChildEnvironment();
             string stagedDocs = Path.Combine(dir, ".docs-" + runtimeId);
-            string newDocs = null;
             string previousDocs = existing == null ? null : existing.DocsDir;
             var previousShortcuts = existing == null ? new List<string>() : new List<string>(existing.Shortcuts ?? new List<string>());
             string previousStartMenu = existing == null ? null : existing.StartMenuDir;
-            InstallRecord record = null;
+            Directory.CreateDirectory(runtime);
+            Step(3, "Подготовка");
+
+            string payloadDir = Path.Combine(runtime, ".payload");
+            Directory.CreateDirectory(payloadDir);
+            string wheels = Path.Combine(runtime, "wheelhouse");
+            Directory.CreateDirectory(wheels);
+            foreach (var artifact in selected.Where(a => a.Kind == "wheel"))
+            {
+                cancel.ThrowIfCancellationRequested();
+                Step(5, "Подготовка пакета " + artifact.File);
+                source.Get(artifact, wheels, null, cancel);
+            }
+
+            string python;
+            string pythonw = "";
+            string basePython = "";
+            if (plan.OwnPython)
+            {
+                if (pythonArtifact == null) throw new InvalidDataException("В комплекте нет переносимого CPython.");
+                Step(10, "Распаковка переносимого CPython " + payload.PythonVersion);
+                string archive = source.Get(pythonArtifact, payloadDir, null, cancel);
+                string pythonDir = Path.Combine(runtime, "python");
+                int count = TarGz.Extract(archive, pythonDir, "python/", cancel);
+                log.Write("Распаковано элементов Python: " + count);
+                python = Path.Combine(pythonDir, "python.exe");
+                pythonw = Path.Combine(pythonDir, "pythonw.exe");
+                if (!File.Exists(python)) throw new InvalidDataException("В архиве CPython не найден python.exe.");
+            }
+            else
+            {
+                if (plan.Existing == null || !plan.Existing.Suitable)
+                    throw new InvalidOperationException("Выбранный системный Python не прошёл проверку совместимости.");
+                basePython = Path.GetFullPath(plan.Existing.Exe);
+                Step(10, "Создание изолированного окружения CPython 3.13");
+                int venv = Proc.Run(basePython, new[] { "-E", "-X", "utf8", "-s", "-m", "venv", Path.Combine(runtime, "env") }, runtime, log.Write,
+                    5 * 60 * 1000, basePython, temp, cancel);
+                if (venv != 0) throw new InvalidOperationException("Не удалось создать отдельное окружение Python (код " + venv + ").");
+                python = Path.Combine(runtime, "env", "Scripts", "python.exe");
+                pythonw = Path.Combine(runtime, "env", "Scripts", "pythonw.exe");
+                if (!File.Exists(python)) throw new InvalidDataException("После создания venv не найден python.exe.");
+            }
+            cancel.ThrowIfCancellationRequested();
+
+            var runtimeTools = source.Get(toolsArtifact, payloadDir, null, cancel);
+            string toolsDir = Path.Combine(runtime, "tools");
+            ExtractZip(runtimeTools, toolsDir, cancel);
+            string lockPath = Path.Combine(toolsDir, payload.LockFile(plan.ComputeProfile));
+            var lockInfo = Json.Obj(payload.Profile(plan.ComputeProfile), "lock");
+            if (!File.Exists(lockPath) || !string.Equals(Downloader.Sha256(lockPath, cancel), Json.Str(lockInfo, "sha256"), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Lock-файл профиля не совпадает с манифестом.");
+
+            Step(25, "Проверка системного Visual C++ Runtime");
+            if (!HasVCRedist(log.Write))
+            {
+                string redist = source.Get(redistArtifact, payloadDir, null, cancel);
+                EnsureVCRedist(redist, cancel);
+            }
+
+            Step(28, "Установка пакетов Python");
+            int pip = Proc.Run(python, new[] { "-E", "-X", "utf8", "-s", "-m", "pip", "install", "--no-index", "--find-links", wheels,
+                "--require-hashes", "--disable-pip-version-check", "-r", lockPath }, runtime, log.Write, 90 * 60 * 1000, python, temp, cancel);
+            if (pip != 0) throw new InvalidOperationException("Установка пакетов из локального wheelhouse завершилась с кодом " + pip + ".");
+
+
+            Artifact spinalatlasWheel = selected.FirstOrDefault(a => a.Kind == "wheel" && a.File.StartsWith("spinalatlas-", StringComparison.OrdinalIgnoreCase));
+            if (spinalatlasWheel == null) throw new InvalidDataException("В установщике нет самой программы SpinalAtlas.");
+            string appWheel = source.Get(spinalatlasWheel, payloadDir, null, cancel);
+            int appRc = Proc.Run(python, new[] { "-E", "-X", "utf8", "-s", "-m", "pip", "install", "--no-index", "--no-deps", appWheel }, runtime, log.Write,
+                5 * 60 * 1000, python, temp, cancel);
+            if (appRc != 0) throw new InvalidOperationException("Не удалось установить SpinalAtlas из комплекта (код " + appRc + ").");
+
+            int check = Proc.Run(python, new[] { "-E", "-X", "utf8", "-s", "-m", "pip", "check" }, runtime, log.Write,
+                5 * 60 * 1000, python, temp, cancel);
+            if (check != 0) throw new InvalidOperationException("pip check обнаружил несовместимые пакеты (код " + check + ").");
+
+            Step(78, "Документация и веса нейросетей");
+            string models = Path.Combine(runtime, "assets", "models");
+            Directory.CreateDirectory(models);
+            if (modelArtifact != null) source.Get(modelArtifact, models, null, cancel);
+            string docsZip = source.Get(docsArtifact, payloadDir, null, cancel);
+            ExtractZip(docsZip, stagedDocs, cancel);
+
+            string runtimeManifest = Path.Combine(runtime, "runtime-manifest.json");
+            WriteRuntimeManifest(runtimeManifest, runtime, plan.ComputeProfile, payload.BuildId, payload.Version);
+            string validation = Path.Combine(runtime, "runtime-validation.json");
+            Step(82, "Проверка установленной программы");
+            var environment = new Dictionary<string, string>(temp) { { "SPINALATLAS_MODELS", models } };
+            int validationRc = Proc.Run(python, new[] { "-E", "-X", "utf8", "-s", Path.Combine(toolsDir, "runtime_validation.py"),
+                "--profile", plan.ComputeProfile, "--lock", lockPath, "--manifest", runtimeManifest, "--output", validation },
+                runtime, log.Write, 45 * 60 * 1000, python, environment, cancel);
+            if (validationRc != 0)
+                throw new RuntimeValidationException(plan.ComputeProfile,
+                    "Проверка установленной программы не пройдена. Прежняя установка, если она была, не изменилась. "
+                    + ValidationFailureSummary(validation, validationRc));
+            cancel.ThrowIfCancellationRequested();
+
+            switchTransaction = new InstallSwitch(dir, plan.StartMenuOverride, plan.ArpKeyName);
+            if (existing != null) CloseExisting(existing, plan, cancel);
+            Step(91, "Удаление временных файлов");
+            if (Directory.Exists(wheels)) DeleteTreeWithoutFollowingLinks(wheels, cancel);
+            if (Directory.Exists(payloadDir)) DeleteTreeWithoutFollowingLinks(payloadDir, cancel);
+            cancel.ThrowIfCancellationRequested();
+            Step(94, "Переключение на новую версию");
+            foreach (string filename in new[] { "launcher.exe", "uninstall.exe", "spinalatlas.ico", "install.json" })
+                switchTransaction.TrackFile(Path.Combine(dir, filename));
+            WriteEmbedded("launcher.exe", Path.Combine(dir, "launcher.exe"));
+            WriteEmbedded("launcher.exe", Path.Combine(dir, "uninstall.exe"));
+            WriteEmbedded("app.ico", Path.Combine(dir, "spinalatlas.ico"));
+            string newDocs = Path.Combine(dir, "docs", runtimeId);
+            Directory.CreateDirectory(Path.GetDirectoryName(newDocs));
+            if (Directory.Exists(newDocs)) throw new IOException("Каталог документации версии уже существует: " + newDocs);
+            Directory.Move(stagedDocs, newDocs);
+
+            var record = existing == null ? new InstallRecord() : existing.Copy();
+            record.Version = payload.Version;
+            record.BuildId = payload.BuildId;
+            record.Mode = plan.OwnPython ? "own" : "existing";
+            record.ProgramDir = dir;
+            record.RuntimeId = runtimeId;
+            record.RuntimeDir = runtime;
+            record.Python = python;
+            record.Pythonw = pythonw;
+            record.BasePython = basePython;
+            record.ComputeProfile = plan.ComputeProfile;
+            record.LockSha256 = Json.Str(lockInfo, "sha256");
+            record.UserDir = plan.UserDir ?? "";
+            record.WorkspacePath = plan.WorkspaceDir ?? "";
+            record.LearnPath = plan.LearnDir ?? "";
+            record.AllUsers = plan.AllUsers;
+            record.ArpKeyName = plan.ArpKeyName;
+            record.RegisteredArp = plan.RegisterArp;
+            record.DocsPath = newDocs;
+            record.DesktopMain = plan.DesktopMain;
+            record.DesktopLearn = plan.DesktopLearn;
+            record.InstalledAt = DateTime.Now.ToString("s");
+            record.LastValidation = validation;
+
+            if (!plan.AllUsers)
+                UserData.Ensure(record, log.Write, temp, cancel);
+            cancel.ThrowIfCancellationRequested();
+            DeleteTreeWithoutFollowingLinks(attempt.Work, cancel);
+            CreateShortcuts(record, plan);
+            if (plan.RegisterArp) RegisterArp(record);
+            cancel.ThrowIfCancellationRequested();
+            record.Save(); // Still rollback-safe until the journal is committed.
+            cancel.ThrowIfCancellationRequested();
+            switchTransaction.Commit();
+            Step(98, "Завершение установки");
+            switchTransaction.Resume(record);
+
             try
             {
-                Directory.CreateDirectory(dir);
-                Directory.CreateDirectory(runtime);
-                runtimeCreated = true;
-                Step(3, "Подготовка");
-
-                string payloadDir = Path.Combine(runtime, ".payload");
-                Directory.CreateDirectory(payloadDir);
-                string wheels = Path.Combine(runtime, "wheelhouse");
-                Directory.CreateDirectory(wheels);
-                foreach (var artifact in selected.Where(a => a.Kind == "wheel"))
-                {
-                    cancel.ThrowIfCancellationRequested();
-                    Step(5, "Подготовка пакета " + artifact.File);
-                    source.Get(artifact, wheels, null, cancel);
-                }
-
-                string python;
-                string pythonw = "";
-                string basePython = "";
-                if (plan.OwnPython)
-                {
-                    if (pythonArtifact == null) throw new InvalidDataException("В комплекте нет переносимого CPython.");
-                    Step(10, "Распаковка переносимого CPython " + payload.PythonVersion);
-                    string archive = source.Get(pythonArtifact, payloadDir, null, cancel);
-                    string pythonDir = Path.Combine(runtime, "python");
-                    int count = TarGz.Extract(archive, pythonDir, "python/");
-                    log.Write("Распаковано элементов Python: " + count);
-                    python = Path.Combine(pythonDir, "python.exe");
-                    pythonw = Path.Combine(pythonDir, "pythonw.exe");
-                    if (!File.Exists(python)) throw new InvalidDataException("В архиве CPython не найден python.exe.");
-                }
-                else
-                {
-                    if (plan.Existing == null || !plan.Existing.Suitable)
-                        throw new InvalidOperationException("Выбранный системный Python не прошёл проверку совместимости.");
-                    basePython = Path.GetFullPath(plan.Existing.Exe);
-                    Step(10, "Создание изолированного окружения CPython 3.13");
-                    int venv = Proc.Run(basePython, new[] { "-E", "-X", "utf8", "-s", "-m", "venv", Path.Combine(runtime, "env") }, runtime, log.Write,
-                        5 * 60 * 1000, basePython, null, cancel);
-                    if (venv != 0) throw new InvalidOperationException("Не удалось создать отдельное окружение Python (код " + venv + ").");
-                    python = Path.Combine(runtime, "env", "Scripts", "python.exe");
-                    pythonw = Path.Combine(runtime, "env", "Scripts", "pythonw.exe");
-                    if (!File.Exists(python)) throw new InvalidDataException("После создания venv не найден python.exe.");
-                }
-                cancel.ThrowIfCancellationRequested();
-
-                var runtimeTools = source.Get(toolsArtifact, payloadDir, null, cancel);
-                string toolsDir = Path.Combine(runtime, "tools");
-                ExtractZip(runtimeTools, toolsDir);
-                string lockPath = Path.Combine(toolsDir, payload.LockFile(plan.ComputeProfile));
-                var lockInfo = Json.Obj(payload.Profile(plan.ComputeProfile), "lock");
-                if (!File.Exists(lockPath) || !string.Equals(Downloader.Sha256(lockPath), Json.Str(lockInfo, "sha256"), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Lock-файл профиля не совпадает с манифестом.");
-
-                Step(25, "Проверка системного Visual C++ Runtime");
-                if (!HasVCRedist(log.Write))
-                {
-                    string redist = source.Get(redistArtifact, payloadDir, null, cancel);
-                    EnsureVCRedist(redist, cancel);
-                }
-
-                Step(28, "Установка пакетов Python");
-                int pip = Proc.Run(python, new[] { "-E", "-X", "utf8", "-s", "-m", "pip", "install", "--no-index", "--find-links", wheels,
-                    "--require-hashes", "--disable-pip-version-check", "-r", lockPath }, runtime, log.Write, 90 * 60 * 1000, python, null, cancel);
-                if (pip != 0) throw new InvalidOperationException("Установка пакетов из локального wheelhouse завершилась с кодом " + pip + ".");
-
-
-                Artifact spinalatlasWheel = selected.FirstOrDefault(a => a.Kind == "wheel" && a.File.StartsWith("spinalatlas-", StringComparison.OrdinalIgnoreCase));
-                if (spinalatlasWheel == null) throw new InvalidDataException("В установщике нет самой программы SpinalAtlas.");
-                string appWheel = source.Get(spinalatlasWheel, payloadDir, null, cancel);
-                int appRc = Proc.Run(python, new[] { "-E", "-X", "utf8", "-s", "-m", "pip", "install", "--no-index", "--no-deps", appWheel }, runtime, log.Write,
-                    5 * 60 * 1000, python, null, cancel);
-                if (appRc != 0) throw new InvalidOperationException("Не удалось установить SpinalAtlas из комплекта (код " + appRc + ").");
-
-                int check = Proc.Run(python, new[] { "-E", "-X", "utf8", "-s", "-m", "pip", "check" }, runtime, log.Write,
-                    5 * 60 * 1000, python, null, cancel);
-                if (check != 0) throw new InvalidOperationException("pip check обнаружил несовместимые пакеты (код " + check + ").");
-
-                Step(78, "Документация и веса нейросетей");
-                string models = Path.Combine(runtime, "assets", "models");
-                Directory.CreateDirectory(models);
-                if (modelArtifact != null) source.Get(modelArtifact, models, null, cancel);
-                string docsZip = source.Get(docsArtifact, payloadDir, null, cancel);
-                ExtractZip(docsZip, stagedDocs);
-
-                string runtimeManifest = Path.Combine(runtime, "runtime-manifest.json");
-                WriteRuntimeManifest(runtimeManifest, runtime, plan.ComputeProfile, payload.BuildId, payload.Version);
-                string validation = Path.Combine(runtime, "runtime-validation.json");
-                Step(82, "Проверка установленной программы");
-                var environment = new Dictionary<string, string> { { "SPINALATLAS_MODELS", models } };
-                int validationRc = Proc.Run(python, new[] { "-E", "-X", "utf8", "-s", Path.Combine(toolsDir, "runtime_validation.py"),
-                    "--profile", plan.ComputeProfile, "--lock", lockPath, "--manifest", runtimeManifest, "--output", validation },
-                    runtime, log.Write, 45 * 60 * 1000, python, environment, cancel);
-                if (validationRc != 0)
-                    throw new RuntimeValidationException(plan.ComputeProfile,
-                        "Проверка установленной программы не пройдена. Прежняя установка, если она была, не изменилась. "
-                        + ValidationFailureSummary(validation, validationRc));
-                cancel.ThrowIfCancellationRequested();
-
-                switchTransaction = new InstallSwitch(dir);
-                if (existing != null) CloseExisting(existing, plan, cancel);
-                Step(91, "Удаление временных файлов");
-                if (Directory.Exists(wheels)) Directory.Delete(wheels, true);
-                if (Directory.Exists(payloadDir)) Directory.Delete(payloadDir, true);
-                Step(94, "Переключение на новую версию");
-                foreach (string filename in new[] { "launcher.exe", "uninstall.exe", "spinalatlas.ico", "install.json" })
-                    switchTransaction.TrackFile(Path.Combine(dir, filename));
-                WriteEmbedded("launcher.exe", Path.Combine(dir, "launcher.exe"));
-                WriteEmbedded("launcher.exe", Path.Combine(dir, "uninstall.exe"));
-                WriteEmbedded("app.ico", Path.Combine(dir, "spinalatlas.ico"));
-                newDocs = Path.Combine(dir, "docs", runtimeId);
-                Directory.CreateDirectory(Path.GetDirectoryName(newDocs));
-                if (Directory.Exists(newDocs)) throw new IOException("Каталог документации версии уже существует: " + newDocs);
-                Directory.Move(stagedDocs, newDocs);
-
-                record = existing == null ? new InstallRecord() : existing.Copy();
-                record.Version = payload.Version;
-                record.BuildId = payload.BuildId;
-                record.Mode = plan.OwnPython ? "own" : "existing";
-                record.ProgramDir = dir;
-                record.RuntimeId = runtimeId;
-                record.RuntimeDir = runtime;
-                record.Python = python;
-                record.Pythonw = pythonw;
-                record.BasePython = basePython;
-                record.ComputeProfile = plan.ComputeProfile;
-                record.LockSha256 = Json.Str(lockInfo, "sha256");
-                record.UserDir = plan.UserDir ?? "";
-                record.WorkspacePath = plan.WorkspaceDir ?? "";
-                record.LearnPath = plan.LearnDir ?? "";
-                record.AllUsers = plan.AllUsers;
-                record.ArpKeyName = plan.ArpKeyName;
-                record.RegisteredArp = plan.RegisterArp;
-                record.DocsPath = newDocs;
-                record.DesktopMain = plan.DesktopMain;
-                record.DesktopLearn = plan.DesktopLearn;
-                record.InstalledAt = DateTime.Now.ToString("s");
-                record.LastValidation = validation;
-
-                if (!plan.AllUsers)
-                    UserData.Ensure(record, log.Write);
-                CreateShortcuts(record, plan);
-                if (plan.RegisterArp) RegisterArp(record);
-                record.Save(); // Atomic active-runtime pointer update: the commit point.
-                switchTransaction.Commit();
-                committed = true;
-                switchTransaction.Resume(record);
-
-                try
-                {
-                    if (existing != null && !string.IsNullOrWhiteSpace(existing.RuntimeDir) &&
-                        !SameDirectory(existing.RuntimeDir, runtime)) DeleteOwnedRuntime(existing.RuntimeDir, dir);
-                    if (!string.IsNullOrWhiteSpace(previousDocs) && !SameDirectory(previousDocs, newDocs))
-                        DeleteOwnedDocs(previousDocs, dir);
-                    foreach (string oldShortcut in previousShortcuts)
-                        if (!record.Shortcuts.Contains(oldShortcut, StringComparer.OrdinalIgnoreCase))
-                            try { if (File.Exists(oldShortcut)) File.Delete(oldShortcut); }
-                            catch (Exception e) { log.Write("Не удалось удалить прежний ярлык " + oldShortcut + ": " + e.Message); }
-                    if (!string.IsNullOrWhiteSpace(previousStartMenu) &&
-                        !string.Equals(previousStartMenu, record.StartMenuDir, StringComparison.OrdinalIgnoreCase))
-                        try { if (Directory.Exists(previousStartMenu) && Directory.GetFileSystemEntries(previousStartMenu).Length == 0) Directory.Delete(previousStartMenu); }
-                        catch (Exception e) { log.Write("Не удалось удалить прежнюю пустую папку меню «Пуск»: " + e.Message); }
-                }
-                catch (Exception e) { log.Write("Новый runtime активен; старую версию пока не удалось очистить: " + e.Message); }
-                try { if (Directory.Exists(Downloader.CacheDir)) DeleteTreeWithoutFollowingLinks(Downloader.CacheDir); }
-                catch (Exception e) { log.Write("Не удалось очистить кэш установки: " + e.Message); }
-                Step(100, "Установка завершена.");
-                return record;
+                if (existing != null && !string.IsNullOrWhiteSpace(existing.RuntimeDir) &&
+                    !SameDirectory(existing.RuntimeDir, runtime)) DeleteOwnedRuntime(existing.RuntimeDir, dir);
+                if (!string.IsNullOrWhiteSpace(previousDocs) && !SameDirectory(previousDocs, newDocs))
+                    DeleteOwnedDocs(previousDocs, dir);
+                foreach (string oldShortcut in previousShortcuts)
+                    if (!record.Shortcuts.Contains(oldShortcut, StringComparer.OrdinalIgnoreCase))
+                        try { if (File.Exists(oldShortcut)) File.Delete(oldShortcut); }
+                        catch (Exception e) { log.Write("Не удалось удалить прежний ярлык " + oldShortcut + ": " + e.Message); }
+                if (!string.IsNullOrWhiteSpace(previousStartMenu) &&
+                    !string.Equals(previousStartMenu, record.StartMenuDir, StringComparison.OrdinalIgnoreCase))
+                    try { if (Directory.Exists(previousStartMenu) && Directory.GetFileSystemEntries(previousStartMenu).Length == 0) Directory.Delete(previousStartMenu); }
+                    catch (Exception e) { log.Write("Не удалось удалить прежнюю пустую папку меню «Пуск»: " + e.Message); }
             }
-            catch
-            {
-                if (!committed)
-                {
-                    log.Write("Новый runtime не активирован; выполняю очистку только созданных временных файлов.");
-                    if (switchTransaction != null) switchTransaction.Rollback();
-                    try { if (runtimeCreated && Directory.Exists(runtime)) DeleteOwnedRuntime(runtime, dir); }
-                    catch (Exception e) { log.Write("Не удалось очистить новый runtime: " + e.Message); }
-                    try { if (newDocs != null && Directory.Exists(newDocs)) DeleteOwnedDocs(newDocs, dir); }
-                    catch (Exception e) { log.Write("Не удалось очистить новую документацию: " + e.Message); }
-                }
-                else log.Write("Новая версия уже активна. Проверьте автозапуск и повторите восстановление.");
-                try { if (Directory.Exists(stagedDocs)) Directory.Delete(stagedDocs, true); } catch (IOException) { }
-                throw;
-            }
+            catch (Exception e) { log.Write("Новый runtime активен; старую версию пока не удалось очистить: " + e.Message); }
+            Step(100, "Установка завершена.");
+            return record;
         }
 
         static string ValidationFailureSummary(string reportPath, int exitCode)
@@ -346,7 +305,7 @@ namespace SpinalAtlas.Setup
                 throw new OperationCanceledException("Обновление отменено пользователем.");
             cancel.ThrowIfCancellationRequested();
             Autostart.Pause(existing, switchTransaction.Remember, log.Write, plan.AllUsers != existing.AllUsers);
-            if (!TrayControl.Close(existing, log.Write))
+            if (!TrayControl.Close(existing, log.Write, cancel))
                 throw new InvalidOperationException("SpinalAtlas не удалось закрыть. Завершите его через значок возле часов и повторите обновление.");
         }
 
@@ -409,7 +368,7 @@ namespace SpinalAtlas.Setup
             }
         }
 
-        static void ExtractZip(string archive, string destination)
+        static void ExtractZip(string archive, string destination, CancellationToken cancel)
         {
             string root = Path.GetFullPath(destination).TrimEnd('\\') + "\\";
             Directory.CreateDirectory(root);
@@ -418,6 +377,7 @@ namespace SpinalAtlas.Setup
             {
                 foreach (var entry in zip.Entries)
                 {
+                    cancel.ThrowIfCancellationRequested();
                     if (string.IsNullOrEmpty(entry.Name)) continue;
                     ArtifactPart.ValidateRelative(entry.FullName);
                     string target = Path.GetFullPath(Path.Combine(root, entry.FullName.Replace('/', '\\')));
@@ -425,7 +385,7 @@ namespace SpinalAtlas.Setup
                         throw new InvalidDataException("Путь в архиве выходит за каталог назначения: " + entry.FullName);
                     Directory.CreateDirectory(Path.GetDirectoryName(target));
                     using (var input = entry.Open())
-                    using (var output = File.Create(target)) input.CopyTo(output, 1 << 20);
+                    using (var output = File.Create(target)) Downloader.Copy(input, output, cancel);
                 }
             }
         }
@@ -482,10 +442,14 @@ namespace SpinalAtlas.Setup
             DeleteTreeWithoutFollowingLinks(full);
         }
 
-        static void DeleteTreeWithoutFollowingLinks(string directory)
+        internal static void DeleteTreeWithoutFollowingLinks(string directory, CancellationToken cancel = default(CancellationToken))
         {
+            cancel.ThrowIfCancellationRequested();
+            if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Отказ удалять каталог через ссылку: " + directory);
             foreach (string file in Directory.GetFiles(directory))
             {
+                cancel.ThrowIfCancellationRequested();
                 if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) == 0)
                     File.SetAttributes(file, FileAttributes.Normal);
                 File.Delete(file);
@@ -494,7 +458,7 @@ namespace SpinalAtlas.Setup
             {
                 if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0)
                     Directory.Delete(child, false);
-                else DeleteTreeWithoutFollowingLinks(child);
+                else DeleteTreeWithoutFollowingLinks(child, cancel);
             }
             Directory.Delete(directory, false);
         }
@@ -504,7 +468,6 @@ namespace SpinalAtlas.Setup
             string programs = plan.StartMenuOverride ?? Environment.GetFolderPath(
                 plan.AllUsers ? Environment.SpecialFolder.CommonPrograms : Environment.SpecialFolder.Programs);
             string menu = Path.Combine(programs, "SpinalAtlas");
-            Directory.CreateDirectory(menu);
             record.StartMenuDir = menu;
             record.Shortcuts = new List<string>();
             CreateShortcut(record, menu, "SpinalAtlas.lnk", "open", "Интерфейс SpinalAtlas");

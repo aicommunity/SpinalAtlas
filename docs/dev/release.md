@@ -30,6 +30,8 @@ foreach ($profileName in 'client','cpu','cuda') {
 & $python installer\build\build.py
 ```
 
+Для сборки только автономного варианта для процессора подготовьте колёса профиля `cpu` и выполните `& $python installer\build\build.py full-cpu`. Кэш CUDA для этого не нужен. При сборке всех четырёх вариантов общие части BIN сохраняются один раз. Чтобы перенести только Full CPU, возьмите EXE и ровно те части BIN, которые перечислены в поле `offline_files.full-cpu` отчёта. Поле `offline_files.full` относится к обычному Full.
+
 Ключ `--refresh` применяют только для отдельного обновления зависимостей по файлам `.in`. Просмотрите изменения версий, уведомлений и контрольных сумм и сохраните их отдельным коммитом до подготовки кандидата.
 
 ### Проверка комплекта
@@ -133,6 +135,7 @@ powershell.exe -NoProfile -File $check -Bundle $bundle -Evidence $evidence -Case
 | `-Case Client -Profile client` | отключена | Запуск, курс, восстановление и удаление |
 | `-Case Lite -Profile client`, затем cpu и cuda по отдельности | включена | Зависимости получены с нуля, проверены назначение и расчёты |
 | `-Case Full -Profile client`, затем cpu и cuda по отдельности | отключена | Полный цикл, включая вычисления для обоих вычислительных профилей |
+| `-Case Full-CPU` | отключена | Автовыбор CPU из отдельной папки с файлами этого варианта, проверка расчётов, отказ при потере части, удаление |
 | `-Case MissingPart -Profile cpu`, затем cuda | отключена | Отказ при недостающей части, запуск прежнего экземпляра, контроль файлов пользователя |
 | `-Case Upgrade -Profile cpu -Old C:\Trial\Old\previous-full.exe` | отключена | По отдельному запуску для 0.1.0 и ранней 0.0.1, затем повтор для CUDA |
 
@@ -140,11 +143,16 @@ powershell.exe -NoProfile -File $check -Bundle $bundle -Evidence $evidence -Case
 
 В режиме Client выполняются проверки интерфейса и уроков. В Lite и Full для cpu и cuda дополнительно проверьте `segment/segment-check.json` и `maps/map-check.json`. Первый файл относится к штатному заданию `cells.segment` с настройками по умолчанию. Он показывает устройство тензоров и согласованность масок с координатами CSV на небольшом рисунке. Второй фиксирует карту миелина с автоматически определённым уровнем и карту NeuN на полном синтетическом срезе. Для NeuN уровень L5 задан по протоколу рисунка, на всём срезе используется StarDist. Для длительного дополнительного испытания обеих сетей на всём срезе используйте `installed_maps.py --both --out НОВАЯ_ПАПКА` из консоли этой установки.
 
+### Отмена и повторная очистка
+
+Соберите `installer/tests/cancellation/Cancellation.csproj` через MSBuild в режиме Release и запустите `bin/Release/Cancellation.exe`. Тесты используют локальный HTTP-сервер и отдельные дочерние процессы. Сценарий `cleanup_smoke.ps1` принудительно завершает свой процесс установки на этапе подготовки, затем проверяет повторную очистку, занятый файл, сохранность активной версии и рабочих данных.
+
 ### Отдельные сценарии для диагностики
 
 ```powershell
 $prefix = Join-Path $bundle "SpinalAtlasSetup-$($report.version)-x64"
 $evidence = Join-Path $env:TEMP ("SpinalAtlas-" + [guid]::NewGuid().ToString('N'))
+powershell.exe -NoProfile -File installer\tests\cleanup_smoke.ps1 -SetupPath "$prefix-full-cpu.exe" -ScratchDirectory $evidence
 powershell.exe -NoProfile -File installer\tests\action_policy_smoke.ps1 -SetupPath "$prefix-lite.exe" -ScratchDirectory $evidence
 powershell.exe -NoProfile -File installer\tests\vcredist_smoke.ps1 -SetupPath "$prefix-lite.exe" -ScratchDirectory $evidence
 powershell.exe -NoProfile -File installer\tests\smoke.ps1 -Setup "$prefix-client.exe" -Profile client -EvidenceDirectory "$evidence\client"

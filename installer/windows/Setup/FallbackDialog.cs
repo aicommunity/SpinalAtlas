@@ -24,7 +24,7 @@ namespace SpinalAtlas.Setup
             MinimumSize = new Size(420, 280);
             var message = new TextBox { Dock = DockStyle.Fill, MinimumSize = new Size(0, 80),
                 Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
-                Text = reason + "\r\n\r\nВыберите папку с установочными файлами или нужный файл.\r\n"
+                Text = reason + "\r\n\r\nПовторите попытку или выберите папку с установочными файлами.\r\n"
                     + "Подойдёт папка полного установщика той же версии. Каждый файл сверяется по контрольной сумме." };
             var folder = new TextBox { Dock = DockStyle.Top, Text = session.Options.Source ?? "" };
             var browse = new Button { AutoSize = true, MinimumSize = new Size(110, 30), Text = "Папка…" };
@@ -44,6 +44,7 @@ namespace SpinalAtlas.Setup
             };
             use.Click += (sender, args) =>
             {
+                if (string.IsNullOrWhiteSpace(folder.Text)) { SourceDirectory = null; return; }
                 if (!Directory.Exists(folder.Text))
                 {
                     MessageBox.Show(this, "Выберите существующую папку с установочными файлами.", Text,

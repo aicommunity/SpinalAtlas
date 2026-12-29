@@ -20,8 +20,7 @@ namespace SpinalAtlas.Setup
         [STAThread]
         static int Main(string[] args)
         {
-            int? configuredExit = DpiBootstrap.Run(args);
-            if (configuredExit.HasValue) return configuredExit.Value;
+            DpiBootstrap.Configure();
             AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);

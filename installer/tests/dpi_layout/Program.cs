@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -12,6 +13,8 @@ using SpinalAtlas.Setup;
 
 internal static class DpiLayout
 {
+    [DllImport("user32.dll")] static extern IntPtr GetThreadDpiAwarenessContext();
+    [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr left, IntPtr right);
     static Assembly assembly;
     static object session;
     static string output;
@@ -46,7 +49,7 @@ internal static class DpiLayout
         // An isolated unaware process supplies real 96-DPI widget metrics without
         // changing Windows display settings. It is not a physical 3K/100% monitor.
         bool logical96=args.Length>2 && args[2]=="--logical96";
-        if(!logical96) { int? configured=DpiBootstrap.Run(args);if(configured.HasValue)return configured.Value; }
+        if(!logical96) DpiBootstrap.Configure();
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);
         try
@@ -64,6 +67,8 @@ internal static class DpiLayout
                 using(var form=Wizard())
                 {
                     form.StartPosition=FormStartPosition.Manual;form.Location=new Point(screen.WorkingArea.Left+25,screen.WorkingArea.Top+25);form.Show();Pump();form.Location=new Point(screen.WorkingArea.Left+25,screen.WorkingArea.Top+25);Pump();
+                    if (!logical96 && !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), new IntPtr(-4)))
+                        throw new InvalidOperationException("WinForms did not enable PerMonitorV2.");
                     foreach(int page in new[]{0,1,2,3,4})
                     {
                         form.GetType().GetMethod("Show",Hidden,null,new[]{typeof(int)},null).Invoke(form,new object[]{page});

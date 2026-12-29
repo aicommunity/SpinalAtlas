@@ -136,6 +136,21 @@ def models() -> dict:
     return result
 
 
+def offline_files(exe: Path, manifest: dict) -> list[str]:
+    """Минимальный набор для переноса на автономный компьютер по манифесту конкретного EXE."""
+    files = [exe.name]
+    allowed = {"common", *manifest["profiles"]}
+    for row in manifest["artifacts"]:
+        parts = row["full_parts"]
+        embedded = bool(row.get("embedded_entry") and row.get("embedded_bundle") == make_payload.BUNDLE)
+        if (row["sources"] or row["mirror_parts"] or embedded == bool(parts) or not row["profiles"] or
+                not set(row["profiles"]) <= allowed or any(p["url"] for p in parts) or
+                (parts and sum(p["size"] for p in parts) != row["size"])):
+            raise ValueError(f"{exe.name}: неверный состав автономного комплекта для {row['file']}")
+        files.extend(p["file"] for p in parts)
+    return files
+
+
 def inspect(folder: Path, variants: list[str], commit: str, docs: Path | None = None) -> dict:
     number, bid = version.version(), version.build_id()
     if clean_commit() != commit or bid != "g" + commit[:12]:
@@ -143,9 +158,10 @@ def inspect(folder: Path, variants: list[str], commit: str, docs: Path | None = 
     wheel = _packages(folder, number, commit)
     wheel_hash = sha256(wheel)
     wanted = {wheel.name, f"spinalatlas-{number}.tar.gz"}
-    dependencies = {q: locks.read_lock(q) for q in locks.PROFILES}
+    dependencies = {q: locks.read_lock(q) for q in make_payload.profiles_for(variants)}
     external = artifacts(load_manifest())
     manifests = {}
+    offline = {}
     for variant in variants:
         exe = folder / f"SpinalAtlasSetup-{number}-x64-{variant}.exe"
         wanted.add(exe.name)
@@ -155,6 +171,8 @@ def inspect(folder: Path, variants: list[str], commit: str, docs: Path | None = 
             raise ValueError(f"неверная версия или тип {exe.name}")
         if set(manifest["profiles"]) != set(make_payload.VARIANTS[variant]):
             raise ValueError(f"неверные профили {exe.name}")
+        if variant != "lite":
+            offline[variant] = offline_files(exe, manifest)
         manifests[variant] = hashlib.sha256(raw).hexdigest()
         for profile, spec in manifest["profiles"].items():
             rows = {r["file"]: r for r in manifest["artifacts"] if "common" in r["profiles"] or profile in r["profiles"]}
@@ -165,9 +183,9 @@ def inspect(folder: Path, variants: list[str], commit: str, docs: Path | None = 
                 raise ValueError(f"в {variant} изменились пакеты {profile}")
             if docs is not None:
                 check_notices(docs / "licenses", list(wheels))
-                for name in ("docs.zip", "runtime-validation.zip"):
-                    if rows[name]["sha256"] != sha256(docs.parent / name):
-                        raise ValueError(f"{name} в манифесте не совпадает с проверенным комплектом")
+                for archive in (docs.parent / "docs.zip", docs.parent / variant / "runtime-validation.zip"):
+                    if rows[archive.name]["sha256"] != sha256(archive):
+                        raise ValueError(f"{archive.name} в манифесте не совпадает с проверенным комплектом")
             for item in external:
                 if ("common" in item["profiles"] or profile in item["profiles"]) and rows[item["file"]]["sha256"] != item["sha256"]:
                     raise ValueError(f"не совпадает {item['file']}")
@@ -188,7 +206,7 @@ def inspect(folder: Path, variants: list[str], commit: str, docs: Path | None = 
     if {p.name for p in folder.iterdir()} - {REPORT, SUMS} != wanted:
         raise ValueError("состав каталога не соответствует манифестам")
     return {"version": number, "commit": commit, "build_id": bid, "wheel": {"file": wheel.name, "sha256": wheel_hash},
-            "variants": variants, "payload_sha256": manifests, "locks": {q: sha256(locks.lock_path(q)) for q in locks.PROFILES},
+            "variants": variants, "payload_sha256": manifests, "offline_files": offline, "locks": {q: sha256(locks.lock_path(q)) for q in dependencies},
             "dependencies": dependencies, "models": models(), "external": external, "notices_sha256": sha256(ROOT / "THIRD_PARTY_NOTICES.md"),
             "build_requirements_sha256": sha256(INSTALLER / "build/requirements.txt")}
 

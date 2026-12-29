@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Bundle,
     [Parameter(Mandatory)][string]$Evidence,
-    [ValidateSet('Verify','Prerequisites','Client','Lite','Full','MissingPart','Upgrade')][string]$Case = 'Verify',
+    [ValidateSet('Verify','Prerequisites','Client','Lite','Full','Full-CPU','MissingPart','Upgrade')][string]$Case = 'Verify',
     [ValidateSet('client','cpu','cuda')][string]$Profile = 'client',
     [string]$Old,
     [ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedCommit,
@@ -13,6 +13,10 @@ $Bundle = (Resolve-Path -LiteralPath $Bundle).Path
 $Evidence = [IO.Path]::GetFullPath($Evidence)
 if ($Evidence.StartsWith($Bundle.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Keep evidence outside the candidate.' }
 if ($Case -eq 'Client' -and $Profile -ne 'client') { throw 'Client installer has no compute profiles.' }
+if ($Case -eq 'Full-CPU') {
+    if ($PSBoundParameters.ContainsKey('Profile') -and $Profile -ne 'cpu') { throw 'Full CPU only supports the CPU profile.' }
+    $Profile = 'cpu'
+}
 if ($Case -in 'MissingPart','Upgrade' -and $Profile -eq 'client') { throw 'This case requires cpu or cuda.' }
 if ($Case -eq 'Upgrade' -and -not $Old) { throw 'Specify -Old with an earlier Full installer.' }
 if ($Old) { $Old = (Resolve-Path -LiteralPath $Old).Path }
@@ -43,7 +47,7 @@ try {
     $record.commit = $report.commit
     $record.version = $report.version
     if ($ExpectedCommit -and $report.commit -ne $ExpectedCommit) { throw 'Unexpected build commit.' }
-    if ($report.commit -notmatch '^[a-f0-9]{40}$' -or ($report.variants | Sort-Object) -join ',' -ne 'client,full,lite') {
+    if ($report.commit -notmatch '^[a-f0-9]{40}$' -or ($report.variants | Sort-Object) -join ',' -ne 'client,full,full-cpu,lite') {
         throw 'Expected the complete candidate with a full commit ID.'
     }
     $prefix = Join-Path $Bundle ("SpinalAtlasSetup-" + $report.version + "-x64")
@@ -62,7 +66,7 @@ try {
     $record.report_sha256 = $receipt
     if ($Case -ne 'Verify') {
         $record.connected_adapters = @(Get-NetAdapter -ErrorAction Stop | Where-Object Status -eq 'Up').Count
-        if ($Case -in 'Client','Full','MissingPart','Upgrade' -and $record.connected_adapters -gt 0) {
+        if ($Case -in 'Client','Full','Full-CPU','MissingPart','Upgrade' -and $record.connected_adapters -gt 0) {
             throw 'Use an offline VM snapshot with network adapters disconnected.'
         }
     }
@@ -75,6 +79,17 @@ try {
         }
         'MissingPart' {
             Invoke-Check 'full_offline_smoke.ps1' @('-SetupPath', "$prefix-full.exe", '-FullBundleDirectory', $Bundle, '-ScratchDirectory', $dir, '-Profile', $Profile)
+        }
+        'Full-CPU' {
+            # Test the portable set, with no neighboring Full installer or CUDA parts.
+            $cpu = Join-Path $dir 'Full-CPU'
+            New-Item -ItemType Directory -Path $cpu | Out-Null
+            foreach ($name in $report.offline_files.'full-cpu') {
+                if ($report.files.name -notcontains $name) { throw "Unverified Full CPU file: $name" }
+                Copy-Item -LiteralPath (Join-Path $Bundle $name) -Destination $cpu
+            }
+            $setup = Join-Path $cpu ([IO.Path]::GetFileName("$prefix-full-cpu.exe"))
+            Invoke-Check 'full_offline_smoke.ps1' @('-SetupPath', $setup, '-FullBundleDirectory', $cpu, '-ScratchDirectory', $dir, '-Profile', $Profile)
         }
         'Upgrade' {
             $record.old_sha256 = (Get-FileHash -LiteralPath $Old -Algorithm SHA256).Hash

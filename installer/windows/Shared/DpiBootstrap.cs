@@ -1,40 +1,16 @@
-using System;
-using System.IO;
-using System.Reflection;
-using System.Text;
+using System.Collections.Specialized;
+using System.Configuration;
 
 namespace SpinalAtlas.Setup
 {
-    // Framework 4.7+ reads high-DPI switches from the AppDomain configuration.
-    // Keep a single distributed EXE: configure a fresh domain before WinForms starts.
+    // WinForms reads this section once, before the first window. Update the process's
+    // cached settings before EnableVisualStyles without creating a temporary .config.
     internal static class DpiBootstrap
     {
-        const string DomainName = "SpinalAtlas.HighDpi";
-        public static int? Run(string[] args)
+        public static void Configure()
         {
-            if (AppDomain.CurrentDomain.FriendlyName == DomainName) return null;
-            string directory = Path.Combine(Path.GetTempPath(), "spinalatlas-dpi-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(directory);
-            string configuration = Path.Combine(directory, "application.config");
-            File.WriteAllText(configuration,
-                "<configuration><startup><supportedRuntime version=\"v4.0\" sku=\".NETFramework,Version=v4.7.2\" /></startup>"
-                + "<System.Windows.Forms.ApplicationConfigurationSection>"
-                + "<add key=\"DpiAwareness\" value=\"PerMonitorV2\" />"
-                + "</System.Windows.Forms.ApplicationConfigurationSection></configuration>", Encoding.UTF8);
-            AppDomain domain = null;
-            try
-            {
-                string executable = Assembly.GetExecutingAssembly().Location;
-                domain = AppDomain.CreateDomain(DomainName, null, new AppDomainSetup {
-                    ApplicationBase = Path.GetDirectoryName(executable), ConfigurationFile = configuration });
-                return domain.ExecuteAssembly(executable, args);
-            }
-            finally
-            {
-                if (domain != null) AppDomain.Unload(domain);
-                try { File.Delete(configuration); Directory.Delete(directory); } catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
+            var settings = ConfigurationManager.GetSection("System.Windows.Forms.ApplicationConfigurationSection") as NameValueCollection;
+            if (settings != null) settings["DpiAwareness"] = "PerMonitorV2";
         }
     }
 }

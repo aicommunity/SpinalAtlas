@@ -50,6 +50,7 @@ namespace SpinalAtlas.Setup
         public string StartMenu;
         public string ArpKeyName = InstallRecord.DefaultArpKeyName;
         public bool NoArp;
+        public bool LegacyCache;
         public readonly List<string> Errors = new List<string>();
 
         public static Options Parse(string[] args)
@@ -67,10 +68,11 @@ namespace SpinalAtlas.Setup
                 {
                     case "/quiet": case "/q": case "/s": o.Quiet = true; break;
                     case "/passive": o.Passive = true; break;
+                    case "/legacycache": o.LegacyCache = true; break;
                     case "/action":
-                        if (value == "install" || value == "repair" || value == "modify" || value == "uninstall")
+                        if (value == "install" || value == "repair" || value == "modify" || value == "uninstall" || value == "cleanup")
                         { o.Action = value; o.ActionSpecified = true; }
-                        else o.Errors.Add("/action: нужно install, repair, modify или uninstall");
+                        else o.Errors.Add("/action: нужно install, repair, modify, uninstall или cleanup");
                         break;
                     case "/mode":
                         if (value == "own" || value == "existing") o.Mode = value;
@@ -104,6 +106,9 @@ namespace SpinalAtlas.Setup
                     default: o.Errors.Add("Неизвестный параметр: " + raw); break;
                 }
             }
+            if (o.LegacyCache && o.Action != "cleanup") o.Errors.Add("/legacycache допустим только с /action=cleanup.");
+            if (o.Quiet && o.Action == "cleanup" && string.IsNullOrWhiteSpace(o.Dir))
+                o.Errors.Add("Укажите папку неудавшейся установки через /dir.");
             return o;
         }
 
@@ -130,12 +135,14 @@ namespace SpinalAtlas.Setup
             if (!string.IsNullOrEmpty(StartMenu)) sb.Add("/startmenu=" + StartMenu);
             if (!string.Equals(ArpKeyName, InstallRecord.DefaultArpKeyName, StringComparison.Ordinal)) sb.Add("/arpkey=" + ArpKeyName);
             if (NoArp) sb.Add("/noarp");
+            if (LegacyCache) sb.Add("/legacycache");
             return Proc.Join(sb);
         }
 
         public const string Help =
-            "SpinalAtlasSetup-<версия>-x64-lite.exe | -x64-client.exe | -x64-full.exe\n" +
-            "  [/quiet | /passive] [/action=install|repair|modify|uninstall]\n" +
+            "SpinalAtlasSetup-<версия>-x64-lite.exe | -x64-client.exe | -x64-full.exe | -x64-full-cpu.exe\n" +
+            "  [/quiet | /passive] [/action=install|repair|modify|uninstall|cleanup]\n" +
+            "  /action=cleanup /dir=<path> [/legacycache]  Очистить неудавшуюся установку\n" +
             "  [/mode=own|existing] [/python=<python.exe>] [/profile=auto|client|cpu|cuda]\n" +
             "  [/dir=<path>] [/workspace=<path>] [/learn=<path>] [/allusers]\n" +
             "  [/desktop-main=0|1] [/desktop-learn=0|1] [/source=<Full-folder>] [/mirror=<path-or-URL>] [/log=<path>]\n\n" +
@@ -153,16 +160,18 @@ namespace SpinalAtlas.Setup
     internal sealed class Log
     {
         readonly object sync = new object();
+        readonly StringBuilder buffer = new StringBuilder();
         public string Path { get; private set; }
         public event Action<string> Line;
 
         public Log(string path)
         {
-            Path = path;
+            if (string.IsNullOrWhiteSpace(path)) return;
+            Path = System.IO.Path.GetFullPath(path);
             try
             {
-                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
-                System.IO.File.WriteAllText(path, "", new UTF8Encoding(false));
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path));
+                System.IO.File.WriteAllText(Path, "", new UTF8Encoding(false));
             }
             catch (Exception) { Path = null; }
         }
@@ -172,6 +181,8 @@ namespace SpinalAtlas.Setup
             string line = DateTime.Now.ToString("HH:mm:ss") + "  " + text;
             lock (sync)
             {
+                if (buffer.Length > 2 * 1024 * 1024) buffer.Remove(0, 1024 * 1024);
+                buffer.AppendLine(line);
                 if (Path != null)
                 {
                     try { System.IO.File.AppendAllText(Path, line + "\r\n", Encoding.UTF8); }
@@ -182,9 +193,19 @@ namespace SpinalAtlas.Setup
             if (h != null) h(text);
         }
 
-        public void CopyTo(string path)
+        public bool CopyTo(string path)
         {
-            try { if (Path != null) System.IO.File.Copy(Path, path, true); } catch (Exception) { }
+            lock (sync)
+            {
+                try
+                {
+                    if (Path == null) System.IO.File.WriteAllText(path, buffer.ToString(), new UTF8Encoding(false));
+                    else if (!string.Equals(Path, System.IO.Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+                        System.IO.File.Copy(Path, path, true);
+                    return true;
+                }
+                catch (Exception) { return false; }
+            }
         }
     }
 }

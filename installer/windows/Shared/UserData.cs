@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 
 namespace SpinalAtlas.Setup
 {
@@ -27,13 +28,17 @@ namespace SpinalAtlas.Setup
             return Proc.Run(record.Python, args, record.ProgramDir, log, 2 * 60 * 1000, record.Python, Variables(record));
         }
 
-        public static void Ensure(InstallRecord record, Action<string> log)
+        public static void Ensure(InstallRecord record, Action<string> log,
+            IDictionary<string, string> temp = null, CancellationToken cancel = default(CancellationToken))
         {
             ValidateLocations(record.ProgramDir, record.WorkspaceDir, record.LearnDir);
             Directory.CreateDirectory(record.LearnDir);
             if (record.ComputeProfile == "client" || File.Exists(Path.Combine(record.WorkspaceDir, "spinalatlas.json"))) return;
             Directory.CreateDirectory(record.WorkspaceDir);
-            int rc = Python(record, log, "init");
+            var env = Variables(record);
+            if (temp != null) foreach (var item in temp) env[item.Key] = item.Value;
+            int rc = Proc.Run(record.Python, new[] { "-E", "-X", "utf8", "-s", "-m", "spinalatlas", "init" },
+                record.ProgramDir, log, 2 * 60 * 1000, record.Python, env, cancel);
             if (rc != 0) throw new InvalidOperationException("Не удалось подготовить рабочее пространство " + record.WorkspaceDir + " (код " + rc + ").");
         }
 

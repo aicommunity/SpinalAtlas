@@ -24,7 +24,7 @@ namespace SpinalAtlas.Setup
         // Leave margin below Win32 MAX_PATH for temporary suffixes and package installers.
         const int SafePathLimit = 240;
 
-        public static LongPathStatus Probe()
+        public static LongPathStatus Probe(string work)
         {
             var status = new LongPathStatus();
             try
@@ -38,7 +38,7 @@ namespace SpinalAtlas.Setup
                 status.Detail = "Не удалось прочитать LongPathsEnabled: " + e.Message;
             }
 
-            string root = Path.Combine(Path.GetTempPath(), "SpinalAtlas-long-path-" + Guid.NewGuid().ToString("N"));
+            string root = Path.Combine(work, "SpinalAtlas-long-path-" + Guid.NewGuid().ToString("N"));
             string path = root;
             int index = 0;
             while (path.Length < 275 && index++ < 10)

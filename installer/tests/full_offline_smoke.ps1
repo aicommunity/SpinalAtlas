@@ -25,7 +25,8 @@ $learnRoot = Join-Path $userData 'Learn'
 $setupLog = Join-Path $root 'setup.log'
 $installLogEvidence = Join-Path $root 'install.log'
 $uninstallLog = Join-Path $root 'uninstall.log'
-$distribution = if ([IO.Path]::GetFileNameWithoutExtension($SetupPath) -match '(?i)-lite$') { 'lite' } else { 'full' }
+$distribution = if ($SetupPath -like '*-lite.exe') { 'lite' } elseif ($SetupPath -like '*-full-cpu.exe') { 'full-cpu' } else { 'full' }
+if ($distribution -eq 'full-cpu' -and $Profile -ne 'cpu') { throw 'Full CPU only supports the CPU profile.' }
 $runner = Join-Path $PSScriptRoot 'run_setup_smoke.ps1'
 $powershell = Join-Path $PSHOME 'powershell.exe'
 $steps = New-Object 'System.Collections.Generic.List[object]'
@@ -52,10 +53,17 @@ try {
     $env:SPINALATLAS_CONFIG = Join-Path $root 'config'
     $env:SPINALATLAS_HOME = $workspace
     $env:SPINALATLAS_LEARN = $learnRoot
-    $installArgs = @('/quiet', '/mode=own', "/profile=$Profile", ('/dir=' + $program),
+    $requested = if ($distribution -eq 'full-cpu') { 'auto' } else { $Profile }
+    $installArgs = @('/quiet', '/mode=own', "/profile=$requested", ('/dir=' + $program),
         ('/user=' + $userData), ('/startmenu=' + $startMenu),
         ('/source=' + $FullBundleDirectory), ('/log=' + $setupLog), '/noarp',
         '/desktop-main=0', '/desktop-learn=0')
+    if ($distribution -eq 'full-cpu') {
+        $checkArgs = @($installArgs | Where-Object { $_ -notlike '/profile=*' -and $_ -notlike '/log=*' })
+        Invoke-SetupStep -name 'reject-cuda' -setupArgs ($checkArgs + @('/profile=cuda', "/log=$root\reject-cuda.log")) -expectedExit 7
+        Invoke-SetupStep -name 'reject-client' -setupArgs ($checkArgs + @('/profile=client', "/log=$root\reject-client.log")) -expectedExit 1
+        if (Test-Path -LiteralPath $program) { throw 'Rejected profile should not create an installation.' }
+    }
     Invoke-SetupStep -name 'install' -setupArgs $installArgs -expectedExit 0
 
     $installJson = Join-Path $program 'install.json'
@@ -130,12 +138,12 @@ try {
     # Detect downloader log entries, not unrelated documentation links in that output.
     $downloadVerb = -join @([char]0x421, [char]0x43A, [char]0x430, [char]0x447,
         [char]0x438, [char]0x432, [char]0x430, [char]0x44E)
-    $downloadPattern = '^\d{2}:\d{2}:\d{2}\s+' + [regex]::Escape($downloadVerb) + '\s+https?://'
+    $downloadPattern = '^\d{2}:\d{2}:\d{2}\s+' + [regex]::Escape($downloadVerb) + '\s+'
     if (Select-String -LiteralPath $setupLog -Pattern $downloadPattern -Quiet -Encoding UTF8) {
         throw 'Offline install unexpectedly used a network source.'
     }
     Copy-Item -LiteralPath $setupLog -Destination $installLogEvidence -Force
-    if ($distribution -eq 'full') {
+    if ($distribution -in 'full','full-cpu') {
         # Simulate one missing model part without changing the original release directory.
         $incomplete = Join-Path $root 'incomplete'
         New-Item -ItemType Directory -Path $incomplete | Out-Null
@@ -148,6 +156,7 @@ try {
         $failedArgs = @($installArgs | Where-Object { $_ -notlike '/source=*' -and $_ -notlike '/log=*' })
         $failedLog = Join-Path $root 'missing-part.log'
         Invoke-SetupStep -name 'missing-part' -setupArgs ($failedArgs + @('/action=repair', "/source=$incomplete", "/log=$failedLog")) -expectedExit 3
+        if (Select-String -LiteralPath $failedLog -Pattern $downloadPattern -Quiet -Encoding UTF8) { throw 'Missing part triggered network access.' }
         if (-not (Select-String -LiteralPath $failedLog -Encoding UTF8 -SimpleMatch $omit[0].Name -Quiet)) { throw 'Wrong reason for failure.' }
         if ((Get-Sha256 $installJson) -ne (Get-Sha256 $installEvidence)) { throw 'Active installation changed after failed repair.' }
         & $python -I -X utf8 (Join-Path $PSScriptRoot 'installed_learn_smoke.py') --python $python --root $learnRoot --runtime-manifest $runtimeManifest --report (Join-Path $root 'after-failure.json')

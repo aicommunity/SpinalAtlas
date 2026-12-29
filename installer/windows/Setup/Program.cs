@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -15,8 +14,7 @@ namespace SpinalAtlas.Setup
         [STAThread]
         static int Main(string[] args)
         {
-            int? configuredExit = DpiBootstrap.Run(args);
-            if (configuredExit.HasValue) return configuredExit.Value;
+            DpiBootstrap.Configure();
             AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
             if (args.Length == 1 && string.Equals(args[0], "/internal-gpu-probe", StringComparison.OrdinalIgnoreCase))
                 return GpuProbe.RunProbeProcess();
@@ -30,9 +28,15 @@ namespace SpinalAtlas.Setup
                 Console.Error.WriteLine(msg);
                 return opt.Errors.Contains("help") ? 0 : ExitCodes.BadArgs;
             }
-            var session = new Session(opt);
+            Session session = null;
             try
             {
+                session = new Session(opt);
+                if (opt.Quiet && opt.Action == "cleanup")
+                {
+                    session.Cleanup(opt.Dir, opt.LegacyCache, CancellationToken.None);
+                    return ExitCodes.Ok;
+                }
                 if (opt.Action == "uninstall")
                     return opt.Quiet ? session.RunUninstallQuiet() : session.RunUninstallInteractive();
                 if (opt.Quiet) return session.RunQuiet();
@@ -44,13 +48,14 @@ namespace SpinalAtlas.Setup
             }
             catch (Exception e)
             {
-                session.Log.Write("Ошибка: " + e);
+                session?.Log.Write("Ошибка: " + e);
+                Console.Error.WriteLine(e.Message);
                 if (!opt.Quiet) MessageBox.Show(e.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return ExitCodes.Error;
             }
             finally
             {
-                session.Dispose();
+                session?.Dispose();
             }
         }
     }
@@ -61,29 +66,23 @@ namespace SpinalAtlas.Setup
         public readonly Options Options;
         public readonly Log Log;
         public readonly Payload Payload;
-        public readonly string TempDir;
-        public readonly string ProbePath;
         public SystemReport Report;
         public InstallRecord Installed;
 
         public Session(Options options)
         {
             Options = options;
-            TempDir = Path.Combine(Path.GetTempPath(), "spinalatlas-setup-" + Process.GetCurrentProcess().Id);
-            Directory.CreateDirectory(TempDir);
-            Log = new Log(options.LogFile ?? Path.Combine(TempDir, "install.log"));
+            Log = new Log(options.LogFile);
             Payload = new Payload();
-            ProbePath = Path.Combine(TempDir, "probe.py");
-            Payload.ExtractResource("probe.py", ProbePath);
-            Log.Write("SpinalAtlas " + BuildVersion.Text + (Payload.IsFull ? ", полный установщик" : Payload.ClientOnly ? ", установщик клиента" : ", сетевой установщик"));
+            Log.Write("SpinalAtlas " + BuildVersion.Text + (Payload.IsFullCpu ? ", автономный установщик для процессора" : Payload.IsFull ? ", полный установщик" : Payload.ClientOnly ? ", установщик клиента" : ", сетевой установщик"));
         }
 
         public bool IsLite { get { return !Payload.IsFull; } }
         public bool IsClient { get { return Payload.ClientOnly; } }
 
-        public SystemReport Analyze()
+        public SystemReport Analyze(CancellationToken cancel = default(CancellationToken))
         {
-            Report = Analysis.Run(Payload, ProbePath, Options.Dir, Options.ArpKeyName, Log.Write);
+            Report = Analysis.Run(Payload, Payload.ReadProbe(), Options.Dir, Options.ArpKeyName, Log.Write, cancel);
             Log.Write(Report.Describe(IsLite));
             return Report;
         }
@@ -93,6 +92,7 @@ namespace SpinalAtlas.Setup
         {
             if (Options.Compute != "auto") return Options.Compute;
             if (Payload.ClientOnly) return "client";
+            if (Payload.IsFullCpu) return "cpu";
             return !string.IsNullOrEmpty(existing) && Payload.HasProfile(existing) ? existing : Report.RecommendedCompute;
         }
 
@@ -121,7 +121,7 @@ namespace SpinalAtlas.Setup
                 Quiet = Options.Quiet,
             };
             if (!Payload.HasProfile(plan.ComputeProfile))
-            { error = "Этот установщик содержит только клиент и курс. Для всей системы нужен установщик lite или full."; return null; }
+            { error = Payload.IsFullCpu ? "Комплект Full CPU содержит только версию для процессора." : "Этот установщик содержит только клиент и курс. Для всей системы нужен установщик lite или full."; return null; }
             if (plan.ComputeProfile == "cuda" && !Report.CudaSupported)
             { error = Report.CudaReason; return null; }
             if (requestedMode == "existing")
@@ -142,6 +142,8 @@ namespace SpinalAtlas.Setup
 
         public string ValidateAction(InstallPlan plan)
         {
+            if (!Payload.HasProfile(plan.ComputeProfile))
+                return "В этом комплекте нет профиля " + plan.ComputeProfile + ". Выберите другой установщик.";
             if (Options.Action == "install" || Options.Action == "uninstall") return null;
             if (Options.Action != "repair" && Options.Action != "modify")
                 return "Неизвестное действие установщика: " + Options.Action;
@@ -189,82 +191,96 @@ namespace SpinalAtlas.Setup
                 ? Report.Existing : null;
         }
 
-        /// <summary>
-        /// Кэш распакованных и скачанных файлов у пользователя один на все установки, в конце его удаляют.
-        /// Поэтому второй установщик ждёт первого, а не пишет в те же файлы.
-        /// </summary>
+        public void Cleanup(string directory, bool legacyCache, CancellationToken cancel)
+        {
+            string dir = InstallAttempt.Target(directory);
+            InstallAttempt.Locked(dir, () =>
+            {
+                InstallAttempt.Recover(dir, Options.StartMenu, Options.ArpKeyName, true, Log.Write, cancel);
+                if (legacyCache) InstallAttempt.CleanLegacyCache(cancel);
+                return true;
+            });
+            Log.Write("Очистка завершена. Рабочие данные и активная версия сохранены.");
+        }
+
         public InstallRecord Install(InstallPlan plan, Action<int, string> progress, CancellationToken cancel)
         {
-            using (var mutex = new Mutex(false, @"Global\SpinalAtlas.Cache." + CacheKey()))
+            plan.ProgramDir = InstallAttempt.Target(plan.ProgramDir);
+            string dir = plan.ProgramDir;
+            return InstallAttempt.Locked(dir, () =>
             {
-                bool told = false;
-                while (true)
+                var existing = InstallAttempt.Recover(dir, plan.StartMenuOverride, plan.ArpKeyName, false, Log.Write, cancel);
+                if (existing == null && Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any())
+                    throw new IOException("Папка программы не пуста. Для остатков прежней установки выберите «Очистить» или укажите другую папку.");
+                var expected = ExistingForPlan(plan);
+                if ((existing == null) != (expected == null) ||
+                    (existing != null && (existing.RuntimeId != expected.RuntimeId || existing.AllUsers != expected.AllUsers)))
+                    throw new IOException("Состояние установки изменилось. Запустите мастер повторно, чтобы проверить параметры.");
+                bool needsRedist = !Engine.HasVCRedist(Log.Write);
+                var selected = Payload.ArtifactsFor(plan.ComputeProfile)
+                    .Where(a => plan.OwnPython || a.Kind != "python")
+                    .Where(a => needsRedist || a.Kind != "prerequisite").ToList();
+                long required = RequiredBytes(plan.ComputeProfile, selected.Sum(a => a.Size));
+                long available = AvailableBytes(dir);
+                if (available < required)
+                    throw new InsufficientSpaceException("Недостаточно места на " + Path.GetPathRoot(dir)
+                        + ". С временными файлами нужно около " + FormatBytes(required) + ", свободно " + FormatBytes(available)
+                        + ". Выберите другой диск для программы или освободите место.");
+                cancel.ThrowIfCancellationRequested();
+                var attempt = InstallAttempt.Begin(dir);
+                try
                 {
-                    try { if (mutex.WaitOne(500)) break; } catch (AbandonedMutexException) { break; }
+                    Log.Write("Кэш и временные файлы установки: " + attempt.Work);
+                    Directory.CreateDirectory(attempt.Work);
+                    Report.LongPaths = LongPathPolicy.Probe(attempt.Work);
+                    Log.Write("Длинные пути Windows: " + Report.LongPaths.Detail);
+                    LongPathPolicy.EnsureSupportedForInstall(dir, Payload.MaxWheelMemberPathChars(plan.ComputeProfile), Report.LongPaths);
+                    var source = new ArtifactSource(Payload, Options.Mirror, Options.Source, Log.Write, attempt.Cache);
+                    int percent = 0;
+                    source.Status = text => progress?.Invoke(percent, text);
+                    Log.Write("Проверяю " + selected.Count + " файлов до переключения установки (" + plan.ComputeProfile + ").");
+                    source.Preflight(selected, MapProgress((value, title) =>
+                    {
+                        percent = value;
+                        progress?.Invoke(value, title);
+                    }, 0, 20, "Получение комплекта"), cancel);
                     cancel.ThrowIfCancellationRequested();
-                    if (told) continue;
-                    told = true;
-                    Log.Write("Идёт другая установка SpinalAtlas, жду её окончания.");
-                    if (progress != null) progress(0, "Идёт другая установка SpinalAtlas. Эта начнётся сразу после неё.");
+                    var engine = new Engine(Payload, source, Log);
+                    engine.Progress += (value, text) =>
+                    {
+                        percent = 20 + value * 80 / 100;
+                        progress?.Invoke(percent, text);
+                    };
+                    Installed = engine.Run(plan, existing, attempt, cancel);
+                    attempt.Finish(Installed, CancellationToken.None);
+                    Log.CopyTo(Path.Combine(dir, "install.log"));
+                    return Installed;
                 }
-                try { return InstallCore(plan, progress, cancel); }
-                finally { mutex.ReleaseMutex(); }
-            }
+                catch (Exception failure)
+                {
+                    Log.Write(failure is OperationCanceledException ? "Установка отменена." : "Ошибка: " + failure.Message);
+                    try
+                    {
+                        progress?.Invoke(0, "Удаление временных файлов…");
+                        InstallSwitch.Recover(dir, plan.StartMenuOverride, plan.ArpKeyName);
+                        var active = InstallRecord.Load(dir);
+                        if (active == null && File.Exists(InstallRecord.PathIn(dir)))
+                            throw new IOException("Не удалось прочитать install.json.");
+                        attempt.Finish(active, CancellationToken.None);
+                    }
+                    catch (Exception cleanup)
+                    {
+                        throw new IOException(failure.Message + "\nНе все файлы удалось удалить. Закройте занятые файлы и повторите очистку папки "
+                            + dir + ".\n" + cleanup.Message, failure);
+                    }
+                    throw;
+                }
+            });
         }
 
-        static string CacheKey()
+        public long RequiredBytes(string profile, long downloadBytes)
         {
-            using (var hash = System.Security.Cryptography.SHA256.Create())
-                return BitConverter.ToString(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(Downloader.CacheDir.ToUpperInvariant()))).Replace("-", "");
-        }
-
-        InstallRecord InstallCore(InstallPlan plan, Action<int, string> progress, CancellationToken cancel)
-        {
-            LongPathPolicy.EnsureSupportedForInstall(plan.ProgramDir,
-                Payload.MaxWheelMemberPathChars(plan.ComputeProfile), Report == null ? null : Report.LongPaths);
-            var source = new ArtifactSource(Payload, Options.Mirror, Options.Source, Log.Write);
-            bool needsRedist = !Engine.HasVCRedist(Log.Write);
-            var selected = Payload.ArtifactsFor(plan.ComputeProfile)
-                .Where(artifact => plan.OwnPython || artifact.Kind != "python")
-                .Where(artifact => needsRedist || artifact.Kind != "prerequisite").ToList();
-            EnsureDiskSpace(plan, selected);
-            Log.Write("Проверяю " + selected.Count + " файлов до изменения установки (" + plan.ComputeProfile + ").");
-            source.Preflight(selected, MapProgress(progress, 0, 20, "Получение комплекта"), cancel);
-            var engine = new Engine(Payload, source, Log);
-            if (progress != null) engine.Progress += progress;
-            Installed = engine.Run(plan, ExistingForPlan(plan), cancel);
-            Log.CopyTo(Path.Combine(plan.ProgramDir, "install.log"));
-            return Installed;
-        }
-
-        void EnsureDiskSpace(InstallPlan plan, IList<Artifact> selected)
-        {
-            long downloadBytes = selected.Sum(item => item.Size);
-            long installedBytes = Json.Long(Payload.Profile(plan.ComputeProfile), "installed_bytes_estimate");
-            long largest = selected.Count == 0 ? 0 : selected.Max(item => item.Size);
-            string cache = Downloader.CacheDir;
-            string program = plan.ProgramDir;
-            long cacheFree = AvailableBytes(cache);
-            long programFree = AvailableBytes(program);
-            bool sameDrive = string.Equals(Path.GetPathRoot(Path.GetFullPath(cache)), Path.GetPathRoot(Path.GetFullPath(program)),
-                StringComparison.OrdinalIgnoreCase);
-            const long margin = 512L * 1024 * 1024;
-            long requiredCache = downloadBytes + largest;
-            long requiredProgram = downloadBytes + installedBytes + margin;
-            if (sameDrive)
-            {
-                long required = 2 * downloadBytes + installedBytes + margin;
-                if (Math.Max(cacheFree, programFree) < required)
-                    throw new InsufficientSpaceException("Недостаточно места на " + Path.GetPathRoot(program) + ". Нужно около "
-                        + FormatBytes(required) + ", свободно " + FormatBytes(programFree) + ". Выберите другой диск для программы/кэша или освободите место.");
-                return;
-            }
-            if (cacheFree < requiredCache)
-                throw new InsufficientSpaceException("Недостаточно места для кэша установки на " + Path.GetPathRoot(cache)
-                    + ". Нужно около " + FormatBytes(requiredCache) + ", свободно " + FormatBytes(cacheFree) + ".");
-            if (programFree < requiredProgram)
-                throw new InsufficientSpaceException("Недостаточно места для программы на " + Path.GetPathRoot(program)
-                    + ". Нужно около " + FormatBytes(requiredProgram) + ", свободно " + FormatBytes(programFree) + ".");
+            return 2 * downloadBytes + Json.Long(Payload.Profile(profile), "installed_bytes_estimate") + 512L * 1024 * 1024;
         }
 
         static long AvailableBytes(string path)
@@ -318,7 +334,7 @@ namespace SpinalAtlas.Setup
             }
             catch (DownloadFailedException e)
             {
-                Log.Write("Не удалось скачать: " + e.Message);
+                Log.Write("Не удалось получить файлы установки. " + e.Message);
                 return ExitCodes.DownloadFailed;
             }
             catch (RuntimeValidationException e)
@@ -343,7 +359,7 @@ namespace SpinalAtlas.Setup
             string preservedLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "SpinalAtlas", "logs", "uninstall.log");
             Log.CopyTo(preservedLog);
-            if (!Uninstaller.Remove(Report.Existing, Log.Write)) return ExitCodes.Busy;
+            if (!RemoveExisting()) return ExitCodes.Busy;
             return ExitCodes.Ok;
         }
 
@@ -359,13 +375,22 @@ namespace SpinalAtlas.Setup
             string preservedLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "SpinalAtlas", "logs", "uninstall.log");
             Log.CopyTo(preservedLog);
-            return Uninstaller.Remove(Report.Existing, Log.Write) ? ExitCodes.Ok : ExitCodes.Busy;
+            return RemoveExisting() ? ExitCodes.Ok : ExitCodes.Busy;
+        }
+
+        bool RemoveExisting()
+        {
+            string dir = InstallAttempt.Target(Report.ExistingDir);
+            return InstallAttempt.Locked(dir, () =>
+            {
+                var active = InstallAttempt.Recover(dir, Options.StartMenu, Options.ArpKeyName, false, Log.Write, CancellationToken.None);
+                return active != null && active.InstallId == Report.Existing.InstallId && Uninstaller.Remove(active, Log.Write);
+            });
         }
 
         public void Dispose()
         {
             Payload.Dispose();
-            try { Directory.Delete(TempDir, true); } catch (Exception) { }
         }
     }
 }

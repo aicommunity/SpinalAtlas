@@ -71,34 +71,16 @@ namespace SpinalAtlas.Setup
             }
         }
 
-        public static Dictionary<string, object> RunIsolated(Action<string> log)
+        public static Dictionary<string, object> RunIsolated(Action<string> log, System.Threading.CancellationToken cancel)
         {
             string exe = Process.GetCurrentProcess().MainModule.FileName;
-            var start = new ProcessStartInfo(exe, "/internal-gpu-probe")
-            {
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
-            };
-            foreach (string variable in Proc.PythonVars) start.EnvironmentVariables.Remove(variable);
-            using (var process = Process.Start(start))
-            {
-                if (process == null) throw new InvalidOperationException("Не удалось запустить GPU probe.");
-                var error = process.StandardError.ReadToEndAsync();
-                var output = process.StandardOutput.ReadToEndAsync();
-                if (!process.WaitForExit(10000))
-                {
-                    try { process.Kill(); } catch { }
-                    throw new TimeoutException("Анализ GPU превысил 10 секунд и был остановлен.");
-                }
-                process.WaitForExit();
-                string text = output.Result.Trim();
-                if (process.ExitCode != 0 || text.Length == 0)
-                    throw new InvalidDataException("GPU probe завершился без результата: " + error.Result);
-                var result = Json.Parse(text);
-                if (log != null) log("GPU probe: " + Json.Str(result, "summary"));
-                return new Dictionary<string, object>(result);
-            }
+            int code;
+            string output = Proc.Capture(exe, new[] { "/internal-gpu-probe" }, 10000, out code, cancel);
+            if (string.IsNullOrWhiteSpace(output) || code != 0)
+                throw new InvalidDataException("Проверка видеокарты не дала результата за 10 секунд.");
+            var result = Json.Parse(output.Trim());
+            if (log != null) log("GPU probe: " + Json.Str(result, "summary"));
+            return new Dictionary<string, object>(result);
         }
 
         static Dictionary<string, object> Probe()

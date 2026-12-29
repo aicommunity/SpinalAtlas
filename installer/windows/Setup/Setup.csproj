@@ -22,6 +22,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
+    <Reference Include="System.Configuration" />
     <Reference Include="System.Core" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Windows.Forms" />
@@ -42,6 +43,7 @@
     <Compile Include="Analysis.cs" />
     <Compile Include="GpuProbe.cs" />
     <Compile Include="Engine.cs" />
+    <Compile Include="InstallAttempt.cs" />
     <Compile Include="InstallSwitch.cs" />
     <Compile Include="$(ShareDir)Autostart.cs" Link="Shared\Autostart.cs" />
     <Compile Include="WizardForm.cs" />

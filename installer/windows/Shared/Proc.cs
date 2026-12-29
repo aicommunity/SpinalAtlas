@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 namespace SpinalAtlas.Setup
 {
@@ -79,38 +82,18 @@ namespace SpinalAtlas.Setup
             if (extraEnvironment != null)
                 foreach (var item in extraEnvironment) psi.Environment[item.Key] = item.Value;
             if (log != null) log("> " + exe + " " + psi.Arguments);
-            using (var p = new Process { StartInfo = psi })
+            try { return Execute(psi, timeoutMs, log, log, cancellation); }
+            catch (OperationCanceledException)
             {
-                p.OutputDataReceived += (s, e) => { if (e.Data != null && log != null) log(e.Data); };
-                p.ErrorDataReceived += (s, e) => { if (e.Data != null && log != null) log(e.Data); };
-                p.Start();
-                p.BeginOutputReadLine();
-                p.BeginErrorReadLine();
-                var timer = Stopwatch.StartNew();
-                try
-                {
-                    while (!p.WaitForExit(250))
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        if (timer.ElapsedMilliseconds < timeoutMs) continue;
-                        KillTree(p);
-                        if (log != null) log("Процесс не ответил за отведённое время и остановлен.");
-                        return -1;
-                    }
-                    p.WaitForExit();
-                    return p.ExitCode;
-                }
-                catch (OperationCanceledException)
-                {
-                    KillTree(p);
-                    if (log != null) log("Процесс и его дочерние процессы остановлены по отмене.");
-                    throw;
-                }
+                if (log != null) log("Остановка по отмене: " + Path.GetFileName(exe));
+                throw;
             }
+            catch (TimeoutException e) { if (log != null) log(e.Message); throw; }
         }
 
         /// <summary>Запустить и вернуть stdout целиком (для проверки Python).</summary>
-        public static string Capture(string exe, IEnumerable<string> args, int timeoutMs, out int exitCode)
+        public static string Capture(string exe, IEnumerable<string> args, int timeoutMs, out int exitCode,
+                                     CancellationToken cancel = default(CancellationToken))
         {
             var psi = new ProcessStartInfo(exe, Join(args))
             {
@@ -124,24 +107,86 @@ namespace SpinalAtlas.Setup
             exitCode = -1;
             try
             {
-                using (var p = Process.Start(psi))
+                var output = new StringBuilder();
+                exitCode = Execute(psi, timeoutMs, line => output.AppendLine(line), null, cancel);
+                return output.ToString();
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception) { return null; }
+        }
+
+        static int Execute(ProcessStartInfo psi, int timeoutMs, Action<string> stdout, Action<string> stderr,
+                           CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            using (var p = new Process { StartInfo = psi })
+            {
+                var outputDone = new TaskCompletionSource<bool>();
+                var errorDone = new TaskCompletionSource<bool>();
+                p.OutputDataReceived += (s, e) => { if (e.Data == null) outputDone.TrySetResult(true); else if (stdout != null) stdout(e.Data); };
+                p.ErrorDataReceived += (s, e) => { if (e.Data == null) errorDone.TrySetResult(true); else if (stderr != null) stderr(e.Data); };
+                p.Start();
+                try
                 {
-                    var err = p.StandardError.ReadToEndAsync();
-                    var output = p.StandardOutput.ReadToEndAsync();
-                    if (!p.WaitForExit(timeoutMs))
+                    using (var job = TrackChildren(p))
                     {
-                        KillTree(p);
-                        return null;
+                        p.BeginOutputReadLine();
+                        p.BeginErrorReadLine();
+                        var timer = Stopwatch.StartNew();
+                        while (!p.WaitForExit(100))
+                        {
+                            cancel.ThrowIfCancellationRequested();
+                            if (timer.ElapsedMilliseconds >= timeoutMs)
+                                throw new TimeoutException("Превышено время ожидания " + Path.GetFileName(psi.FileName)
+                                    + " (" + TimeSpan.FromMilliseconds(timeoutMs).TotalSeconds + " с).");
+                        }
                     }
-                    p.WaitForExit();
-                    exitCode = p.ExitCode;
-                    return output.Result;
+                    // WaitForExit() with no timeout can block forever on inherited pipe handles.
+                    cancel.ThrowIfCancellationRequested();
+                    if (!Task.WhenAll(outputDone.Task, errorDone.Task).Wait(2000, cancel))
+                        throw new TimeoutException("Не завершилось чтение вывода " + Path.GetFileName(psi.FileName) + ".");
+                    return p.ExitCode;
+                }
+                catch
+                {
+                    if (!p.WaitForExit(250)) KillTree(p);
+                    throw;
                 }
             }
-            catch (Exception)
-            {
-                return null;
-            }
+        }
+
+        // Kill-on-close covers both cancellation and an interrupted installer. A parent Windows
+        // job may forbid nested jobs, so keep taskkill as a fallback for that configuration.
+        [StructLayout(LayoutKind.Sequential)]
+        struct JobLimits
+        {
+            public long ProcessTime, JobTime;
+            public uint Flags;
+            public UIntPtr MinWorkingSet, MaxWorkingSet;
+            public uint ActiveProcesses;
+            public UIntPtr Affinity;
+            public uint PriorityClass, SchedulingClass;
+            public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
+            public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern SafeFileHandle CreateJobObject(IntPtr attributes, string name);
+        [DllImport("kernel32.dll")]
+        static extern bool SetInformationJobObject(SafeFileHandle job, int type, ref JobLimits limits, int size);
+        [DllImport("kernel32.dll")]
+        static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+
+        static SafeFileHandle TrackChildren(Process p)
+        {
+            const int JobObjectExtendedLimitInformation = 9;
+            const uint KillOnJobClose = 0x2000;
+            var job = CreateJobObject(IntPtr.Zero, null);
+            var limits = new JobLimits { Flags = KillOnJobClose };
+            if (!job.IsInvalid && SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits,
+                Marshal.SizeOf(typeof(JobLimits))) && AssignProcessToJobObject(job, p.Handle)) return job;
+            job.Dispose();
+            return null;
         }
 
         public static void KillTree(Process process)
@@ -150,13 +195,19 @@ namespace SpinalAtlas.Setup
             try
             {
                 if (process.HasExited) return;
-                using (var kill = Process.Start(new ProcessStartInfo("taskkill.exe", "/PID " + process.Id + " /T /F")
-                    { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }))
+                using (var kill = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "taskkill.exe"),
+                    "/PID " + process.Id + " /T /F") { UseShellExecute = false, CreateNoWindow = true }))
                 {
-                    if (kill != null && !kill.WaitForExit(5000)) { try { kill.Kill(); } catch { } }
+                    if (kill != null && !kill.WaitForExit(2000)) kill.Kill();
                 }
             }
-            catch (Exception) { try { if (!process.HasExited) process.Kill(); } catch (Exception) { } }
+            catch (Exception) { }
+            try
+            {
+                if (!process.HasExited) process.Kill();
+                process.WaitForExit(2000);
+            }
+            catch (Exception) { }
         }
     }
 }

@@ -42,21 +42,22 @@ namespace SpinalAtlas.Setup
         }
 
         /// <summary>Закрывает значок и систему этой установки. Незаконченные расчёты возвращаются в очередь.</summary>
-        public static bool Close(InstallRecord record, Action<string> log)
+        public static bool Close(InstallRecord record, Action<string> log, CancellationToken cancel = default(CancellationToken))
         {
             if (IsRunning(record.LauncherExe) && Send(record.InstallId, record.WorkspaceDir, "shutdown", 3000))
-                WaitForExit(record.LauncherExe, 45000);
+                WaitForExit(record.LauncherExe, 45000, cancel);
             // Другая установка может использовать ту же рабочую папку. Её up.lock не даёт права на остановку.
-            return WaitForExit(record.LauncherExe, 10000);
+            return WaitForExit(record.LauncherExe, 10000, cancel);
         }
 
-        public static bool WaitForExit(string executable, int timeoutMs)
+        public static bool WaitForExit(string executable, int timeoutMs, CancellationToken cancel = default(CancellationToken))
         {
             string expected = System.IO.Path.GetFullPath(executable);
             var until = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             do
             {
                 if (!IsRunning(expected)) return true;
+                cancel.ThrowIfCancellationRequested();
                 Thread.Sleep(100);
             } while (DateTime.UtcNow < until);
             return false;

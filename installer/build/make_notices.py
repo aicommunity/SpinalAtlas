@@ -21,13 +21,13 @@ def license_files(names: list[str]) -> list[str]:
     return out
 
 
-def build(docs: Path) -> int:
+def build(docs: Path, profiles: tuple[str, ...]) -> int:
     target = docs / "licenses"
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
     for n in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / n, target / n)
-    wheels = {w.name: w for p in locks.PROFILES for w in locks.verify(p)}
+    wheels = {w.name: w for p in profiles for w in locks.verify(p)}
     rows, count = [], 0
     for name, w in sorted(wheels.items(), key=lambda q: q[0].casefold()):
         with zipfile.ZipFile(w) as z:

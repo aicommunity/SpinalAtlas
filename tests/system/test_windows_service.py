@@ -106,14 +106,56 @@ def test_installer_matches_python_task_and_recovers_interrupted_switch(tmp_path,
         folder.mkdir()
         for name in ("launcher.exe", "install.json"):
             (folder / name).write_bytes(b"previous")
-        assert subprocess.run([exe, folder, phase], timeout=30).returncode == 23
+        menu = tmp_path / f"Start Menu {phase}"
+        assert subprocess.run([exe, folder, phase, menu], timeout=30).returncode == 23
         journal = folder / ".install-switch"
-        assert json.loads((journal / "journal.json").read_bytes())["committed"] == (phase == "after")
-        subprocess.run([exe, folder, "recover"], check=True, timeout=30)
+        path = journal / "journal.json"
+        original = json.loads(path.read_bytes())
+        assert original["committed"] == (phase == "after")
+        # A custom shortcut folder is trusted only when passed again by the caller.
+        subprocess.run([exe, folder, "reject"], check=True, timeout=30)
+        if phase == "before":
+            # Validate the whole journal before restoring even one file.
+            for entry in ({"target": str(neighbor / "launcher.exe")}, {"backup": "../launcher.exe"}, None):
+                altered = json.loads(json.dumps(original))
+                if entry is None:
+                    altered["registry"] = {"path": "invalid"}
+                else:
+                    altered["files"][0].update(entry)
+                path.write_text(json.dumps(altered), encoding="utf-8")
+                subprocess.run([exe, folder, "reject", menu], check=True, timeout=30)
+                assert (folder / "install.json").read_bytes() == b"new"
+                assert (folder / "uninstall.exe").exists()
+                assert (neighbor / "launcher.exe").read_bytes() == b"other"
+            path.write_text(json.dumps(original), encoding="utf-8")
+            backup = journal / "0000.bak"
+            previous = backup.read_bytes()
+            backup.unlink()
+            subprocess.run([exe, folder, "reject", menu], check=True, timeout=30)
+            assert (folder / "install.json").read_bytes() == b"new"
+            backup.write_bytes(previous)
+            # Junctions work without enabling developer mode on Windows.
+            import _winapi
+            alias = tmp_path / "alias"
+            _winapi.CreateJunction(str(tmp_path / phase), str(alias))
+            try:
+                subprocess.run([exe, alias, "reject", menu], check=True, timeout=30)
+            finally:
+                alias.rmdir()
+            assert path.exists()
+            scratch = ["launcher.exe.new", "uninstall.exe.previous", "install.json.bak", f"install.json.{'a' * 32}.tmp"]
+            for name in scratch:
+                (folder / name).write_bytes(b"unfinished")
+            (folder / "install.json.personal.tmp").write_bytes(b"keep")
+        subprocess.run([exe, folder, "recover", menu], check=True, timeout=30)
         assert not journal.exists()
         for name in ("launcher.exe", "install.json"):
             assert (folder / name).read_bytes() == (b"new" if phase == "after" else b"previous")
-        assert (folder / "new.txt").exists() == (phase == "after")
+        assert (folder / "uninstall.exe").exists() == (phase == "after")
+        assert (menu / "SpinalAtlas").exists() == (phase == "after")
+        if phase == "before":
+            assert not any((folder / name).exists() for name in scratch)
+            assert (folder / "install.json.personal.tmp").read_bytes() == b"keep"
         assert (neighbor / "launcher.exe").read_bytes() == b"other"
 
     for marker in ("journal.json.tmp", "journal.json.done"):

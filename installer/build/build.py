@@ -1,8 +1,8 @@
 """Собрать установщики Windows.
 
-    python installer/build/build.py [lite] [client] [full] [--msbuild ПУТЬ]
+    python installer/build/build.py [lite] [client] [full] [full-cpu] [--msbuild ПУТЬ]
 
-Без имён собираются все три. Результат — новый каталог в installer/dist/. Нужны CPython 3.13 x64, пакеты из build/requirements.txt,
+Без имён собираются все четыре. Результат — новый каталог в installer/dist/. Нужны CPython 3.13 x64, пакеты из build/requirements.txt,
 колёса (installer/build/locks.py) и MSBuild с .NET Framework 4.7.2. По build.py из SmarTrain.
 """
 from __future__ import annotations
@@ -77,19 +77,21 @@ def assemble(work: Path, out: Path, commit: str, variants: list[str], exe: str) 
     wheel = build_packages(work, out, commit)
     docs = work / "docs"
     run([sys.executable, ROOT / "docs/build.py", docs])
-    say(f"файлов лицензий: {make_notices.build(docs)}")
+    profiles = make_payload.profiles_for(variants)
+    say(f"файлов лицензий: {make_notices.build(docs, profiles)}")
     icon = work / "app.ico"
     make_icon.main(icon)
     msbuild(work, exe, WINDOWS / "Launcher/Launcher.csproj", "launcher", IconFile=icon)
     launcher = work / "bin/launcher/launcher.exe"
-    tools = [INSTALLER / "build/runtime_validation.py", *(locks.lock_path(q) for q in locks.PROFILES)]
+    tools = [INSTALLER / "build/runtime_validation.py", *(locks.lock_path(q) for q in profiles)]
     made = make_payload.build(version, wheel, docs, tools, work, variants)
     for v in variants:
         msbuild(work, exe, WINDOWS / "Setup/Setup.csproj", v, PayloadManifest=made[v]["manifest"], ProbePy=INSTALLER / "build/probe.py",
                 LauncherExe=launcher, IconFile=icon, LiteEmbeddedPayload=made[v]["bundle"])
         shutil.copy2(work / "bin" / v / "SpinalAtlasSetup.exe", out / NAMES[v].format(version))
-        for part in made[v]["parts"]:
-            shutil.move(part, out / part.name)
+    # У Full и Full CPU совпадают части одних и тех же файлов, например весов Cellpose.
+    for part in sorted({part for v in variants for part in made[v]["parts"]}):
+        shutil.move(part, out / part.name)
     candidate.write_report(out, candidate.inspect(out, variants, commit, docs))
     candidate.verify_files(out)
     if candidate.clean_commit() != commit:
@@ -114,7 +116,7 @@ def main() -> int:
         name, _, expected = line.partition("==")
         if metadata.version(name) != expected:
             fail(f"для сборки нужен {line}")
-    for profile in locks.PROFILES:
+    for profile in make_payload.profiles_for(variants):
         wheels = locks.verify(profile)
         if set(locks.urls(profile)) != {w.name for w in wheels}:
             fail(f"нужны адреса всех колёс: locks.py {profile} --restore")

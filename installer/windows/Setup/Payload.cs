@@ -101,7 +101,8 @@ namespace SpinalAtlas.Setup
         public readonly string MirrorBase;
         public readonly string SetupDirectory;
 
-        public bool IsFull { get { return string.Equals(DistributionType, "full", StringComparison.OrdinalIgnoreCase); } }
+        public bool IsFullCpu { get { return DistributionType == "full-cpu"; } }
+        public bool IsFull { get { return DistributionType == "full" || IsFullCpu; } }
 
         public Payload()
         {
@@ -125,8 +126,10 @@ namespace SpinalAtlas.Setup
             var release = Json.Obj(manifest, "release");
             ReleasePage = Json.Str(release, "page");
             MirrorBase = Json.Str(release, "mirror_base");
-            if (DistributionType != "full" && DistributionType != "lite" && DistributionType != "client")
+            if (!IsFull && DistributionType != "lite" && DistributionType != "client")
                 throw new InvalidDataException("В манифесте указана неизвестная разновидность установщика.");
+            if (IsFullCpu && (!HasProfile("cpu") || Json.Obj(manifest, "profiles").Count != 1))
+                throw new InvalidDataException("Комплект Full CPU должен содержать только профиль cpu.");
             if (string.IsNullOrWhiteSpace(Version) || PythonAbi != "cp313" || Architecture != "win-x64")
                 throw new InvalidDataException("Манифест не соответствует Windows x64 CPython 3.13.");
             foreach (var item in Json.List(manifest, "artifacts"))
@@ -138,7 +141,6 @@ namespace SpinalAtlas.Setup
             if (byId.Count == 0) throw new InvalidDataException("Манифест не содержит файлов для установки.");
         }
 
-        /// <summary>Клиентский установщик содержит только профиль client, полный — только профили всей системы и клиента.</summary>
         public bool HasProfile(string profile)
         {
             return Json.Obj(Json.Obj(manifest, "profiles"), profile) != null;
@@ -187,13 +189,12 @@ namespace SpinalAtlas.Setup
             return name;
         }
 
-        public void ExtractResource(string resourceName, string destination)
+        public string ReadProbe()
         {
-            using (var input = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
+            using (var input = Assembly.GetExecutingAssembly().GetManifestResourceStream("probe.py"))
             {
-                if (input == null) throw new FileNotFoundException("В установщике нет ресурса " + resourceName);
-                Directory.CreateDirectory(Path.GetDirectoryName(destination));
-                using (var output = File.Create(destination)) input.CopyTo(output, 1 << 20);
+                if (input == null) throw new FileNotFoundException("В установщике нет ресурса probe.py.");
+                using (var reader = new StreamReader(input, Encoding.UTF8)) return reader.ReadToEnd();
             }
         }
 
@@ -203,6 +204,7 @@ namespace SpinalAtlas.Setup
                 string.IsNullOrWhiteSpace(artifact.EmbeddedEntry))
                 throw new InvalidDataException("Артефакт не имеет встроенного ресурса.");
 
+            cancel.ThrowIfCancellationRequested();
             string temporary = destination + ".embedded";
             try
             {
@@ -237,8 +239,9 @@ namespace SpinalAtlas.Setup
 
                 var info = new FileInfo(temporary);
                 if (info.Length != artifact.Size ||
-                    !string.Equals(Downloader.Sha256(temporary), artifact.Sha256, StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(Downloader.Sha256(temporary, cancel), artifact.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("SHA-256 встроенного артефакта не совпадает: " + artifact.File);
+                cancel.ThrowIfCancellationRequested();
                 if (File.Exists(destination)) File.Delete(destination);
                 File.Move(temporary, destination);
             }

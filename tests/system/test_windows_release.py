@@ -64,7 +64,7 @@ def test_vm_check_respects_exit_code_with_stderr(tmp_path, exit_code):
     # Substitute both child checks. No real setup, admin rights or network changes.
     bundle, evidence = tmp_path / "test bundle", tmp_path / "test evidence"
     bundle.mkdir()
-    report = json.dumps(dict(version="0.0.1", commit="a" * 40, variants=["lite", "client", "full"], files=[])).encode()
+    report = json.dumps(dict(version="0.0.1", commit="a" * 40, variants=["lite", "client", "full", "full-cpu"], files=[])).encode()
     (bundle / "build-report.json").write_bytes(report)
     (bundle / "SHA256SUMS.txt").write_text(hashlib.sha256(report).hexdigest() + "  build-report.json\n")
     runner = tmp_path / "vm_check.ps1"

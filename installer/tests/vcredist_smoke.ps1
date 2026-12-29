@@ -37,16 +37,15 @@ if ($hash -ne $artifact.Sha256 -or (Get-Item -LiteralPath $target).Length -ne $a
 Write-Output "PASS: embedded prerequisite SHA256=$hash, bytes=$($artifact.Size); no network or installation needed"
 
 # Verify the actual acquisition path uses embedded bytes before a wrong local EXE.
-# This process-local override isolates the test from the user's installer cache.
-$downloader = $assembly.GetType('SpinalAtlas.Setup.Downloader')
-$downloader.GetField('CacheDir').SetValue($null,[string](Join-Path $root 'private-cache'))
+# Keep acquisition private to this test.
+$cache = Join-Path $root ('private-cache-' + [guid]::NewGuid().ToString('N'))
 $local = Join-Path $root ('wrong-source-' + [guid]::NewGuid().ToString('N'))
 $stage = Join-Path $root ('stage-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $local | Out-Null
 [IO.File]::WriteAllText((Join-Path $local $artifact.File),'unrelated redist version')
 $sourceType = $assembly.GetType('SpinalAtlas.Setup.ArtifactSource')
 $logger = [Action[string]]{param($message) Write-Host $message}
-$source = $sourceType.GetConstructors()[0].Invoke([object[]]@($payload.PSObject.BaseObject,'http://127.0.0.1:1/unreachable',[string]$local,[Action[string]]$logger))
+$source = $sourceType.GetConstructors()[0].Invoke([object[]]@($payload.PSObject.BaseObject,'http://127.0.0.1:1/unreachable',[string]$local,[Action[string]]$logger,[string]$cache))
 $acquired = $sourceType.GetMethod('Get').Invoke($source,[object[]]@($artifact.PSObject.BaseObject,[string]$stage,$null,[Threading.CancellationToken]::None))
 if ((Get-FileHash -LiteralPath $acquired -Algorithm SHA256).Hash.ToLowerInvariant() -ne $artifact.Sha256) { throw 'Acquisition did not return embedded redist' }
 Write-Output 'PASS: wrong local redist ignored; isolated cache filled from embedded payload without network'

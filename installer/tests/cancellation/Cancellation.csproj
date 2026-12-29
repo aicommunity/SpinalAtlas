@@ -1,0 +1,24 @@
+<Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Cancellation</AssemblyName>
+    <OutputPath>bin\Release\</OutputPath>
+    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>7.3</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System"/>
+    <Reference Include="System.Core"/>
+    <Reference Include="System.IO.Compression"/>
+    <Reference Include="System.Web.Extensions"/>
+    <Compile Include="Program.cs"/>
+    <Compile Include="../../windows/Shared/InstallRecord.cs" Link="InstallRecord.cs"/>
+    <Compile Include="../../windows/Shared/Proc.cs" Link="Proc.cs"/>
+    <Compile Include="../../windows/Setup/Payload.cs" Link="Payload.cs"/>
+    <Compile Include="../../windows/Setup/Downloader.cs" Link="Downloader.cs"/>
+    <Compile Include="../../windows/Setup/TarGz.cs" Link="TarGz.cs"/>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

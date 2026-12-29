@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using System.Threading;
 
 namespace SpinalAtlas.Setup
 {
@@ -12,8 +13,10 @@ namespace SpinalAtlas.Setup
     /// </summary>
     internal static class TarGz
     {
-        public static int Extract(string archive, string destDir, string stripPrefix, Action<long, long> progress = null)
+        public static int Extract(string archive, string destDir, string stripPrefix,
+                                  CancellationToken cancel, Action<long, long> progress = null)
         {
+            cancel.ThrowIfCancellationRequested();
             string root = Path.GetFullPath(destDir).TrimEnd('\\') + "\\";
             int files = 0;
             using (var fs = File.OpenRead(archive))
@@ -23,7 +26,7 @@ namespace SpinalAtlas.Setup
                 string longName = null;
                 while (true)
                 {
-                    if (!ReadFull(gz, header, 512)) break;
+                    if (!ReadFull(gz, header, 512, cancel)) break;
                     if (IsZero(header)) break;
                     string name = Str(header, 0, 100);
                     string prefix = Str(header, 345, 155);
@@ -35,7 +38,7 @@ namespace SpinalAtlas.Setup
                     if (type == 'L' || type == 'x' || type == 'g')
                     {
                         byte[] data = new byte[padded];
-                        if (!ReadFull(gz, data, (int)padded)) throw new EndOfStreamException("Архив оборван");
+                        if (!ReadFull(gz, data, (int)padded, cancel)) throw new EndOfStreamException("Архив оборван");
                         string text = Encoding.UTF8.GetString(data, 0, (int)size);
                         if (type == 'L') longName = text.TrimEnd('\0');
                         else if (type == 'x') longName = PaxPath(text) ?? longName;
@@ -56,20 +59,20 @@ namespace SpinalAtlas.Setup
                     if (type == '5')
                     {
                         Directory.CreateDirectory(target);
-                        Skip(gz, padded);
+                        Skip(gz, padded, cancel);
                     }
                     else if (type == '0' || type == '\0' || type == '7')
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(target));
                         using (var outFile = File.Create(target))
-                            Copy(gz, outFile, size);
-                        Skip(gz, padded - size);
+                            Copy(gz, outFile, size, cancel);
+                        Skip(gz, padded - size, cancel);
                         files++;
                         if (progress != null) progress(fs.Position, fs.Length);
                     }
                     else
                     {
-                        Skip(gz, padded);       // ссылки и прочее не нужны
+                        Skip(gz, padded, cancel);       // ссылки и прочее не нужны
                     }
                 }
             }
@@ -89,23 +92,25 @@ namespace SpinalAtlas.Setup
             return null;
         }
 
-        static bool ReadFull(Stream s, byte[] buf, int count)
+        static bool ReadFull(Stream s, byte[] buf, int count, CancellationToken cancel)
         {
             int off = 0;
             while (off < count)
             {
-                int n = s.Read(buf, off, count - off);
+                cancel.ThrowIfCancellationRequested();
+                int n = s.Read(buf, off, Math.Min(1 << 16, count - off));
                 if (n <= 0) return off == 0 ? false : throw new EndOfStreamException("Архив оборван");
                 off += n;
             }
             return true;
         }
 
-        static void Copy(Stream src, Stream dst, long count)
+        static void Copy(Stream src, Stream dst, long count, CancellationToken cancel)
         {
             var buf = new byte[1 << 16];
             while (count > 0)
             {
+                cancel.ThrowIfCancellationRequested();
                 int n = src.Read(buf, 0, (int)Math.Min(buf.Length, count));
                 if (n <= 0) throw new EndOfStreamException("Архив оборван");
                 dst.Write(buf, 0, n);
@@ -113,11 +118,12 @@ namespace SpinalAtlas.Setup
             }
         }
 
-        static void Skip(Stream s, long count)
+        static void Skip(Stream s, long count, CancellationToken cancel)
         {
             var buf = new byte[8192];
             while (count > 0)
             {
+                cancel.ThrowIfCancellationRequested();
                 int n = s.Read(buf, 0, (int)Math.Min(buf.Length, count));
                 if (n <= 0) throw new EndOfStreamException("Архив оборван");
                 count -= n;
