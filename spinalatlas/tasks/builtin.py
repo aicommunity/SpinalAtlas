@@ -32,7 +32,7 @@ AGE_NOTES = {  # возраст меняет расчёт, поэтому и п�
 CONTOUR = "checked"  # чем искать контуры, если в задании это не сказано
 MEASURE = "iou_stretch"  # как сравнивается форма, если в задании это не сказано
 MAP_VERSION = 2
-RESEARCH_VERSION = 3
+RESEARCH_VERSION = 4
 
 
 class Params(BaseModel):

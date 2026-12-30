@@ -65,20 +65,31 @@ def _ventral(data: dict) -> str:
 def research(level: dict) -> str:
     """Keep the original conclusion and display the independent estimate separately."""
     data = level.get("research")
-    if not isinstance(data, dict) or level.get("refused"):
+    if not isinstance(data, dict):
+        return ""
+    ver = data.get("version") or 0
+    if level.get("refused") and ver < 4:
         return ""
     name = data.get("segment")
     title = "Дополнительная оценка" + (f" — {escape(str(name))}" if name else " недоступна")
     message = escape(str(data.get("message", "")))
     if name:
-        agrees = name == level.get("best_segment")
-        status = "Совпадает с основной оценкой." if agrees else "Расходится с основной оценкой."
-        message = f"{status} {message}"
+        if level.get("refused"):
+            status = "Основная карта не построена (отказ)."
+        else:
+            agrees = name == level.get("best_segment")
+            status = "Совпадает с основной оценкой." if agrees else "Расходится с основной оценкой."
+        interval = data.get("interval")
+        if ver >= 4 and isinstance(interval, list) and len(interval) == 2:
+            m1 = data.get("mass_within_1")
+            m_txt = f", ±1 сегмент: {int(round(m1 * 100))} %" if isinstance(m1, (int, float)) else ""
+            status += f" Интервал 90 %: {escape(str(interval[0]))}–{escape(str(interval[1]))}{m_txt}."
+        message = f"{status} {message}".strip()
         if other := data.get("alternative"):
             message += f" Пограничная гипотеза — {escape(str(other))}."
         message += " Расчёт исследовательский. Построение карты и заданные человеком ограничения сохранены."
     css = ' class="warn"' if data.get("status") in ("review", "refused") else ""
-    probes = _profile(data) + _ventral(data) if name else ""
+    probes = (_profile(data) + _ventral(data)) if (name and ver < 4) else ""
     return f"<section{css}><h2>{title}</h2><p>{message}</p>{probes}</section>"
 
 

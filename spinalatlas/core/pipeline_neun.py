@@ -263,6 +263,14 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
            "level": {"best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]), "refused": bool(lev["refused"]),
                      "by_side": lev["sides"], "segments": lev["segments"], "positions": prob, **lev["extra"]},
            "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, **told(cfg, hint, doubts)}
+    if is_v2 and cfg.get("um_per_px") and res.get("gray_mm2") and lev.get("segments"):
+        vec = [float(lev["segments"].get(s, 0.0)) for s in segments.CAT]
+        tot = sum(vec)
+        if tot > 0:
+            res["series_evidence"] = {
+                "version": 2, "profile": [v / tot for v in vec], "gray_mm2": float(res["gray_mm2"]),
+                "white_mm2": None, "um_per_px": float(cfg["um_per_px"]), "stain": "neun", "age_group": "",
+            }
     io.write_json(out / "result.json", res)
     io.write_json(out / "transforms.json", moves)
     page = report.neun(out, cfg, res, img, pts, rows, maps, traced, weights, gm)
