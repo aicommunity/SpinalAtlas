@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPointer, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as RKeyboard, type PointerEvent as RPointer, type ReactNode } from 'react';
 import { useHref, useLocation } from 'react-router-dom';
-import type { XY } from './api';
+import { get, url, type XY } from './api';
 import { fit, zoomAt, type View } from './geometry';
 import { useT } from './i18n';
+import { TILE_THRESHOLD, visibleTiles, type TileInfo } from './tiles';
 import { Button, useNotice } from './ui';
 import { ALONE, draft, openAlone } from './windows';
 import { usePanel } from './Workspace';
@@ -11,6 +12,8 @@ export interface Pointer { at: XY; k: number; event: RPointer<SVGSVGElement> }
 export type CanvasOverlay = (ctx: CanvasRenderingContext2D, view: View, size: { width: number; height: number }) => void;
 interface Props {
   width: number; height: number; image: string; children?: (view: View) => ReactNode; cursor?: string;
+  /** Пирамидальные тайлы для крупных снимков (>4096 px): подгружаются поверх обзорного фона только для видимого окна. */
+  tiles?: { sectionId: string; turns: number };
   /** Слой 2D-canvas поверх SVG (для тысяч нейронов на 60 FPS без нагрузки на DOM). */
   overlay?: CanvasOverlay;
   /** Возвращает true, если нажатие занято инструментом; иначе снимок двигается. */
@@ -21,12 +24,13 @@ interface Props {
 }
 
 /** Снимок с масштабом и перемещением; поверх него в тех же координатах рисуется разметка. */
-export function Canvas({ width, height, image, children, overlay, cursor, onDown, onMove, onUp, onCancel, onClick, onDouble, focus, photo = 1 }: Props) {
+export function Canvas({ width, height, image, tiles, children, overlay, cursor, onDown, onMove, onUp, onCancel, onClick, onDouble, focus, photo = 1 }: Props) {
   const t = useT();
   const ref = useRef<SVGSVGElement>(null);
   const layerRef = useRef<HTMLCanvasElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
   const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
+  const [tileInfo, setTileInfo] = useState<TileInfo | null>(null);
   const [panKey, setPanKey] = useState(false);
   const now = useRef(view); now.current = view;
   const space = useRef(false);
@@ -95,12 +99,38 @@ export function Canvas({ width, height, image, children, overlay, cursor, onDown
     return () => { removeEventListener('keydown', down); removeEventListener('keyup', up); removeEventListener('blur', blur); };
   }, []);
 
+  useEffect(() => {
+    setTileInfo(null);
+    if (!tiles || Math.max(width, height) <= TILE_THRESHOLD) return;
+    const stop = new AbortController();
+    void get<TileInfo>(`/sections/${tiles.sectionId}/tiles/info?turns=${tiles.turns}`, stop.signal)
+      .then((info) => { if (!stop.signal.aborted && info.tiled) setTileInfo(info); }, () => undefined);
+    return () => stop.abort();
+  }, [tiles?.sectionId, tiles?.turns, width, height]); // eslint-disable-line
+
+  const shownTiles = useMemo(() => {
+    if (!tileInfo || !tiles || photo <= 0) return [];
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    return visibleTiles(tileInfo, view, boxSize, dpr).tiles;
+  }, [tileInfo, tiles, view, boxSize, photo]);
+
   const local = (e: RPointer<SVGSVGElement>): XY => { const b = ref.current!.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
   const pointer = (e: RPointer<SVGSVGElement>): Pointer => { const [x, y] = local(e), v = now.current; return { at: [(x - v.x) / v.k, (y - v.y) / v.k], k: v.k, event: e }; };
   const by = (f: number) => { seen.current.whole = false; const b = ref.current!.getBoundingClientRect(); setView((v) => zoomAt(v, [b.width / 2, b.height / 2], f)); };
+  const onKeyDown = (e: RKeyboard<SVGSVGElement>) => {
+    if ((e.target as HTMLElement)?.closest('input,select,textarea,button,a,dialog')) return;
+    if (e.ctrlKey || e.metaKey) return;
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); by(1.25); }
+    else if (e.key === '-' || e.key === '_') { e.preventDefault(); by(1 / 1.25); }
+    else if (e.key === '0') { e.preventDefault(); show(); }
+    else if (e.altKey) {
+      const step = ({ ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] } as Record<string, XY>)[e.key];
+      if (step) { e.preventDefault(); seen.current.whole = false; setView((v) => ({ ...v, x: v.x + step[0], y: v.y + step[1] })); }
+    }
+  };
 
   return <div className="canvas">
-    <svg ref={ref} style={{ cursor: panKey ? 'grab' : cursor ?? 'grab' }} tabIndex={0} role="application"
+    <svg ref={ref} style={{ cursor: panKey ? 'grab' : cursor ?? 'grab' }} tabIndex={0} role="application" onKeyDown={onKeyDown}
       onPointerDown={(e) => {
         if (e.button === 2 || e.isPrimary === false) return;
         if (e.button === 1) e.preventDefault();
@@ -134,6 +164,12 @@ export function Canvas({ width, height, image, children, overlay, cursor, onDown
       onDoubleClick={(e) => onDouble?.(pointer(e as unknown as RPointer<SVGSVGElement>))}>
       <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
         <image href={image} width={width} height={height} preserveAspectRatio="none" opacity={photo} style={{ imageRendering: view.k > 3 ? 'pixelated' : 'auto' }} />
+        {tiles && tileInfo && shownTiles.map((q) => (
+          <image key={`${q.z}/${q.x}/${q.y}`}
+            href={url(`/sections/${tiles.sectionId}/tiles/${q.z}/${q.x}/${q.y}.jpg?turns=${tiles.turns}&v=${tileInfo.sha}`)}
+            x={q.dx} y={q.dy} width={q.dw} height={q.dh} preserveAspectRatio="none" opacity={photo}
+            style={{ imageRendering: view.k > 3 ? 'pixelated' : 'auto' }} />
+        ))}
         {children?.(view)}
       </g>
     </svg>

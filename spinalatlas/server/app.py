@@ -33,6 +33,7 @@ from .results import Results
 from .routes import access, archive, atlas, auth, jobs, pairing, projects, sections, series, sources, system, trash
 from .sections import SectionError, Sections
 from .sources import Sources
+from .tiles import Tiles
 from .transfer import Transfer
 
 log = logging.getLogger("spinalatlas.server")
@@ -88,6 +89,7 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
     st.accounts, st.throttle, st.ip_throttle, st.pairing = Accounts(workspace / "state"), Throttle(), Throttle(limit=50), pairing.Pairing()
     st.conclusion_lock = asyncio.Lock()
     st.sections, st.atlas, st.queue = Sections(workspace), AtlasEdits(workspace), QueueClient(settings.orchestrator_port, token)
+    st.tiles = Tiles(st.sections)
     st.projects, st.seen = Projects(Path(workspace), st.sections), None  # seen — последнее обращение с другого компьютера
     st.results = Results(Path(workspace), st.sections, st.projects)
     st.sources = Sources(Path(workspace))

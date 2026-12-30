@@ -143,6 +143,19 @@ def image(request: Request, sid: str, width: Optional[int] = Query(None, ge=32, 
     return FileResponse(s.view(sid, width or 4000, turns), headers={"Cache-Control": "private, max-age=86400"})
 
 
+@router.get("/sections/{sid}/tiles/info", dependencies=[Depends(observer)])
+def tiles_info(request: Request, sid: str, turns: int = Query(0, ge=0, le=3)):
+    """Геометрия пирамиды тайлов для крупных снимков (> 4096 px)."""
+    return request.app.state.tiles.info(sid, turns)
+
+
+@router.get("/sections/{sid}/tiles/{z}/{x}/{y}.jpg", dependencies=[Depends(observer)])
+async def tile_image(request: Request, sid: str, z: int, x: int, y: int, turns: int = Query(0, ge=0, le=3)):
+    """Один тайл 512×512 уровня z с кэшированием на диске и single-flight."""
+    path = await run_in_threadpool(request.app.state.tiles.tile, sid, z, x, y, turns)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
 @router.get("/sections/{sid}/gray", dependencies=[Depends(observer)])
 def gray(request: Request, sid: str):
     return request.app.state.sections.annotation(sid, "gray")

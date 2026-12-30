@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { del, get, put, url, type Section, type XY } from '../api';
+import { del, get, put, type Section, type XY } from '../api';
 import { Canvas, type Pointer } from '../Canvas';
 import { dist, nearest, path, selfCrossing, simplify, strokeLength, trimClosingLoop } from '../geometry';
 import { useProject, useProjectTrail } from '../here';
 import { useHistory } from '../history';
 import { useT, type Key } from '../i18n';
 import { useSession } from '../session';
-import { Button, errorText, Loaded, Page, useLoad, useNotice } from '../ui';
+import { overviewImageUrl } from '../tiles';
+import { Button, ConfirmDialog, errorText, Loaded, Page, useLoad, useNotice } from '../ui';
 import { Versions } from '../Versions';
 import { Workspace } from '../Workspace';
 import { useLeaveGuard } from './AtlasEditor';
@@ -58,6 +59,7 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
   const [stroke, setStroke] = useState<XY[] | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [askRevert, setAskRevert] = useState(false);
   const drag = useRef<{ i: number; from: XY; began: boolean } | null>(null);
   const strokeRef = useRef<XY[] | null>(null);
   const kind: 'gray' | 'cord' = target === 'cord' ? 'cord' : 'gray';
@@ -165,7 +167,8 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
       .finally(() => setBusy(false));
   };
   const revert = () => {
-    if (busy || !confirm(t('annotation.revertAsk'))) return;
+    if (busy) return;
+    setAskRevert(false);
     setBusy(true);
     return del(`/sections/${section.id}/gray`)
       .then(() => { h.reset(start(null, found, section.quarter_turns)); ok(t('annotation.reverted')); onReverted(); }, fail)
@@ -184,7 +187,9 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
   return <Page work title={t('gray.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>
     {edit && <Button kind="main" disabled={busy || open || bad || (!h.dirty && revision > 0)} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <Workspace canvas={
-      <Canvas {...size} image={url(`/sections/${section.id}/image?width=4000&turns=${section.quarter_turns}`)} cursor={(closed && tool === 'points' && target !== 'canal') || !edit ? 'default' : 'crosshair'}
+      <Canvas {...size} image={overviewImageUrl(section.id, size.width, size.height, section.quarter_turns, 4000)}
+        tiles={{ sectionId: section.id, turns: section.quarter_turns }}
+        cursor={(closed && tool === 'points' && target !== 'canal') || !edit ? 'default' : 'crosshair'}
         onDown={down} onMove={move} onUp={up} onCancel={() => { drag.current = null; setDragging(false); cancelStroke(); }} onClick={click}
         onDouble={() => { if (target !== 'canal' && tool === 'points' && !closed && line.length > 2) change((s) => ({ ...s, closed: true })); }}>{(v) => <>
           {myelin && draw('cord', v)}{draw('gray', v)}
@@ -198,8 +203,10 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
         <div className="actions"><Button small disabled={!h.canUndo} onClick={() => { setPick(null); cancelStroke(); h.undo(); }}>{t('tool.undo')}</Button><Button small disabled={!h.canRedo} onClick={() => { setPick(null); cancelStroke(); h.redo(); }}>{t('tool.redo')}</Button>
           {target !== 'canal' && tool === 'points' && closed && line.length > 24 && <Button small onClick={reduce}>{t('gray.simplify')}</Button>}
           {target !== 'canal' && <Button small onClick={() => { setPick(null); cancelStroke(); change(() => ({ ring: [], closed: false })); }}>{t('gray.clear')}</Button>}{found && <Button small onClick={reset}>{t('gray.reset')}</Button>}
-          {revision > 0 && <Button small kind="danger" disabled={busy} onClick={() => void revert()}>{t('annotation.revert')}</Button>}</div></>}
+          {revision > 0 && <Button small kind="danger" disabled={busy} onClick={() => setAskRevert(true)}>{t('annotation.revert')}</Button>}</div></>}
         {!h.now.gray.closed && h.now.gray.ring.length > 0 && <p className="warning">{t('gray.open')}</p>}{bad && <p className="problem">{t('gray.cross')}</p>}
         <Versions<Saved> section={section.id} kind="gray" current={revision} onPick={(v) => { setPick(null); cancelStroke(); if (v.quarter_turns !== section.quarter_turns) fail(new Error(t('gray.otherTurn'))); else h.set(() => start(v, found, section.quarter_turns)); }} />
-    </Workspace></Page>;
+    </Workspace>
+    {askRevert && <ConfirmDialog title={t('annotation.revert')} message={t('annotation.revertAsk')} confirmLabel={t('annotation.revert')} danger busy={busy} onCancel={() => setAskRevert(false)} onConfirm={() => void revert()} />}
+    </Page>;
 }

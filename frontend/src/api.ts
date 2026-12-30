@@ -18,7 +18,7 @@ function explain(detail: unknown, fallback: string): string {
   return fallback;
 }
 
-export async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function rawFetch(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   let res: Response;
   const form = body instanceof FormData;
   try {
@@ -37,12 +37,19 @@ export async function call<T>(method: string, path: string, body?: unknown, sign
     if (res.status === 401 && !path.startsWith('/auth/')) onUnauthorized.forEach((f) => f());
     throw new ApiError(res.status, explain((data as { detail?: unknown }).detail, res.statusText));
   }
+  return res;
+}
+
+export async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await rawFetch(method, path, body, signal);
   if (method !== 'GET' && !path.includes('/archive?preview=true')) announce(path);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
 export const get = <T,>(path: string, signal?: AbortSignal) => call<T>('GET', path, undefined, signal);
+export const getText = async (path: string, signal?: AbortSignal) => (await rawFetch('GET', path, undefined, signal)).text();
+export const getBlob = async (path: string, signal?: AbortSignal) => (await rawFetch('GET', path, undefined, signal)).blob();
 export const post = <T,>(path: string, body: unknown = {}, signal?: AbortSignal) => call<T>('POST', path, body, signal);
 export const put = <T,>(path: string, body: unknown) => call<T>('PUT', path, body);
 export const patch = <T,>(path: string, body: unknown) => call<T>('PATCH', path, body);
@@ -86,6 +93,7 @@ export interface SectionResearch {
   status: 'review' | 'research_only' | 'refused' | 'unavailable';
   segment?: string | null; region?: 'C' | 'T' | 'L' | 'S' | 'Co' | null;
   baseline?: string | null; alternative?: string | null; reasons: string[]; message: string;
+  interval?: [string, string] | null; mass_within_1?: number; entropy?: number; probs?: Record<string, number>;
   contour?: string; donor?: string; regional?: string; profile?: string;
   region_weights?: Record<string, number>; local_changes?: string[];
   mass_within_1_baseline?: number;
@@ -135,7 +143,8 @@ export interface AtlasRow {
   id: string; segment: string; part: 'R' | 'M' | 'C'; gray_mm2: number; edited: boolean; status: string; reviewed: boolean; author: string | null; updated_at: number | null; revision: number; doubt: string | null;
 }
 export interface AtlasPosition {
-  id: string; segment: string; part: 'R' | 'M' | 'C'; outline: XY[]; lines: XY[][]; virtual: XY[][]; labels: [string, number, number][]; regions: Region[];
+  id: string; segment: string; part: 'R' | 'M' | 'C'; plate_width?: number; plate_height?: number;
+  outline: XY[]; lines: XY[][]; virtual: XY[][]; labels: [string, number, number][]; regions: Region[];
   status: string; reviewed: boolean; author: string | null; updated_at: number | null; revision: number; edited: boolean; doubt: string | null; names: RegionName[]; problems?: string[];
 }
 export interface CheckRow { name: string; value: unknown; low: number | null; high: number | null; ok: boolean | null }

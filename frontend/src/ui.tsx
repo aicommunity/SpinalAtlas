@@ -44,6 +44,17 @@ export function Dialog({ title, onClose, children, actions }: { title: string; o
   </dialog>;
 }
 
+/** Неблокирующее доступное окно подтверждения вместо window.confirm(). */
+export function ConfirmDialog({ title, message, confirmLabel, danger, busy, onConfirm, onCancel }: {
+  title: string; message: string; confirmLabel?: string; danger?: boolean; busy?: boolean; onConfirm: () => void; onCancel: () => void;
+}) {
+  const t = useT();
+  return <Dialog title={title} onClose={onCancel} actions={<>
+    <Button disabled={busy} onClick={onCancel}>{t('cancel')}</Button>
+    <Button kind={danger ? 'danger' : 'main'} disabled={busy} onClick={onConfirm}>{confirmLabel ?? t('yes')}</Button>
+  </>}><p>{message}</p></Dialog>;
+}
+
 type Notice = { id: number; text: string; bad: boolean };
 const Notices = createContext<{ ok: (s: string) => void; fail: (e: unknown) => void }>({ ok: () => {}, fail: () => {} });
 export const useNotice = () => useContext(Notices);
@@ -103,7 +114,12 @@ export function useLoad<R>(load: (signal: AbortSignal) => Promise<R>, deps: unkn
 
 export function Loaded<R>({ state, children }: { state: { data?: R; error?: unknown }; children: (r: R) => ReactNode }) {
   const t = useT();
-  if (state.data !== undefined) return <>{children(state.data)}</>;
+  if (state.data !== undefined) {
+    return <>
+      {state.error ? <p className="warning poll-offline" role="status">{t('app.pollOffline', { error: errorText(state.error, t('app.offline')) })}</p> : null}
+      {children(state.data)}
+    </>;
+  }
   if (state.error) return <p className="problem">{errorText(state.error, t('app.offline'))}</p>;
   return <p className="hint">{t('app.loading')}</p>;
 }
