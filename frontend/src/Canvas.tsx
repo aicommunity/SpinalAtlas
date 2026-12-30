@@ -11,23 +11,25 @@ export interface Pointer { at: XY; k: number; event: RPointer<SVGSVGElement> }
 interface Props {
   width: number; height: number; image: string; children?: (view: View) => ReactNode; cursor?: string;
   /** Возвращает true, если нажатие занято инструментом; иначе снимок двигается. */
-  onDown?: (p: Pointer) => boolean; onMove?: (p: Pointer) => void; onUp?: (p: Pointer) => void;
+  onDown?: (p: Pointer) => boolean; onMove?: (p: Pointer) => void; onUp?: (p: Pointer) => void; onCancel?: () => void;
   onClick?: (p: Pointer) => void; onDouble?: (p: Pointer) => void; focus?: { x: number; y: number; w: number; h: number };
   /** Насколько виден сам снимок: 1 — полностью, 0 — только разметка. */
   photo?: number;
 }
 
 /** Снимок с масштабом и перемещением; поверх него в тех же координатах рисуется разметка. */
-export function Canvas({ width, height, image, children, cursor, onDown, onMove, onUp, onClick, onDouble, focus, photo = 1 }: Props) {
+export function Canvas({ width, height, image, children, cursor, onDown, onMove, onUp, onCancel, onClick, onDouble, focus, photo = 1 }: Props) {
   const t = useT();
   const ref = useRef<SVGSVGElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
+  const [panKey, setPanKey] = useState(false);
   const now = useRef(view); now.current = view;
+  const space = useRef(false);
   const { fail } = useNotice();
   const panel = usePanel();
   const place = useLocation(), href = useHref(place.pathname + place.search);
   const seen = useRef({ width: 0, height: 0, whole: true }); // whole — снимок показан целиком, и при смене размера окна таким и останется
-  const press = useRef<{ start: XY; view: View; mode: 'pan' | 'tool'; moved: boolean } | null>(null);
+  const press = useRef<{ start: XY; view: View; mode: 'pan' | 'tool'; moved: boolean; pointerId: number; panLock: boolean } | null>(null);
 
   const show = () => {
     const box = ref.current!.getBoundingClientRect();
@@ -60,33 +62,53 @@ export function Canvas({ width, height, image, children, cursor, onDown, onMove,
     return () => el.removeEventListener('wheel', wheel);
   }, []);
 
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat || (e.target as HTMLElement)?.closest('input,select,textarea,button,a,dialog')) return;
+      e.preventDefault(); space.current = true; setPanKey(true);
+    };
+    const up = (e: KeyboardEvent) => { if (e.code === 'Space') { space.current = false; setPanKey(false); } };
+    const blur = () => { space.current = false; setPanKey(false); };
+    addEventListener('keydown', down); addEventListener('keyup', up); addEventListener('blur', blur);
+    return () => { removeEventListener('keydown', down); removeEventListener('keyup', up); removeEventListener('blur', blur); };
+  }, []);
+
   const local = (e: RPointer<SVGSVGElement>): XY => { const b = ref.current!.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
   const pointer = (e: RPointer<SVGSVGElement>): Pointer => { const [x, y] = local(e), v = now.current; return { at: [(x - v.x) / v.k, (y - v.y) / v.k], k: v.k, event: e }; };
   const by = (f: number) => { seen.current.whole = false; const b = ref.current!.getBoundingClientRect(); setView((v) => zoomAt(v, [b.width / 2, b.height / 2], f)); };
 
   return <div className="canvas">
-    <svg ref={ref} style={{ cursor: cursor ?? 'grab' }} tabIndex={0} role="application"
+    <svg ref={ref} style={{ cursor: panKey ? 'grab' : cursor ?? 'grab' }} tabIndex={0} role="application"
       onPointerDown={(e) => {
-        if (e.button === 2) return;
+        if (e.button === 2 || e.isPrimary === false) return;
+        if (e.button === 1) e.preventDefault();
         ref.current!.setPointerCapture?.(e.pointerId); ref.current!.focus({ preventScroll: true });
-        const tool = e.button === 0 && (onDown?.(pointer(e)) ?? false);
-        press.current = { start: local(e), view: now.current, mode: tool ? 'tool' : 'pan', moved: false };
+        const panLock = space.current || e.button === 1;
+        const tool = !panLock && e.button === 0 && (onDown?.(pointer(e)) ?? false);
+        press.current = { start: local(e), view: now.current, mode: tool ? 'tool' : 'pan', moved: false, pointerId: e.pointerId, panLock };
       }}
       onPointerMove={(e) => {
         const p = press.current, at = local(e);
         if (p) {
+          if (p.pointerId !== e.pointerId) return;
           if (!p.moved && Math.hypot(at[0] - p.start[0], at[1] - p.start[1]) > 4) p.moved = true;
           if (p.mode === 'pan' && p.moved) { seen.current.whole = false; setView({ ...p.view, x: p.view.x + at[0] - p.start[0], y: p.view.y + at[1] - p.start[1] }); }
         }
         if (!p || p.mode === 'tool') onMove?.(pointer(e));
       }}
       onPointerUp={(e) => {
-        const p = press.current; press.current = null;
-        if (!p) return;
-        onUp?.(pointer(e));
-        if (!p.moved && e.button === 0) onClick?.(pointer(e));
+        const p = press.current;
+        if (!p || p.pointerId !== e.pointerId) return;
+        press.current = null;
+        if (p.mode === 'tool') onUp?.(pointer(e));
+        if (!p.moved && !p.panLock && e.button === 0) onClick?.(pointer(e));
       }}
-      onPointerCancel={() => { press.current = null; }}
+      onPointerCancel={(e) => {
+        const p = press.current;
+        if (!p || p.pointerId !== e.pointerId) return;
+        press.current = null;
+        if (p.mode === 'tool') { if (onCancel) onCancel(); else onUp?.(pointer(e)); }
+      }}
       onDoubleClick={(e) => onDouble?.(pointer(e as unknown as RPointer<SVGSVGElement>))}>
       <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
         <image href={image} width={width} height={height} preserveAspectRatio="none" opacity={photo} style={{ imageRendering: view.k > 3 ? 'pixelated' : 'auto' }} />

@@ -56,6 +56,7 @@ function Editor({ kind, section, saved, revision: first, found }: { kind: Kind; 
   const [revision, setRevision] = useState(first);
   const [box, setBox] = useState<Area>();
   const [table, setTable] = useState<Table>();
+  const [busy, setBusy] = useState(false);
   const begin = useRef<XY | null>(null);
   const back = useSearchParams()[0].get('result');
   const { points, areas } = h.now, near = areas.find((a) => a.name === area);
@@ -92,13 +93,19 @@ function Editor({ kind, section, saved, revision: first, found }: { kind: Kind; 
       if (!points.length || confirm(t('points.fromJobAsk', { n: rows.length }))) h.set((s) => ({ ...s, points: rows }));
     } catch (e) { fail(e); }
   };
-  const save = () => put<Saved>(`/sections/${section.id}/${kind}`, { points, areas: control ? areas : [], base: revision }).then((r) => { setRevision(r.revision); h.reset(h.now); ok(t('saved')); }, fail);
+  const save = () => {
+    if (busy) return;
+    setBusy(true);
+    return put<Saved>(`/sections/${section.id}/${kind}`, { points, areas: control ? areas : [], base: revision })
+      .then((r) => { setRevision(r.revision); h.reset(h.now); ok(t('saved')); }, fail)
+      .finally(() => setBusy(false));
+  };
   const score = useLoad((s) => (control && revision + (saved ? 1 : 0) > 0 ? get<Score>(`/sections/${section.id}/score`, s).catch((e) => errorText(e, t('app.offline'))) : Promise.resolve(null)), [kind, revision]);
   const got = typeof score.data === 'object' ? score.data : null;
   const n = points.filter((p) => p.sure).length;
   useProject(section.project, section.project_name);
   const trail = [...useProjectTrail(section.project, section.project_name), [section.name, `/sections/${section.id}`] as [string, string]];
-  return <Page work title={t(control ? 'control.title' : 'points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>{edit && <Button kind="main" disabled={!h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
+  return <Page work title={t(control ? 'control.title' : 'points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>{edit && <Button kind="main" disabled={busy || !h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <Workspace canvas={
       <Canvas width={section.width} height={section.height} image={url(`/sections/${section.id}/image?width=6000`)} cursor={edit ? 'crosshair' : 'default'} onDown={down} onMove={move} onUp={up} onClick={click} focus={near && { x: near.x, y: near.y, w: near.width, h: near.height }}>
         {(v) => <>{[...areas, ...(box ? [box] : [])].map((a) => <g key={a.name} className="area"><rect x={a.x} y={a.y} width={a.width} height={a.height} /><text x={a.x} y={a.y - 6 / v.k} fontSize={14 / v.k}>{a.name}</text></g>)}<Dots points={points} k={v.k} />

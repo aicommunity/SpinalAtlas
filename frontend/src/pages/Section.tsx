@@ -13,7 +13,7 @@ import { AgeChoice, known } from './Age';
 import { Limits, type Range } from './Limits';
 import { Workspace } from '../Workspace';
 import { turned } from './Gray';
-import { ResearchEstimate, shapeOf, sideOf, staleText } from './Result';
+import { readMapFill, ResearchEstimate, shapeOf, sideOf, staleText, writeMapFill } from './Result';
 import { MetaFields } from './Upload';
 
 const meta = ({ name, project, stain, um_per_px, segment, quarter_turns, note }: Section): SectionMeta => ({ name, project, stain, um_per_px, segment, quarter_turns, note });
@@ -66,12 +66,12 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
 }
 
 /** Снимок среза во всё доступное место; если карта уже есть, пластины видны поверх. Приближать и двигать — как на странице карты. */
-function Picture({ section, map }: { section: Section; map?: ResultMap | null }) {
+function Picture({ section, map, showFill }: { section: Section; map?: ResultMap | null; showFill: boolean }) {
   const color = useMemo(() => Object.fromEntries((map?.names ?? []).map((n) => [n.name, n.color])), [map]);
   const shapes = useMemo(() => (map?.candidates.length && !map.level.refused ? (map.regions[map.candidates[0].id] ?? []) : []).map((r) => ({ ...r, d: shapeOf(r.rings), side: sideOf(r.rings) })), [map]);
   const turns = map?.quarter_turns ?? section.quarter_turns, size = map ? { width: map.width, height: map.height } : turned(section);
   return <Canvas {...size} image={url(`/sections/${section.id}/image?width=4000&turns=${turns}`)}>{(v) => <>
-    {shapes.map((r, i) => <path key={i} d={r.d} style={{ fill: color[r.name] }} fillOpacity={0.45} fillRule="evenodd" className="border" />)}
+    {shapes.map((r, i) => <path key={i} d={r.d} style={{ fill: showFill ? color[r.name] : 'none' }} fillOpacity={0.45} fillRule="evenodd" className="border" />)}
     {shapes.map((r, i) => r.side * v.k > 15 && <text key={i} x={r.at[0]} y={r.at[1]} fontSize={13 / v.k} className="region-name">{r.name}</text>)}</>}</Canvas>;
 }
 
@@ -103,19 +103,27 @@ export function SectionPage() {
   const jobs = useLoad((s) => get<Job[]>(`/jobs?section=${id}`, s), [id], (r) => (r.some((j) => ['waiting', 'queued', 'running'].includes(j.state)) ? 1500 : 10000));
   const [open, setOpen] = useState<'edit' | 'process' | ''>('');
   const [draft, setDraft] = useState<SectionMeta>();
+  const [showMap, setShowMap] = useState(() => localStorage.getItem('spinalatlas.sectionMap') !== '0');
+  const [showFill, setShowFill] = useState(readMapFill);
   const projects = useLoad((s) => get<Project[]>('/projects', s), []);
   useProject(section.data?.project, section.data?.project_name);
   const trail = useProjectTrail(section.data?.project, section.data?.project_name);
   const last = jobs.data?.find((j) => j.state === 'done' && j.type.startsWith('section.') && !j.extra.repeat_of);
   const map = useLoad((s) => (last ? get<ResultMap>(`/jobs/${last.id}/map`, s) : Promise.resolve(null)), [last?.id]);
   const inputs = useLoad((s) => (last ? get<Inputs>(`/jobs/${last.id}/inputs`, s) : Promise.resolve(null)), [last?.id, section.data?.quarter_turns, section.data?.um_per_px]);
+  const shownMap = last && inputs.data?.stale?.length === 0 ? map.data : null;
+  const hasRegions = !!shownMap && !shownMap.level.refused && shownMap.candidates.length > 0;
   return <Loaded state={section}>{(s) => <Page work title={s.name} trail={trail} actions={<>{last && <Link className="btn btn-main" to={`/jobs/${last.id}`}>{t('section.openMap')}</Link>}{can('researcher') && <>
       <Button onClick={() => { setDraft(meta(s)); setOpen('edit'); }}>{t('section.edit')}</Button>
       <Button kind={last ? 'plain' : 'main'} onClick={() => setOpen('process')}>{t('section.process')}</Button></>}</>}>
     <Steps s={s} jobs={jobs.data} last={last} />
     {inputs.data?.stale && inputs.data.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.data.stale) })}</p>}
     {last && map.data?.level.refused && <p className="warning">{map.data.reason ?? t('result.notMapped')}</p>}
-    <Workspace kind="whole" canvas={<Picture section={s} map={last && inputs.data?.stale?.length === 0 ? map.data : null} />}>
+    <Workspace kind="whole" canvas={<Picture section={s} map={showMap ? shownMap : null} showFill={showFill} />}>
+        {hasRegions && <fieldset className="layers"><legend>{t('result.layers')}</legend>
+          <label className="check"><input type="checkbox" checked={showMap} onChange={(e) => { const v = e.target.checked; localStorage.setItem('spinalatlas.sectionMap', v ? '1' : '0'); setShowMap(v); }} /> {t('section.showMap')}</label>
+          {showMap && <label className="check"><input type="checkbox" checked={showFill} onChange={(e) => { const v = e.target.checked; writeMapFill(v); setShowFill(v); }} /> {t('result.fill')}</label>}
+        </fieldset>}
         <dl className="facts">
           <dt>{t('section.stain')}</dt><dd>{t(`stain.${s.stain}` as Key)}</dd>
           <dt>{t('section.segment')}</dt><dd>{s.segment || t('unknown')}</dd>

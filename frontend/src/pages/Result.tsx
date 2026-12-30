@@ -34,13 +34,17 @@ export function MiniMap({ map, section }: { map: ResultMap; section: Section }) 
     {regions.map((r, i) => { const [x, y] = r.at; return sideOf(r.rings) > size && <text key={i} x={x} y={y} fontSize={size} strokeWidth={size / 5} className="region-name">{r.name}</text>; })}</svg>;
 }
 
+export const MAP_FILL_KEY = 'spinalatlas.mapFill';
+export const readMapFill = () => localStorage.getItem(MAP_FILL_KEY) !== '0';
+export const writeMapFill = (v: boolean) => localStorage.setItem(MAP_FILL_KEY, v ? '1' : '0');
+
 type Spot = { kind: 'cell'; i: number } | { kind: 'place'; at: XY };
 
 /** Результат на самом снимке: слои, варианты уровня, сведения о месте и клетке, линейка. */
 export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap; section: Section }) {
   const t = useT();
   const [variant, setVariant] = useState(map.candidates[0].id);
-  const [layers, setLayers] = useState({ contour: true, fill: true, lines: true, names: true, doubt: map.doubt, cells: true });
+  const [layers, setLayers] = useState(() => ({ contour: true, fill: readMapFill(), lines: true, names: true, doubt: map.doubt, cells: true }));
   const [photo, setPhoto] = useState(100);
   const [spot, setSpot] = useState<Spot>();
   const [ruler, setRuler] = useState(false);
@@ -57,7 +61,7 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
     setSpot(best >= 0 ? { kind: 'cell', i: best } : { kind: 'place', at: p.at });
   };
   const length = line.length === 2 ? dist(line[0], line[1]) : 0;
-  const layer = (k: keyof typeof layers, key: Key, show = true) => show && <label className="check"><input type="checkbox" checked={layers[k]} onChange={(e) => setLayers({ ...layers, [k]: e.target.checked })} /> {t(key)}</label>;
+  const layer = (k: keyof typeof layers, key: Key, show = true) => show && <label className="check"><input type="checkbox" checked={layers[k]} onChange={(e) => { const v = e.target.checked; if (k === 'fill') writeMapFill(v); setLayers({ ...layers, [k]: v }); }} /> {t(key)}</label>;
   return <Workspace kind="result" canvas={
     <Canvas width={map.width} height={map.height} image={url(`/sections/${section.id}/image?width=4000&turns=${map.quarter_turns}`)} photo={photo / 100} cursor={ruler ? 'crosshair' : 'default'} onClick={click}>{(v) => <>
       {layers.fill && shapes.map((r, i) => <path key={i} d={r.d} fill={name[r.name]?.color} fillOpacity={known.pools ? 0.15 : 0.45} fillRule="evenodd" />)}

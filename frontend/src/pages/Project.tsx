@@ -1,5 +1,5 @@
-import { Fragment, useState, type ReactNode } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { del, get, post, put, url, type Counts, type FullProject, type ProjectMeta, type Section, type Work } from '../api';
 import { ExportDialog } from '../Archive';
 import { useProject, useProjectTrail } from '../here';
@@ -18,6 +18,7 @@ const isNew = (s: Row) => !!s.work && !s.work.done && !s.work.open;
 const refused = (s: Row) => !!s.work?.done?.result?.refused;
 const isStale = (s: Row) => !!s.work?.done?.stale?.length;
 const FILTERS: Record<Filter, (s: Row) => boolean> = { all: () => true, noStain: (s) => !s.stain, new: isNew, refused, stale: isStale, done: (s) => !!s.work?.done, accept: (s) => !!s.work?.done && !s.conclusion, spoiled: (s) => !!s.conclusion?.stale?.length };
+const FILTER_NAMES: [Filter, Key][] = [['all', 'list.all'], ['new', 'list.new'], ['done', 'list.done'], ['refused', 'list.refused'], ['stale', 'list.stale'], ['noStain', 'list.noStain'], ['accept', 'list.accept'], ['spoiled', 'list.spoiled']];
 
 const useFull = (id: string) => useLoad((s) => get<FullProject>(`/projects/${id}`, s), [id], (p) => (p.counts.open ? 2000 : 15000));
 
@@ -73,6 +74,23 @@ function Next({ p, reload, onEdit }: { p: FullProject; reload: () => void; onEdi
   </ul>{batch.dialog}{adding && <Upload project={p} onClose={() => setAdding(false)} onDone={reload} />}</section>;
 }
 
+function Tiles({ rows }: { rows: Row[] }) {
+  const t = useT();
+  return <div className="tiles">{rows.map((s) => <Link key={s.id} to={`/sections/${s.id}`} className="tile">
+    <img src={url(`/sections/${s.id}/image?width=720&turns=${s.quarter_turns}`)} alt="" loading="lazy" />
+    <strong>{s.name}</strong><span className="tile-line">{t(`stain.${s.stain}` as Key)} <WorkMark work={s.work} />{s.conclusion && <span className="mark mark-done">{t('list.accepted', { level: s.conclusion.level })}</span>}</span></Link>)}</div>;
+}
+
+function SectionList({ sections, filter, onFilter, text, onText, showControls }: { sections: Row[]; filter: Filter; onFilter: (f: Filter) => void; text: string; onText: (v: string) => void; showControls: boolean }) {
+  const t = useT();
+  const rows = sections.filter(FILTERS[filter]).filter((s) => `${s.name} ${s.note} ${s.original_name}`.toLowerCase().includes(text.trim().toLowerCase()));
+  return <>
+    {showControls && <div className="filters"><input type="search" value={text} aria-label={t('list.search')} placeholder={t('list.search')} onChange={(e) => onText(e.target.value)} />
+      <div className="tabs" role="group">{FILTER_NAMES.map(([k, name]) => { const n = sections.filter(FILTERS[k]).length; return (k === 'all' || n > 0) && <Button key={k} small kind={filter === k ? 'main' : 'plain'} aria-pressed={filter === k} onClick={() => onFilter(k)}>{t(name)} {n}</Button>; })}</div></div>}
+    {rows.length ? <Tiles rows={rows} /> : <p className="empty">{t('list.nothing')}</p>}
+  </>;
+}
+
 export function ProjectPage() {
   const { pid = '' } = useParams();
   const t = useT();
@@ -82,18 +100,24 @@ export function ProjectPage() {
   const state = useFull(pid);
   const [draft, setDraft] = useState<ProjectMeta>();
   const [saving, setSaving] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [filter, setFilter] = useState<Filter>('all');
+  const [text, setText] = useState('');
+  useEffect(() => { setFilter('all'); setText(''); }, [pid]);
   useProject(state.data?.id, state.data?.name);
   const trail = useProjectTrail();
   return <Loaded state={state}>{(p) => {
     const facts = ([['project.animal', p.animal], ['project.species', p.species], ['project.group', p.group], ['project.sex', p.sex && t(`project.sex.${p.sex}` as Key)], ['project.age_group', [p.age_group && t(`age.${p.age_group}` as Key), p.age].filter(Boolean).join(', ')], ['project.protocol', p.protocol],
       ['section.stain', p.stain && t(`stain.${p.stain}` as Key)], ['section.scale', p.um_per_px ? num(p.um_per_px, 3) : '']] as [Key, string][]).filter(([, v]) => v);
     const meta = ({ name, animal, species, group, sex, age_group, age, protocol, note, stain, um_per_px, quarter_turns }: FullProject): ProjectMeta => ({ name, animal, species, group, sex, age_group, age, protocol, note, stain, um_per_px, quarter_turns });
-    return <Page title={p.name} trail={trail} actions={<><Button onClick={() => setSaving(true)}>{t('archive.exportShort')}</Button>{can('researcher') && <Button onClick={() => setDraft(meta(p))}>{t('project.edit')}</Button>}</>}>
+    return <Page wide title={p.name} trail={trail} actions={<>{can('researcher') && p.sections.length > 0 && <Button kind="main" onClick={() => setAdding(true)}>{t('section.upload')}</Button>}<Button onClick={() => setSaving(true)}>{t('archive.exportShort')}</Button>{can('researcher') && <Button onClick={() => setDraft(meta(p))}>{t('project.edit')}</Button>}</>}>
       {saving && <ExportDialog project={p.id} name={p.name} onClose={() => setSaving(false)} />}
+      {adding && <Upload project={p} onClose={() => setAdding(false)} onDone={state.reload} />}
       <Path c={p.counts} />
       <Next p={p} reload={state.reload} onEdit={() => setDraft(meta(p))} />
-      {p.sections.length > 0 && <><h2>{t('nav.sections')} <Link className="aside-link" to={`/projects/${p.id}/sections`}>{t('list.all')}</Link></h2><Tiles rows={p.sections.slice(0, 4)} /></>}
       <h2>{t('project.about')}</h2>{facts.length ? <dl className="facts">{facts.map(([k, v]) => <Fragment key={k}><dt>{t(k)}</dt><dd>{v}</dd></Fragment>)}</dl> : <p className="hint">{t('project.noFacts')}</p>}{p.note && <p className="note">{p.note}</p>}
+      {p.sections.length > 0 && <><h2>{t('nav.sections')} <span className="hint">({p.sections.length})</span></h2>
+        <SectionList sections={p.sections} filter={filter} onFilter={setFilter} text={text} onText={setText} showControls={p.sections.length > 1 || filter !== 'all' || !!text} /></>}
       {draft && <Dialog title={t('project.edit')} onClose={() => setDraft(undefined)} actions={<>
         <Button kind="danger" onClick={() => { if (confirm(t('project.deleteAsk', { name: p.name }))) del(`/projects/${p.id}`).then(() => go('/projects'), fail); }}>{t('delete')}</Button><span className="grow" />
         <Button onClick={() => setDraft(undefined)}>{t('cancel')}</Button>
@@ -103,33 +127,21 @@ export function ProjectPage() {
   }}</Loaded>;
 }
 
-function Tiles({ rows }: { rows: Row[] }) {
-  const t = useT();
-  return <div className="tiles">{rows.map((s) => <Link key={s.id} to={`/sections/${s.id}`} className="tile">
-    <img src={url(`/sections/${s.id}/image?width=720&turns=${s.quarter_turns}`)} alt="" loading="lazy" />
-    <strong>{s.name}</strong><span className="tile-line">{t(`stain.${s.stain}` as Key)} <WorkMark work={s.work} />{s.conclusion && <span className="mark mark-done">{t('list.accepted', { level: s.conclusion.level })}</span>}</span></Link>)}</div>;
-}
-
 export function ProjectSectionsPage() {
   const { pid = '' } = useParams();
+  const [search] = useSearchParams();
   const t = useT();
   const { can } = useSession();
   const state = useFull(pid);
-  const start = new URLSearchParams(location.search).get('show') as Filter | null;
-  const [filter, setFilter] = useState<Filter>(start && start in FILTERS ? start : 'all');
+  const shown = search.get('show') as Filter | null;
+  const [filter, setFilter] = useState<Filter>(shown && shown in FILTERS ? shown : 'all');
   const [text, setText] = useState('');
   const [adding, setAdding] = useState(false);
+  useEffect(() => { setFilter(shown && shown in FILTERS ? shown : 'all'); }, [shown, pid]);
   useProject(state.data?.id, state.data?.name);
   const trail = useProjectTrail(state.data?.id, state.data?.name);
-  return <Loaded state={state}>{(p) => {
-    const rows = p.sections.filter(FILTERS[filter]).filter((s) => `${s.name} ${s.note} ${s.original_name}`.toLowerCase().includes(text.trim().toLowerCase()));
-    const names: [Filter, Key][] = [['all', 'list.all'], ['new', 'list.new'], ['done', 'list.done'], ['refused', 'list.refused'], ['stale', 'list.stale'], ['noStain', 'list.noStain'], ['accept', 'list.accept'], ['spoiled', 'list.spoiled']];
-    return <Page wide title={t('nav.sections')} trail={trail} actions={can('researcher') && <Button kind="main" onClick={() => setAdding(true)}>{t('section.upload')}</Button>}>
-      {p.sections.length === 0 ? <p className="empty">{t('section.empty')}</p> : <>
-        <div className="filters"><input type="search" value={text} aria-label={t('list.search')} placeholder={t('list.search')} onChange={(e) => setText(e.target.value)} />
-          <div className="tabs" role="group">{names.map(([k, name]) => { const n = p.sections.filter(FILTERS[k]).length; return (k === 'all' || n > 0) && <Button key={k} small kind={filter === k ? 'main' : 'plain'} aria-pressed={filter === k} onClick={() => setFilter(k)}>{t(name)} {n}</Button>; })}</div></div>
-        {rows.length ? <Tiles rows={rows} /> : <p className="empty">{t('list.nothing')}</p>}</>}
-      {adding && <Upload project={p} onClose={() => setAdding(false)} onDone={state.reload} />}
-    </Page>;
-  }}</Loaded>;
+  return <Loaded state={state}>{(p) => <Page wide title={t('nav.sections')} trail={trail} actions={can('researcher') && <Button kind="main" onClick={() => setAdding(true)}>{t('section.upload')}</Button>}>
+    {p.sections.length === 0 ? <p className="empty">{t('section.empty')}</p> : <SectionList sections={p.sections} filter={filter} onFilter={setFilter} text={text} onText={setText} showControls />}
+    {adding && <Upload project={p} onClose={() => setAdding(false)} onDone={state.reload} />}
+  </Page>}</Loaded>;
 }
