@@ -28,19 +28,31 @@ def _stale(st, s: dict, edits: dict) -> list | None:
         return None
 
 
-def _sections(request: Request, work: dict | None) -> list[dict]:
+def _sections(request: Request, work: dict | None, project: str | None = None) -> list[dict]:
     st = request.app.state
-    animal, edits, out = {p["id"]: p["animal"] for p in st.projects.all()}, st.results.edits(), []
-    for s in st.sections.all():
+    if project is not None:
+        p = st.projects.get(project)
+        animal = {project: p["animal"]}
+        items = st.sections.by_project(project)
+    else:
+        animal = {p["id"]: p["animal"] for p in st.projects.all()}
+        items = st.sections.all()
+    edits, out = st.results.edits(), []
+    for s in items:
         w = None if work is None else work.get(s["id"], {"done": None, "open": 0, "failed": None})
+        done_id = None
+        done_stale = None
         if w and w["done"] and not st.results.matches(w["done"]["id"], s):
-            w["done"] = None
+            w = {**w, "done": None}
         if w and w["done"]:
-            w["done"]["stale"] = st.results.stale(w["done"]["id"], s, edits)
+            done_id = w["done"]["id"]
+            done_stale = st.results.stale(done_id, s, edits)
+            w = {**w, "done": {**w["done"], "stale": done_stale}}
         if s["conclusion"]:
             c = s["conclusion"]
-            why = st.results.exclusion(c["job"], s, c.get("level"), edits)
-            s = {**s, "conclusion": {**c, "stale": _stale(st, s, edits), "excluded": why}}
+            c_stale = done_stale if done_id and c["job"] == done_id else _stale(st, s, edits)
+            why = st.results.exclusion(c["job"], s, c.get("level"), edits, stale=c_stale)
+            s = {**s, "conclusion": {**c, "stale": c_stale, "excluded": why}}
         out.append({**s, "animal": animal.get(s["project"], ""), "work": w})
     return out
 
@@ -65,7 +77,7 @@ def add(request: Request, meta: ProjectMeta, user: dict = Depends(researcher)):
 @router.get("/projects/{pid}", dependencies=[Depends(observer)])
 async def project(request: Request, pid: str):
     p = request.app.state.projects.get(pid)
-    rows = [s for s in await run_in_threadpool(_sections, request, await _work(request)) if s["project"] == pid]
+    rows = await run_in_threadpool(_sections, request, await _work(request), pid)
     return {**p, "counts": _count(rows), "sections": rows}
 
 

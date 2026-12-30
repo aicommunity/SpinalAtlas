@@ -105,8 +105,9 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
     setPick(pick.vertex === undefined ? null : { kind: pick.kind, i: pick.i });
   }, [pick, h, edit]);
 
-  /** Двигает точку линии; на срезе вместе с ней — сошедшиеся в этой точке концы других линий. */
-  const shift = (s: Drawing, p: NonNullable<Pick>, vertex: number, to: XY): Drawing => {
+  /** Двигает точку линии в пределах кадра; на срезе вместе с ней — сошедшиеся в этой точке концы других линий. */
+  const shift = (s: Drawing, p: NonNullable<Pick>, vertex: number, rawTo: XY): Drawing => {
+    const to = clamp(rawTo);
     if (p.kind === 'labels') return { ...s, labels: s.labels.map((l, n) => (n === p.i ? [l[0], to[0], to[1]] : l)) };
     const from = s[p.kind][p.i][vertex];
     return { ...s, [p.kind]: s[p.kind].map((l, n) => (n === p.i ? moveVertex(l, vertex, to) : joined ? (l.some((q) => dist(q, from) < 0.02) ? l.map((q) => (dist(q, from) < 0.02 ? to : q)) : l) : l)) };
@@ -188,9 +189,9 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
   const click = (p: Pointer) => {
     if (tool === 'pencil') return;
     if (tool === 'select' || !edit) {
-      if (joined && edit && pick && pick.kind !== 'labels') { // щелчок по выбранной линии вставляет точку
+      if (edit && pick && pick.kind !== 'labels') { // щелчок по выбранной линии вставляет точку (и в атласе, и на срезе)
         const line = d[pick.kind][pick.i], near = line && nearest(line, p.at);
-        if (near && near.d * p.k < 6 && line.every((q) => dist(q, p.at) * p.k >= 9)) { h.set((s) => ({ ...s, [pick.kind]: s[pick.kind].map((l, n) => (n === pick.i ? [...l.slice(0, near.i + 1), near.at, ...l.slice(near.i + 1)] : l)) })); setPick({ ...pick, vertex: near.i + 1 }); return; }
+        if (near && near.d * p.k < 6 && line.every((q) => dist(q, p.at) * p.k >= 9)) { h.set((s) => ({ ...s, [pick.kind]: s[pick.kind].map((l, n) => (n === pick.i ? [...l.slice(0, near.i + 1), clamp(near.at), ...l.slice(near.i + 1)] : l)) })); setPick({ ...pick, vertex: near.i + 1 }); return; }
       }
       const next = find(p);
       setPick(next && pick && next.kind === pick.kind && next.i === pick.i ? pick : next);

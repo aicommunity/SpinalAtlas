@@ -102,22 +102,24 @@ async def get_series(request: Request, pid: str):
     """Порядок срезов и уровни, определённые вместе. Считается сразу, ничего не меняет."""
     st = request.app.state
     project = st.projects.get(pid)
-    mine = {s["id"]: s for s in await run_in_threadpool(_sections, request, await _work(request)) if s["project"] == pid}
+    mine = {s["id"]: s for s in await run_in_threadpool(_sections, request, await _work(request), pid)}
     saved = st.projects.series(pid)
     order = [i for i in saved["order"] if i in mine]
     distance_mm = series_distances(saved, {i: mine[i]["uid"] for i in order})
 
     def compute() -> list[dict]:
         rows, known, usable = [], [], []
+        edits = st.results.edits()
         for i in order:
             s = mine[i]
             # Уровень берётся из последнего расчёта, а не из принятого: заключение человека показано рядом
-            job = s["work"] and s["work"]["done"] and s["work"]["done"]["id"]
+            done = s["work"] and s["work"]["done"]
+            job = done and done["id"]
             r = _result(st, job) if job else None
-            row = {"section": i, "name": s["name"], "stain": s["stain"], "job": job, "accepted": s["conclusion"]["level"] if s["conclusion"] and not s["conclusion"]["excluded"] else None, "stale": bool(s["work"] and s["work"]["done"] and s["work"]["done"].get("stale")),
+            row = {"section": i, "name": s["name"], "stain": s["stain"], "job": job, "accepted": s["conclusion"]["level"] if s["conclusion"] and not s["conclusion"]["excluded"] else None, "stale": bool(done and done.get("stale")),
                    "open": bool(s["work"] and s["work"]["open"]), "refused": bool(r and r["level"]["refused"]), "limit": r and r["level"].get("limit"), "joint": None}
             rows.append(row)
-            reason = st.results.exclusion(job, s) if job else ""
+            reason = st.results.exclusion(job, s, edits=edits, stale=done.get("stale")) if job else ""
             if reason:
                 row["excluded"] = reason
             elif r and r.get("level", {}).get("positions"):
@@ -156,7 +158,7 @@ def put_series(request: Request, pid: str, body: Order, user: dict = Depends(res
             raise HTTPException(422, "расстояния должны возрастать от головы к хвосту с точностью 0,0001 мм")
     # Prevent a concurrent move or replacement between checking membership and binding the UID.
     with st.sections.lock:
-        mine = {s["id"]: s["uid"] for s in st.sections.all() if s["project"] == pid}
+        mine = {s["id"]: s["uid"] for s in st.sections.by_project(pid)}
         if len(set(body.order)) != len(body.order) or set(body.order) - mine.keys():
             raise HTTPException(422, "в порядке должны быть срезы этого проекта, каждый один раз")
         return st.projects.save_series(pid, body.order, user["name"], body.base, distance_mm=distances, uids=mine)
@@ -166,9 +168,9 @@ def _accepted(st, project: dict, excluded: list[dict] | None = None) -> list[dic
     """Принятые результаты проекта в порядке серии; срезы вне серии — после неё, по уровню."""
     order = {i: n + 1 for n, i in enumerate(st.projects.series(project["id"])["order"])}
     edits, out = st.results.edits(), []
-    for s in st.sections.all():
+    for s in st.sections.by_project(project["id"]):
         c = s["conclusion"]
-        if s["project"] != project["id"] or not c:
+        if not c:
             continue
         if reason := st.results.exclusion(c["job"], s, c.get("level"), edits):
             if excluded is not None:
@@ -198,7 +200,7 @@ def get_summary(request: Request, pid: str):
     excluded = []
     rows = _accepted(st, p, excluded)
     seen = {r["region"] for s in rows for r in s["regions"]}
-    return {"rows": rows, "excluded": excluded, "regions": [r for r in ORDER if r in seen], "all": sum(s["project"] == pid for s in st.sections.all()), "metrics": summary.METRICS}
+    return {"rows": rows, "excluded": excluded, "regions": [r for r in ORDER if r in seen], "all": len(st.sections.by_project(pid)), "metrics": summary.METRICS}
 
 
 def _csv(text: str, name: str) -> Response:

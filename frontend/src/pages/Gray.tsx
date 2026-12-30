@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { get, put, url, type Section, type XY } from '../api';
+import { del, get, put, url, type Section, type XY } from '../api';
 import { Canvas, type Pointer } from '../Canvas';
 import { dist, nearest, path, selfCrossing, simplify, strokeLength, trimClosingLoop } from '../geometry';
 import { useProject, useProjectTrail } from '../here';
@@ -34,7 +34,7 @@ export function GrayPage() {
     try { found = await get<Found>(`/sections/${id}/contour`, s); } catch (e) { why = errorText(e, t('app.offline')); }
     return { section, saved, found, why };
   }, [id]);
-  return <Loaded state={state}>{(d) => <Editor key={`${id}.${d.saved?.revision ?? 0}`} {...d} />}</Loaded>;
+  return <Loaded state={state}>{(d) => <Editor key={`${id}.${d.saved?.revision ?? 0}`} {...d} onReverted={state.reload} />}</Loaded>;
 }
 
 function start(saved: Saved | null, found: Found | null, turns: number): Draft {
@@ -42,7 +42,7 @@ function start(saved: Saved | null, found: Found | null, turns: number): Draft {
   return { gray: ring(own?.xy ?? found?.xy), cord: ring(own?.cord ?? found?.cord), canal: own?.canal ?? found?.canal ?? null, own: { gray: !!own, cord: !!own?.cord, canal: !!own?.canal } };
 }
 
-function Editor({ section, saved, found, why }: { section: Section; saved: Saved | null; found: Found | null; why: string }) {
+function Editor({ section, saved, found, why, onReverted }: { section: Section; saved: Saved | null; found: Found | null; why: string; onReverted: () => void }) {
   const t = useT();
   const { can } = useSession();
   const { ok, fail } = useNotice();
@@ -56,12 +56,16 @@ function Editor({ section, saved, found, why }: { section: Section; saved: Saved
   const [pick, setPick] = useState<number | null>(null);
   const [hover, setHover] = useState<XY>();
   const [stroke, setStroke] = useState<XY[] | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const drag = useRef<{ i: number; from: XY; began: boolean } | null>(null);
   const strokeRef = useRef<XY[] | null>(null);
   const kind: 'gray' | 'cord' = target === 'cord' ? 'cord' : 'gray';
   const { ring: line, closed } = h.now[kind];
-  const bad = (['gray', 'cord'] as const).some((k) => h.now[k].closed && h.now[k].ring.length < 1500 && selfCrossing(h.now[k].ring));
+  const bad = useMemo(
+    () => (dragging ? false : (['gray', 'cord'] as const).some((k) => h.now[k].closed && h.now[k].ring.length < 1500 && selfCrossing(h.now[k].ring))),
+    [dragging, h.now],
+  );
   const size = turned(section);
   useLeaveGuard(h.dirty);
   const clamp = (p: XY): XY => [Math.min(size.width, Math.max(0, p[0])), Math.min(size.height, Math.max(0, p[1]))];
@@ -115,11 +119,13 @@ function Editor({ section, saved, found, why }: { section: Section; saved: Saved
     const g = drag.current;
     if (g) {
       if (!g.began && dist(g.from, p.at) * p.k < 3) return;
-      if (!g.began) { h.begin(); g.began = true; }
-      h.live((s) => ({ ...s, [kind]: { ...s[kind], ring: s[kind].ring.map((q, n) => (n === g.i ? p.at : q)) }, own: { ...s.own, [kind]: true } }));
+      if (!g.began) { h.begin(); g.began = true; setDragging(true); }
+      const pt = clamp(p.at);
+      h.live((s) => ({ ...s, [kind]: { ...s[kind], ring: s[kind].ring.map((q, n) => (n === g.i ? pt : q)) }, own: { ...s.own, [kind]: true } }));
     } else if (!closed && target !== 'canal' && tool === 'points') setHover(p.at);
   };
   const up = (p: Pointer) => {
+    if (drag.current?.began) setDragging(false);
     drag.current = null;
     if (!strokeRef.current) return;
     const raw = strokeRef.current;
@@ -158,6 +164,13 @@ function Editor({ section, saved, found, why }: { section: Section; saved: Saved
       .then((r) => { setRevision(r.revision); h.reset({ ...d, own: { ...d.own, gray: true } }); ok(t('saved')); }, fail)
       .finally(() => setBusy(false));
   };
+  const revert = () => {
+    if (busy || !confirm(t('annotation.revertAsk'))) return;
+    setBusy(true);
+    return del(`/sections/${section.id}/gray`)
+      .then(() => { h.reset(start(null, found, section.quarter_turns)); ok(t('annotation.reverted')); onReverted(); }, fail)
+      .finally(() => setBusy(false));
+  };
   useProject(section.project, section.project_name);
   const trail = [...useProjectTrail(section.project, section.project_name), [section.name, `/sections/${section.id}`] as [string, string]];
   const open = !h.now.gray.closed || (h.now.own.cord && !h.now.cord.closed);
@@ -172,7 +185,7 @@ function Editor({ section, saved, found, why }: { section: Section; saved: Saved
     {edit && <Button kind="main" disabled={busy || open || bad || (!h.dirty && revision > 0)} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <Workspace canvas={
       <Canvas {...size} image={url(`/sections/${section.id}/image?width=4000&turns=${section.quarter_turns}`)} cursor={(closed && tool === 'points' && target !== 'canal') || !edit ? 'default' : 'crosshair'}
-        onDown={down} onMove={move} onUp={up} onCancel={() => { drag.current = null; cancelStroke(); }} onClick={click}
+        onDown={down} onMove={move} onUp={up} onCancel={() => { drag.current = null; setDragging(false); cancelStroke(); }} onClick={click}
         onDouble={() => { if (target !== 'canal' && tool === 'points' && !closed && line.length > 2) change((s) => ({ ...s, closed: true })); }}>{(v) => <>
           {myelin && draw('cord', v)}{draw('gray', v)}
           {myelin && h.now.canal && <g className={h.now.own.canal ? 'canal' : 'canal canal-found'} transform={`translate(${h.now.canal[0]},${h.now.canal[1]}) scale(${1 / v.k})`}><circle r={6} /><path d="M-11,0H11M0,-11V11" /></g>}</>}</Canvas>}>
@@ -184,7 +197,8 @@ function Editor({ section, saved, found, why }: { section: Section; saved: Saved
         {edit && <><p className="hint">{t(target === 'canal' ? 'gray.canalHelp' : tool === 'pencil' ? 'gray.pencilHelp' : 'gray.help')}</p>
         <div className="actions"><Button small disabled={!h.canUndo} onClick={() => { setPick(null); cancelStroke(); h.undo(); }}>{t('tool.undo')}</Button><Button small disabled={!h.canRedo} onClick={() => { setPick(null); cancelStroke(); h.redo(); }}>{t('tool.redo')}</Button>
           {target !== 'canal' && tool === 'points' && closed && line.length > 24 && <Button small onClick={reduce}>{t('gray.simplify')}</Button>}
-          {target !== 'canal' && <Button small onClick={() => { setPick(null); cancelStroke(); change(() => ({ ring: [], closed: false })); }}>{t('gray.clear')}</Button>}{found && <Button small onClick={reset}>{t('gray.reset')}</Button>}</div></>}
+          {target !== 'canal' && <Button small onClick={() => { setPick(null); cancelStroke(); change(() => ({ ring: [], closed: false })); }}>{t('gray.clear')}</Button>}{found && <Button small onClick={reset}>{t('gray.reset')}</Button>}
+          {revision > 0 && <Button small kind="danger" disabled={busy} onClick={() => void revert()}>{t('annotation.revert')}</Button>}</div></>}
         {!h.now.gray.closed && h.now.gray.ring.length > 0 && <p className="warning">{t('gray.open')}</p>}{bad && <p className="problem">{t('gray.cross')}</p>}
         <Versions<Saved> section={section.id} kind="gray" current={revision} onPick={(v) => { setPick(null); cancelStroke(); if (v.quarter_turns !== section.quarter_turns) fail(new Error(t('gray.otherTurn'))); else h.set(() => start(v, found, section.quarter_turns)); }} />
     </Workspace></Page>;

@@ -78,3 +78,24 @@ it('показывает конфликты архива до отдельног
   expect((request.mock.calls[1][2] as FormData).get('file')).toBe(file);
   expect(screen.getByRole('link', { name: 'Проект (2)' }).getAttribute('href')).toBe('/projects/a');
 });
+
+it('использует staging_id из preview для inspect и финальной загрузки без повторной отправки файла', async () => {
+  const request = vi.mocked(call);
+  const sid = '0123456789abcdef0123456789abcdef';
+  request.mockResolvedValueOnce({ ...blank, staging_id: sid, conflicts: [conflict] });
+  const done = openArchive();
+  await screen.findByText(/Срез 1/);
+  request.mockResolvedValueOnce({ inspect: { current: { v: 1 }, incoming: { v: 2 } } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сравнить полные записи' }));
+  await screen.findByText(/"v": 1/);
+  const inspectForm = request.mock.calls[1][2] as FormData;
+  expect(inspectForm.get('staging_id')).toBe(sid);
+  expect(inspectForm.get('file')).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: /Взять из архива/ }));
+  request.mockResolvedValueOnce(blank);
+  fireEvent.click(screen.getByRole('button', { name: 'Загрузить' }));
+  await waitFor(() => expect(done).toHaveBeenCalledOnce());
+  const commitForm = request.mock.calls[2][2] as FormData;
+  expect(commitForm.get('staging_id')).toBe(sid);
+  expect(commitForm.get('file')).toBeNull();
+});

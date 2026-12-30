@@ -16,14 +16,15 @@ interface Conflict {
   current_summary?: Revision; incoming_summary?: Revision;
 }
 interface Report {
+  staging_id?: string;
   conflicts?: Conflict[];
   privacy?: { includes_images: boolean; includes_annotations: boolean; includes_logs: boolean; portable_paths: boolean };
   about: string; projects: { id: string; name: string; state: 'new' | 'known' }[]; sections: { id: string; name: string; state: 'new' | 'known'; marks: string[] }[];
   jobs: number; known_jobs: number; atlas: { id: string; state: 'taken' | 'same' | 'older' }[]; notes: string[];
 }
 
-function Review({ item, value, choose, file, busy }: {
-  item: Conflict; value?: Side; choose: (v: Side) => void; file: File; busy: boolean;
+function Review({ item, value, choose, file, stagingId, busy }: {
+  item: Conflict; value?: Side; choose: (v: Side) => void; file: File; stagingId?: string; busy: boolean;
 }) {
   const t = useT();
   const { fail } = useNotice();
@@ -31,7 +32,8 @@ function Review({ item, value, choose, file, busy }: {
   const [loading, setLoading] = useState(false);
   const inspect = async () => {
     const form = new FormData();
-    form.append('file', file);
+    if (stagingId) form.append('staging_id', stagingId);
+    else form.append('file', file);
     setLoading(true);
     try {
       const { inspect } = await call<{ inspect: Record<Side, unknown> }>('POST', '/archive?preview=true&inspect=' + encodeURIComponent(item.key), form);
@@ -86,12 +88,30 @@ export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone:
     if (check) { setFile(input); setPreview(undefined); setChoices({}); setRetry(false); }
     if (!input || busy || (!check && (!preview || pending || legacyMerge))) return;
     setBusy(true);
-    const form = new FormData(); form.append('file', input);
+    const form = new FormData();
+    const useStaging = !check && !!preview?.staging_id;
+    if (useStaging) form.append('staging_id', preview!.staging_id!);
+    else form.append('file', input);
     if (!check && conflicts.length) form.append('resolutions', JSON.stringify(choices));
     try {
       if (check) setPreview(await call<Report>('POST', '/archive?preview=true', form));
       else { setReport(await call<Report>('POST', '/archive', form)); onDone(); }
     } catch (e) {
+      if (useStaging && e instanceof ApiError && e.status === 404) {
+        // Временная копия на сервере истекла — прозрачно повторяем с исходным файлом.
+        const fallback = new FormData();
+        fallback.append('file', input);
+        if (conflicts.length) fallback.append('resolutions', JSON.stringify(choices));
+        try {
+          setReport(await call<Report>('POST', '/archive', fallback));
+          onDone();
+          return;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 409) { setPreview(undefined); setChoices({}); setRetry(true); }
+          fail(err);
+          return;
+        }
+      }
       if (e instanceof ApiError && e.status === 409) { setPreview(undefined); setChoices({}); setRetry(true); }
       fail(e);
     } finally { setBusy(false); }
@@ -120,7 +140,7 @@ export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone:
       {!!conflicts.length && file && <>
         <h3>{t('archive.conflict', { n: pending, total: conflicts.length })}</h3>
         <p>{t('archive.conflictHelp')}</p>
-        {conflicts.map((item) => <Review key={item.key} item={item} file={file} busy={busy} value={choices[item.key]}
+        {conflicts.map((item) => <Review key={item.key} item={item} file={file} stagingId={preview.staging_id} busy={busy} value={choices[item.key]}
           choose={(v) => setChoices((old) => ({ ...old, [item.key]: v }))} />)}
       </>}
     </section>}</Dialog>;
