@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 
 from . import outline, outline_net
+from .segments import BUILTIN
 
 
 def _disk(r: int) -> np.ndarray:
@@ -73,16 +74,16 @@ def _clear(img: np.ndarray, gm: np.ndarray, at: tuple[float, float], wide: float
     return float(spot.sum() / wide ** 2 * 1e4 * (light[spot > 0].mean() - np.median(light[near])) / noise) > 2
 
 
-def _automatic(small: np.ndarray, edge: np.ndarray | None = None) -> dict:
+def _automatic(small: np.ndarray, edge: np.ndarray | None = None, atlas_dir: str = BUILTIN) -> dict:
     """Контуры, которые нашла программа. edge — край среза, если его обвёл человек. Прежний способ остаётся первым: если его ответ похож на бабочку, берётся он."""
     a = _simple(small, edge)
-    j = outline.judge(a["gm"], a["cord"]) if "gm" in a else None
+    j = outline.judge(a["gm"], a["cord"], atlas_dir) if "gm" in a else None
     if outline.good(j) and outline.in_place(a["canal"], j, wide := outline.width(a["cord"])):
         if _clear(small, a["gm"], a["canal"], wide):
             return a
         seen = outline.canal(small, a["gm"], j, wide)
         return a | {"canal": seen or j["canal"], "seen": seen is not None, "doubts": [] if seen else [CANAL_GUESSED]}
-    b = outline.find(small, edge)
+    b = outline.find(small, edge, atlas_dir)
     if b is not None and outline.good(b["judge"]):
         return {"threshold": a["threshold"], "cord": b["cord"], "gm": b["gm"], "canal": b["canal"], "seen": b["seen"], "doubts": [] if b["seen"] else [CANAL_GUESSED]}
     if outline.possible(j):  # не бабочка, но и не клочок: срез лежит боком, порван или обрезан. Канал здесь не угадываем
@@ -93,16 +94,16 @@ def _automatic(small: np.ndarray, edge: np.ndarray | None = None) -> dict:
                                      "Проверьте окраску и поворот. Если снимок верный, обведите серое вещество вручную")
 
 
-def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str) -> dict:
+def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str, atlas_dir: str = BUILTIN) -> dict:
     """Два способа рядом: порогами яркости и сетью. first — чей ответ берётся, пока он похож на бабочку; второй его заменяет, если не похож, и показывает места, где ответу верить нельзя."""
     try:
-        old, error = _automatic(small, edge), None
+        old, error = _automatic(small, edge, atlas_dir), None
     except NotFound as e:
         old, error = None, e
     n = outline_net.find(small)
     if n is not None and edge is not None:
         n |= {"cord": edge, "gm": n["gm"] & edge}
-    j = outline.judge(n["gm"], n["cord"]) if n is not None else None
+    j = outline.judge(n["gm"], n["cord"], atlas_dir) if n is not None else None
     if not outline.good(j):
         if old is None:
             raise error
@@ -119,7 +120,7 @@ def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str) -> dict:
     return {"threshold": old["threshold"] if old else 0.0, "cord": n["cord"], "gm": n["gm"], "canal": at, "seen": seen, "doubts": doubts + ([] if seen else [CANAL_GUESSED])}
 
 
-def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None, how: str = "rules") -> dict:
+def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None, how: str = "rules", *, atlas_dir: str = BUILTIN) -> dict:
     """Контуры на уменьшенном снимке. Радиусы заданы для ширины 1047 px.
 
     gray — край серого вещества, обведённый человеком, center — указанный им канал,
@@ -131,7 +132,7 @@ def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None
     shape = small.shape[:2]
     cord = _filled(edge, f, shape) if edge is not None else None
     try:
-        own = _automatic(small, cord) if how == "rules" else _by_both(small, cord, "net" if how == "net" else "rules")
+        own = _automatic(small, cord, atlas_dir) if how == "rules" else _by_both(small, cord, "net" if how == "net" else "rules", atlas_dir)
     except NotFound:
         if gray is None:
             raise
@@ -143,15 +144,15 @@ def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None
         out["cord"] = np.maximum(out["cord"], gm)  # обведённое человеком серое вещество не может лежать вне среза
         out["doubts"] = []
         if center is None:
-            out |= _canal_in(small, gm, out["cord"])
+            out |= _canal_in(small, gm, out["cord"], atlas_dir)
     if center is not None:
         out |= {"canal": tuple(float(v) * f for v in center), "canal_seen": True, "doubts": [d for d in out["doubts"] if d != CANAL_GUESSED]}
     return out
 
 
-def _canal_in(small: np.ndarray, gm: np.ndarray, cord: np.ndarray) -> dict:
+def _canal_in(small: np.ndarray, gm: np.ndarray, cord: np.ndarray, atlas_dir: str = BUILTIN) -> dict:
     """Канал внутри серого вещества, обведённого человеком."""
-    at, j = canal(small, gm), outline.judge(gm, cord)
+    at, j = canal(small, gm), outline.judge(gm, cord, atlas_dir)
     wide = outline.width(cord)
     if j is None or (outline.in_place(at, j, wide) and _clear(small, gm, at, wide)):
         return {"canal": at, "canal_seen": at is not None}
@@ -184,28 +185,45 @@ def canal(img: np.ndarray, gm: np.ndarray) -> tuple[float, float] | None:
     return best
 
 
-def neun(cells: np.ndarray, shape: tuple[int, int], width: int = 900) -> dict:
+def neun(cells: np.ndarray, shape: tuple[int, int], width: int = 900, *, cloud_relative: bool = True) -> dict:
     """Серое вещество на NeuN по расположению клеток: белое вещество от него по цвету почти не отличается.
 
     cells — центры клеток (x, y) в пикселях снимка, shape — его размер. Каждая клетка охватывает круг с радиусом
     около расстояния до соседей: в плотном дорсальном роге он мал, в вентральном велик. Одиночки отбрасываются.
+    При cloud_relative=True радиусы зависят от размаха облака клеток, а не от ширины пустых полей кадра.
     """
     from scipy.spatial import cKDTree
     if len(cells) < 7:
         raise NotFound("слишком мало клеток для построения контура серого вещества (нужно хотя бы 7)")
+    pts = np.asarray(cells, float)
     f = width / shape[1]
-    h, w = round(shape[0] * f), width
-    p = cells * f
+    if cloud_relative:
+        span_x = float(np.percentile(pts[:, 0], 98) - np.percentile(pts[:, 0], 2))
+        span_y = float(np.percentile(pts[:, 1], 98) - np.percentile(pts[:, 1], 2))
+        cloud_px = max(span_x, span_y, 1.0)
+        # Если ткань занимает малую часть панорамы с большими полями стекла, масштаб решётки задаём по облаку клеток.
+        if cloud_px * f < 0.45 * width:
+            f = min(2400.0 / max(shape[0], shape[1], 1), (0.65 * width) / cloud_px)
+        ref_span = max(cloud_px * f, 100.0)
+    else:
+        ref_span = float(width)
+    h, w = max(1, round(shape[0] * f)), max(1, round(shape[1] * f))
+    p = pts * f
     d = cKDTree(p).query(p, 7)[0]
-    alone = d[:, 3] > 0.075 * width
+    alone = d[:, 3] > 0.085 * ref_span if cloud_relative else d[:, 3] > 0.075 * width
     if not (~alone).any():
         raise NotFound("клетки расположены слишком разреженно для автоматического контура: обведите серое вещество вручную")
-    r = np.clip(d[:, 6], 0.012 * width, 0.075 * width)
-    pad = 80
+    lo_r = 0.014 * ref_span if cloud_relative else 0.012 * width
+    hi_r = 0.085 * ref_span if cloud_relative else 0.075 * width
+    r = np.clip(d[:, 6], lo_r, hi_r)
+    k_close = max(4, round(10 * ref_span / width)) if cloud_relative else 10
+    k_close2 = max(6, round(14 * ref_span / width)) if cloud_relative else 14
+    k_open = max(3, round(6 * ref_span / width)) if cloud_relative else 6
+    pad = max(80, int(np.ceil(hi_r)) + k_close2 + 8)
     m = np.zeros((h + 2 * pad, w + 2 * pad), np.uint8)
     for (x, y), q in zip(p[~alone], r[~alone]):
         cv2.circle(m, (int(x) + pad, int(y) + pad), int(np.ceil(q)), 1, -1)
-    m = _largest(cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disk(10)))
+    m = _largest(cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disk(k_close)))
     m = 1 - _largest(1 - m)
     # круги выступают за крайние клетки: снимаем местную половину радиуса
     near = np.full(m.shape, 0, np.float32)
@@ -213,5 +231,5 @@ def neun(cells: np.ndarray, shape: tuple[int, int], width: int = 900) -> dict:
         cv2.circle(near, (int(x) + pad, int(y) + pad), int(np.ceil(q)), float(q), -1)
     depth = cv2.distanceTransform(m, cv2.DIST_L2, 5)
     m = ((m > 0) & (depth > 0.6 * cv2.GaussianBlur(near, (0, 0), 5))).astype(np.uint8)
-    m = _largest(cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disk(14)), cv2.MORPH_OPEN, _disk(6)))
+    m = _largest(cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disk(k_close2)), cv2.MORPH_OPEN, _disk(k_open)))
     return {"gm": m[pad:-pad, pad:-pad], "scale": f}

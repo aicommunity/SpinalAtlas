@@ -14,10 +14,12 @@ import cv2
 import numpy as np
 from skimage.filters import threshold_multiotsu
 
-from . import atlas, level
+from . import align, atlas, level
+from .segments import BUILTIN
 
 GRAY_SHARE = (0.07, 0.72)  # доля серого вещества в срезе. В атласе от 0,10 до 0,48, на снимках встречается 0,60
 FAR, UNEVEN = 0.40, 0.90   # дальше от всех форм атласа или менее симметрично — не бабочка. Верные контуры: до 0,34 и от 0,94
+SOLIDITY = 0.94            # выпуклый овал без вырезов рогов (в атласе двусторонняя сплошность ≤ 0,84) — не бабочка
 CANAL = 0.75               # на какой глубине серой спайки лежит канал, если его не видно
 
 
@@ -42,9 +44,9 @@ def _lab(img: np.ndarray, sigma: float) -> np.ndarray:
     return cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2LAB), (0, 0), sigma).astype(np.float32)
 
 
-@lru_cache(1)
-def _shapes() -> list[dict]:
-    return [level.from_atlas(v) for v in atlas.load().values()]
+@lru_cache(4)
+def _shapes(atlas_dir: str = BUILTIN) -> list[dict]:
+    return [level.from_atlas(v) for v in atlas.load(atlas_dir).values()]
 
 
 def width(mask: np.ndarray) -> int:
@@ -69,31 +71,8 @@ def tissue(img: np.ndarray) -> np.ndarray:
 class Axis:
     """Ось зеркальной симметрии маски: точка на ней, наклон в градусах и доля маски, совпавшая с отражением."""
 
-    def __init__(self, mask: np.ndarray, small: int = 260):
-        f = small / max(1, mask.shape[1])
-        s = cv2.resize(mask.astype(np.float32), None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
-        h, w = s.shape
-        q = cv2.moments(s)
-        if q["m00"] <= 0:
-            self.same, self.tilt = 0.0, 0.0
-            self.at = (float(mask.shape[1] / 2), float(mask.shape[0] / 2))
-            self.m = cv2.getRotationMatrix2D(self.at, 0.0, 1)
-            self.inv = cv2.invertAffineTransform(self.m)
-            self.x = int(round(self.at[0]))
-            return
-        c = (q["m10"] / q["m00"], q["m01"] / q["m00"])
-        best = (-1.0, 0.0, c[0])
-        for a in np.arange(-14, 14.1, 1):
-            r = cv2.warpAffine(s, cv2.getRotationMatrix2D(c, a, 1), (w, h))
-            energy = float((r * r).sum())
-            if energy <= 0:
-                continue
-            ft = np.fft.rfft(r, 2 * w, 1)
-            own = np.fft.irfft(ft * ft, 2 * w, 1).sum(0)  # свёртка строк с собой: пик в удвоенной абсциссе оси
-            best = max(best, (float(own.max() / energy), float(a), int(own.argmax()) / 2))
-        self.same, self.tilt, x = (0.0, 0.0, c[0]) if best[0] < 0 else best
-        p = cv2.invertAffineTransform(cv2.getRotationMatrix2D(c, self.tilt, 1)) @ [x, c[1], 1]
-        self.at = (float(p[0] / f), float(p[1] / f))
+    def __init__(self, mask: np.ndarray, small: int = 260, max_deg: float = align.MAX_TILT_DEG):
+        self.same, self.tilt, self.at = align.symmetry_axis(mask, small=small, max_deg=max_deg)
         self.m = cv2.getRotationMatrix2D(self.at, self.tilt, 1)
         self.inv = cv2.invertAffineTransform(self.m)
         self.x = int(round(self.at[0]))
@@ -134,7 +113,7 @@ def no_tongue(gm: np.ndarray, wide: float) -> np.ndarray:
     return _largest(gm & (1 - cv2.warpAffine(cut, ax.inv, gm.shape[::-1], flags=cv2.INTER_NEAREST)))
 
 
-def judge(gm: np.ndarray, cord: np.ndarray) -> dict | None:
+def judge(gm: np.ndarray, cord: np.ndarray, atlas_dir: str = BUILTIN) -> dict | None:
     """Насколько маска похожа на бабочку. Канал при этом ставится на его обычное место по серой спайке."""
     if not gm.any() or not cord.any():
         return None
@@ -147,8 +126,15 @@ def judge(gm: np.ndarray, cord: np.ndarray) -> dict | None:
     sides = [level.from_masks(up, up, (ax.at[0], y), s) for s in ("left", "right")]
     if not all(np.isfinite(s["fraction"]) for s in sides):
         return None
-    return {"far": float(level.distance(sides, _shapes(), "iou_shape").min(1).mean()), "same": ax.same, "share": float(gm.sum() / cord.sum()),
-            "axis": ax, "bridge": b, "canal": ax.back(ax.at[0], y)}
+    cs, _ = cv2.findContours(gm.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if cs:
+        c = max(cs, key=cv2.contourArea)
+        ha = cv2.contourArea(cv2.convexHull(c))
+        solidity = float(cv2.contourArea(c) / ha) if ha > 0 else 1.0
+    else:
+        solidity = 1.0
+    return {"far": float(level.distance(sides, _shapes(atlas_dir), "iou_shape").min(1).mean()), "same": ax.same, "share": float(gm.sum() / cord.sum()),
+            "solidity": solidity, "axis": ax, "bridge": b, "canal": ax.back(ax.at[0], y)}
 
 
 def possible(j: dict | None) -> bool:
@@ -156,7 +142,7 @@ def possible(j: dict | None) -> bool:
 
 
 def good(j: dict | None) -> bool:
-    return possible(j) and j["far"] <= FAR and j["same"] >= UNEVEN
+    return possible(j) and j["far"] <= FAR and j["same"] >= UNEVEN and j.get("solidity", 0.0) <= SOLIDITY
 
 
 def in_place(at, j: dict, wide: float) -> bool:
@@ -215,7 +201,7 @@ def _masks(img: np.ndarray, cord: np.ndarray):
                 yield 1 - _largest(1 - cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disk(9)))
 
 
-def find(img: np.ndarray, cord: np.ndarray | None = None) -> dict | None:
+def find(img: np.ndarray, cord: np.ndarray | None = None, atlas_dir: str = BUILTIN) -> dict | None:
     """Лучшая из возможных масок. seen — виден ли канал на снимке; если нет, поставлено его обычное место."""
     cord = tissue(img) if cord is None else cord
     if not cord.any():
@@ -224,7 +210,7 @@ def find(img: np.ndarray, cord: np.ndarray | None = None) -> dict | None:
     slope = np.hypot(cv2.Sobel(light, cv2.CV_32F, 1, 0), cv2.Sobel(light, cv2.CV_32F, 0, 1))
     for m in _masks(img, cord):
         m = no_tongue(m, 0.1 * wide)
-        j = judge(m, cord)
+        j = judge(m, cord, atlas_dir)
         if possible(j):
             cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
             q = max(cs, key=len)[:, 0]

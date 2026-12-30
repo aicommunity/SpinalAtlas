@@ -1,7 +1,6 @@
 """Чтение и запись. В именах файлов есть кириллица, а cv2.imread на Windows её не понимает."""
 from __future__ import annotations
 
-import csv
 import datetime as dt
 import hashlib
 import importlib.metadata as md
@@ -105,17 +104,3 @@ def new_run(name: str, config: dict) -> Path:
 
 def write_json(path: Path, obj) -> None:
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def build_manifest(config: str | Path, out: str | Path) -> list[dict]:
-    """Опись данных. Неизвестные поля остаются пустыми, догадки идут только в note."""
-    fields = ["id", "path", "kind", "animal", "stain", "um_per_px", "segment", "origin", "license", "note", "bytes", "sha256"]
-    rows = []
-    for e in load_yaml(config)["items"]:
-        p = resolve(e["path"])
-        rows.append({k: e.get(k, "") for k in fields} | {"bytes": p.stat().st_size, "sha256": sha256(p)})
-    with open(resolve(out), "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.DictWriter(f, fields)
-        w.writeheader()
-        w.writerows(rows)
-    return rows

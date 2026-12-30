@@ -13,7 +13,7 @@ from .base import Context, Task, register
 
 NEUN_NOTES = [
     "Границы пластин перенесены из атласа по форме бабочки, на снимке они не подтверждены. На панелях атласа такой перенос с соседней позиции "
-    "давал 89,93 % верных крупных областей (ниже порога 90 %) и 80,60 % верных пластин или ядер (без порога). Это 8 280 назначений на NeuN L3–L6 одного атласа.",
+    "давал 90,78 % верных крупных областей (порог 90 % выполнен) и 81,71 % верных пластин или ядер (без порога). Это 8 280 назначений на NeuN L3–L6 одного атласа.",
     "Возрастная поправка для миелина к NeuN не применяется. Качество переноса на другое животное не установлено.",
     "Обводка пластин в атласе черновая, пока её не проверил человек.",
     "NeuN слабо окрашивает нейроны ядра Кларка (CN) и пограничные клетки, их число может быть занижено.",
@@ -31,6 +31,7 @@ AGE_NOTES = {  # возраст меняет расчёт, поэтому и п�
 }
 CONTOUR = "checked"  # чем искать контуры, если в задании это не сказано
 MEASURE = "iou_stretch"  # как сравнивается форма, если в задании это не сказано
+MAP_VERSION = 2
 RESEARCH_VERSION = 3
 
 
@@ -47,8 +48,8 @@ class ImageParams(Params):
 
 
 class LevelParams(ImageParams):
-    # Внутренний параметр. Только точный повтор старых входов сохраняет прежний расчёт без проверок карты.
-    map_version: SkipJsonSchema[Optional[Literal[1]]] = 1
+    # Внутренний параметр. Только точный повтор старых входов сохраняет прежний расчёт (None для 0.0.1, 1 для 0.0.2).
+    map_version: SkipJsonSchema[Optional[Literal[1, 2]]] = MAP_VERSION
     name: str = Field("срез", title="Название", max_length=120)
     image: str = Field(..., title="Снимок", description="Путь внутри рабочего пространства", json_schema_extra={"format": "workspace-path"})
     um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель", description="Оставьте пустым, если неизвестен")
@@ -149,7 +150,7 @@ FILE = {"format": "workspace-path"}
 
 
 class BorderParams(ImageParams):
-    map_version: SkipJsonSchema[Optional[Literal[1]]] = 1
+    map_version: SkipJsonSchema[Optional[Literal[1, 2]]] = MAP_VERSION
     name: str = Field("срез", title="Название", max_length=120)
     image: str = Field(..., title="Снимок", json_schema_extra=FILE)
     um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель")
@@ -175,13 +176,17 @@ def run_borders(p: BorderParams, ctx: Context) -> dict:
 
 class CellParams(ImageParams):
     image: str = Field(..., title="Снимок", json_schema_extra={"format": "workspace-path"})
+    um_per_px: Optional[float] = Field(None, gt=0, title="Масштаб, мкм/пиксель")
     cellpose_size: float = Field(45, gt=4, le=300, title="Диаметр клетки для Cellpose, пиксели")
+    cellpose_size_um: Optional[float] = Field(None, gt=2, le=200, title="Диаметр клетки Cellpose, мкм", description="При известном масштабе пересчитывается в пиксели")
     cellpose_prob: float = Field(0.0, ge=-6, le=6, title="Порог Cellpose")
     stardist_size: float = Field(30, gt=4, le=300, title="Диаметр клетки для StarDist, пиксели")
+    stardist_size_um: Optional[float] = Field(None, gt=2, le=200, title="Диаметр клетки StarDist, мкм", description="При известном масштабе пересчитывается в пиксели")
     stardist_prob: float = Field(0.4, gt=0, lt=1, title="Порог StarDist")
     min_dark: float = Field(0.0, ge=0, le=1, title="Темнота клетки, добавленной StarDist", description="Доля от контраста снимка")
     overlap: float = Field(0.2, ge=0, le=1, title="Допустимое перекрытие с клетками Cellpose")
     min_area: int = Field(60, ge=1, title="Наименьшая площадь клетки, пиксели")
+    min_area_um2: Optional[float] = Field(None, gt=1, le=50000, title="Наименьшая площадь клетки, мкм²", description="При известном масштабе пересчитывается в пиксели")
 
 
 def run_cells(p: CellParams, ctx: Context) -> dict:

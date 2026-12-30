@@ -103,11 +103,116 @@ def fill_margins(img: np.ndarray) -> np.ndarray:
     return out
 
 
-def cellpose(rgb: np.ndarray, size: float, prob: float, weights: Path) -> np.ndarray:
+def resolve_sizes(params: dict) -> tuple[float, float, int]:
+    """Размеры клеток в пикселях: если задан масштаб um_per_px и физические параметры (_um / _um2),
+    они пересчитываются в пиксели; иначе используются ручные значения в пикселях."""
+    um = params.get("um_per_px")
+    cp = float(params["cellpose_size"])
+    sd = float(params["stardist_size"])
+    ma = int(params["min_area"])
+    if um and um > 0:
+        if params.get("cellpose_size_um"):
+            cp = float(np.clip(float(params["cellpose_size_um"]) / um, 5.0, 300.0))
+        if params.get("stardist_size_um"):
+            sd = float(np.clip(float(params["stardist_size_um"]) / um, 5.0, 300.0))
+        if params.get("min_area_um2"):
+            ma = max(4, int(round(float(params["min_area_um2"]) / (um * um))))
+    return cp, sd, ma
+
+
+def normalize_local(rgb: np.ndarray, valid: np.ndarray | None = None) -> np.ndarray:
+    """Локальное выравнивание освещённости и устойчивая к полям склейки нормализация яркости (uint8 0..255).
+
+    Выравнивает градиенты освещения разных склеек нормированной свёрткой по рабочей ткани
+    и считает квантили строго внутри ткани, чтобы поля стекла не сдвигали контраст между панорамами.
+    """
+    h, w = rgb.shape[:2]
+    x = rgb.astype(np.float32)
+    mask = valid if valid is not None and valid.any() else np.ones((h, w), bool)
+    f = min(1.0, 256.0 / max(h, w, 1))
+    sw, sh = max(8, round(w * f)), max(8, round(h * f))
+    small = cv2.resize(x, (sw, sh), interpolation=cv2.INTER_AREA)
+    m_small = cv2.resize(mask.astype(np.float32), (sw, sh), interpolation=cv2.INTER_AREA)
+    valid_s = m_small > 0.5
+    # Закрытие внутри ткани убирает тёмные тела клеток, а нормированная свёртка оценивает плавный фон без краевого провала у полей склейки.
+    k = max(9, (min(sh, sw) // 10) | 1)
+    ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    sigma = max(3.0, k / 2.0)
+    w_blur = np.maximum(cv2.GaussianBlur(valid_s.astype(np.float32), (0, 0), sigma), 1e-4)
+    ch_bg = []
+    for c in range(3):
+        ch = small[..., c]
+        # Закрытие не перетекает с чёрного края, т.к. за пределами valid_s берётся максимум только по валидным соседям (0 не завышает дилатацию).
+        closed = cv2.morphologyEx(np.where(valid_s, ch, 0.0), cv2.MORPH_CLOSE, ker)
+        ch_bg.append(cv2.GaussianBlur(np.where(valid_s, closed, 0.0), (0, 0), sigma) / w_blur)
+    bg = cv2.resize(np.stack(ch_bg, axis=-1), (w, h), interpolation=cv2.INTER_CUBIC)
+    ref_bg = np.median(bg[mask][::max(1, int(mask.sum() // 5000))], axis=0)
+    flat = x * (ref_bg / np.maximum(bg, 15.0))
+    sample = flat[mask][::max(1, int(mask.sum() // 20000))]
+    lo, hi = np.percentile(sample, [1.0, 99.0], axis=0)
+    norm = (flat - lo) / np.maximum(hi - lo, 1.0)
+    return np.clip(norm * 255.0, 0.0, 255.0).astype(np.uint8)
+
+
+def _merge_tile_masks(canvas: np.ndarray, tile_lab: np.ndarray, y0: int, x0: int, ya: int, yb: int, xa: int, xb: int, h: int, w: int) -> None:
+    """Вклеивает клетки тайла в общую маску с дедупликацией по перекрытию на швах."""
+    sub = tile_lab[ya - y0:yb - y0, xa - x0:xb - x0]
+    if not sub.any():
+        return
+    # Исключаем обрезанные клетки, касающиеся внешнего края всего тайла (не края всего снимка)
+    th, tw = tile_lab.shape
+    cut_ids: set[int] = set()
+    if y0 > 0:
+        cut_ids.update(np.unique(tile_lab[0, :]).tolist())
+    if y0 + th < h:
+        cut_ids.update(np.unique(tile_lab[-1, :]).tolist())
+    if x0 > 0:
+        cut_ids.update(np.unique(tile_lab[:, 0]).tolist())
+    if x0 + tw < w:
+        cut_ids.update(np.unique(tile_lab[:, -1]).tolist())
+    cut_ids.discard(0)
+
+    ys, xs = np.nonzero(tile_lab)
+    if not len(ys):
+        return
+    vals = tile_lab[ys, xs]
+    counts = np.bincount(vals)
+    ids = np.flatnonzero(counts[1:]) + 1
+    cy = np.bincount(vals, weights=ys.astype(np.float64))[ids] / counts[ids] + y0
+    cx = np.bincount(vals, weights=xs.astype(np.float64))[ids] / counts[ids] + x0
+    # Берём только клетки, чей центр лежит внутри зоны ответственности этого тайла [ya..yb, xa..xb)
+    keep = [int(cid) for cid, y, x in zip(ids, cy, cx) if cid not in cut_ids and ya <= y < yb and xa <= x < xb]
+    if not keep:
+        return
+    next_id = int(canvas.max()) + 1
+    for cid in keep:
+        m_ys, m_xs = np.nonzero(tile_lab == cid)
+        gy, gx = m_ys + y0, m_xs + x0
+        existing = canvas[gy, gx]
+        if (existing > 0).mean() > 0.3:
+            continue
+        free = existing == 0
+        canvas[gy[free], gx[free]] = next_id
+        next_id += 1
+
+
+def cellpose(rgb: np.ndarray, size: float, prob: float, weights: Path, say=None) -> np.ndarray:
     import torch
     from cellpose import models
     net = models.CellposeModel(gpu=torch.cuda.is_available(), pretrained_model=str(weights))
-    return net.eval(rgb, diameter=size, cellprob_threshold=prob, batch_size=4)[0].astype(np.int32)
+    h, w = rgb.shape[:2]
+    if max(h, w) <= TILE:
+        return net.eval(rgb, diameter=size, cellprob_threshold=prob, batch_size=4)[0].astype(np.int32)
+    # Тайлинг с перекрытием устраняет расхождения глобальной нормализации между склейками и снижает пиковую VRAM.
+    canvas = np.zeros((h, w), np.int32)
+    rows, cols = list(_tiles(h)), list(_tiles(w))
+    for i, (y0, y1, ya, yb) in enumerate(rows):
+        if say:
+            say(i / len(rows), "Cellpose")
+        for x0, x1, xa, xb in cols:
+            tile_lab = net.eval(rgb[y0:y1, x0:x1], diameter=size, cellprob_threshold=prob, batch_size=4)[0].astype(np.int32)
+            _merge_tile_masks(canvas, tile_lab, y0, x0, ya, yb, xa, xb, h, w)
+    return canvas
 
 
 def _tiles(n: int):
@@ -122,13 +227,23 @@ def _tiles(n: int):
             return
 
 
-def stardist(rgb: np.ndarray, size: float, prob: float, weights: Path, say=None) -> np.ndarray:
-    """То же, что StarDist2D.predict_instances, но без TensorFlow: сеть в ONNX, сборка клеток — из пакета stardist."""
+def _ort_providers(ort) -> list[str]:
+    avail = set(ort.get_available_providers())
+    ordered = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in avail]
+    return ordered or ["CPUExecutionProvider"]
+
+
+def stardist(rgb: np.ndarray, size: float, prob: float, weights: Path, say=None, valid: np.ndarray | None = None) -> np.ndarray:
+    """То же, что StarDist2D.predict_instances, но без TensorFlow: сеть в ONNX (CUDA с fallback на CPU), сборка клеток — из stardist."""
     import onnxruntime as ort
     from stardist.geometry import polygons_to_label
     from stardist.nms import non_maximum_suppression_sparse
     x = rgb.astype(np.float32)
-    lo, hi = np.percentile(x[::8, ::8], [1, 99.8], axis=(0, 1))
+    if valid is not None and valid.any():
+        sample = x[valid][::max(1, int(valid.sum() // 20000))]
+        lo, hi = np.percentile(sample, [1, 99.8], axis=0)
+    else:
+        lo, hi = np.percentile(x[::8, ::8], [1, 99.8], axis=(0, 1))
     x = (x - lo) / np.maximum(hi - lo, 1e-6)
     s = 20.0 / size  # сеть обучена на ядрах H&E диаметром около 20 px
     x = cv2.resize(x, None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC).astype(np.float32)
@@ -138,7 +253,7 @@ def stardist(rgb: np.ndarray, size: float, prob: float, weights: Path, say=None)
     x = np.pad(x, ((0, -h % BLOCK), (0, -w % BLOCK), (0, 0)), mode="reflect")
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = max(1, min(8, (os.cpu_count() or 2) // 2))
-    net = ort.InferenceSession(str(weights), opts, providers=["CPUExecutionProvider"])
+    net = ort.InferenceSession(str(weights), opts, providers=_ort_providers(ort))
     rows, cols = list(_tiles(x.shape[0])), list(_tiles(x.shape[1]))
     probs, dists, points = [], [], []
     for i, (y0, y1, ya, yb) in enumerate(rows):
@@ -169,15 +284,17 @@ def segment_file(image: Path, out: Path, params: dict, say) -> dict:
     say(0.01, "Проверка весов")
     weights = {n: find_model(n, say) for n in ("cellpose", "stardist")}
     img = io.imread(image)
-    rgb = fill_margins(img)[..., ::-1]
+    valid = neurons.valid_area(img, 40)
+    rgb = normalize_local(fill_margins(img)[..., ::-1], valid)
+    cp_size, sd_size, min_area = resolve_sizes(params)
     say(0.15, "Cellpose")
-    a = cellpose(rgb, params["cellpose_size"], params["cellpose_prob"], weights["cellpose"])
+    a = cellpose(rgb, cp_size, params["cellpose_prob"], weights["cellpose"])
     say(0.7, "StarDist")
-    b = stardist(rgb, params["stardist_size"], params["stardist_prob"], weights["stardist"], lambda f, _: say(0.7 + 0.2 * f, "StarDist"))
+    b = stardist(rgb, sd_size, params["stardist_prob"], weights["stardist"], lambda f, _: say(0.7 + 0.2 * f, "StarDist"), valid=valid)
     say(0.92, "Объединение клеток")
     dark = neurons.darkness(img)
-    scale = neurons.contrast(img, neurons.valid_area(img, 40), dark=dark)
-    lab, source = neurons.combine(neurons._relabel(a, params["min_area"]), neurons._relabel(b, params["min_area"]), dark, scale, params["min_dark"], params["overlap"])
+    scale = neurons.contrast(img, valid, dark=dark)
+    lab, source = neurons.combine(neurons._relabel(a, min_area), neurons._relabel(b, min_area), dark, scale, params["min_dark"], params["overlap"])
     if lab.max() == 0:
         raise RuntimeError("не найдено ни одной клетки: проверьте размер клетки и окраску снимка")
     np.savez_compressed(out / "cells.npz", labels=lab.astype(np.uint16 if lab.max() < 65536 else np.int32), source=source)

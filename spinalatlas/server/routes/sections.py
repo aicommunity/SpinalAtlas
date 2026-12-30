@@ -261,7 +261,7 @@ def pipelines():
     n = form("section.neurons", (*base, "cells", "points", "gray", "atlas", "quarter_turns"))
     return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns", "age_group")), "cells": None},
             {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем сегмент, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
-             "params": n, "cells": form("cells.segment", ("image", "specimen"))},
+             "params": n, "cells": form("cells.segment", ("image", "specimen", "um_per_px"))},
             {"name": "neurons-from-cells", "title": "Нейроны по пластинам, клетки уже найдены", "stain": "neun", "about": "Повторяет расчёт на готовом результате поиска нейронов", "params": n, "cells": None},
             {"name": "neurons-from-points", "title": "Нейроны по пластинам, отмеченные человеком", "stain": "neun", "about": "Считает нейроны, которые вы отметили на снимке сами. Спорные точки не входят", "params": n, "cells": None}]
 
@@ -279,7 +279,7 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
         base["age_group"] = st.results.age(s) or (base.get("age_group") if st.results.supported(s) else None)
         items = [{**title("section.myelin"), "params": base}]
     elif body.pipeline == "neurons":
-        items = [{**title("cells.segment"), "params": {**body.cells, "image": s["image"], "specimen": base["specimen"]}},
+        items = [{**title("cells.segment"), "params": {**body.cells, "image": s["image"], "um_per_px": s["um_per_px"], "specimen": base["specimen"]}},
                  {**title("section.neurons"), "params": {**base, "cells": "@0/cells.npz"}, "after": [0]}]
     elif body.pipeline == "neurons-from-points":
         items = [{**title("section.neurons"), "params": {**base, "points": st.sections.marked(sid)}}]
