@@ -226,7 +226,10 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
             for g in regions.warp(regs, t):
                 q = g["polygon"].intersection(halves[side])
                 if not q.is_empty and (q.area > 0 or not map_quality.checked(cfg)):
-                    maps[i].append({**g, "polygon": poly_map(q, fr.to_image), "side": side})
+                    mapped = poly_map(q, fr.to_image)
+                    if is_v2 and q.is_valid and not mapped.is_valid:
+                        mapped = mapped.buffer(0)
+                    maps[i].append({**g, "polygon": mapped, "side": side})
 
     def reject_geometry(problem):
         issue = {"code": "invalid_geometry", "segment": lev["best_segment"], **problem}

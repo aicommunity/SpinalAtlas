@@ -22,6 +22,7 @@ from ..orchestrator.store import replace_dir
 from .archive_choices import Choices, histories
 from .archive_files import check_logs, check_run, portable, same_file, write_member
 from .projects import ProjectMeta, series_distances
+from .questions import merge_imported as merge_questions
 from .routes.jobs import Borders
 from .routes.sections import Conclusion, Gray, Points
 from .sections import Meta as SectionMeta
@@ -344,6 +345,10 @@ def place(st, a: Unpacked, author: str, *, preview: bool = False, resolutions: d
                 out["notes"].append(f"Сохранён местный порядок серии «{p['name']}».")
             elif current.get("distance_mm", {}) != measurements:
                 out["notes"].append(f"Сохранены местные расстояния серии «{p['name']}».")
+        qrel = f"{p['path']}/questions.json"
+        if qrel in a.files:
+            valid_uids = {s["uid"] for s in st.sections.by_project(homes[p["id"]])}
+            merge_questions(st.projects.folder(homes[p["id"]]), a.json(qrel), valid_uids, author, out["notes"], p["name"])
     for rel in a.m["snapshots"]:
         name, text = PurePosixPath(rel).name, a.files[rel].read_bytes()
         existing = st.existing / "atlas_edits" / "snapshots" / name

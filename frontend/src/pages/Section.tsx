@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { del, get, post, put, url, type Inputs, type Job, type KnownAge, type Pipeline, type Project, type ResultMap, type Section, type SectionMeta, type Status } from '../api';
+import { del, get, post, put, type Inputs, type Job, type KnownAge, type Pipeline, type Project, type ResultMap, type Section, type SectionMeta, type Status } from '../api';
 import { Canvas } from '../Canvas';
 import { useProject, useProjectTrail } from '../here';
 import { num, useT, type Key } from '../i18n';
 import { SchemaForm, scaleProblem, valid, type Values } from '../SchemaForm';
 import { useSession } from '../session';
-import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
+import { overviewImageUrl } from '../tiles';
+import { Button, ConfirmDialog, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 import { JobTable } from './Jobs';
 import { atlas, otherSpecies } from '../atlas';
 import { AgeChoice, known } from './Age';
@@ -70,7 +71,7 @@ function Picture({ section, map, showFill }: { section: Section; map?: ResultMap
   const color = useMemo(() => Object.fromEntries((map?.names ?? []).map((n) => [n.name, n.color])), [map]);
   const shapes = useMemo(() => (map?.candidates.length && !map.level.refused ? (map.regions[map.candidates[0].id] ?? []) : []).map((r) => ({ ...r, d: shapeOf(r.rings), side: sideOf(r.rings) })), [map]);
   const turns = map?.quarter_turns ?? section.quarter_turns, size = map ? { width: map.width, height: map.height } : turned(section);
-  return <Canvas {...size} image={url(`/sections/${section.id}/image?width=4000&turns=${turns}`)}>{(v) => <>
+  return <Canvas {...size} image={overviewImageUrl(section.id, size.width, size.height, turns, 4000)} tiles={{ sectionId: section.id, turns }}>{(v) => <>
     {shapes.map((r, i) => <path key={i} d={r.d} style={{ fill: showFill ? color[r.name] : 'none' }} fillOpacity={0.45} fillRule="evenodd" className="border" />)}
     {shapes.map((r, i) => r.side * v.k > 15 && <text key={i} x={r.at[0]} y={r.at[1]} fontSize={13 / v.k} className="region-name">{r.name}</text>)}</>}</Canvas>;
 }
@@ -102,6 +103,7 @@ export function SectionPage() {
   const section = useLoad((s) => get<Section>(`/sections/${id}`, s), [id]);
   const jobs = useLoad((s) => get<Job[]>(`/jobs?section=${id}`, s), [id], (r) => (r.some((j) => ['waiting', 'queued', 'running'].includes(j.state)) ? 1500 : 10000));
   const [open, setOpen] = useState<'edit' | 'process' | ''>('');
+  const [askDelete, setAskDelete] = useState(false);
   const [draft, setDraft] = useState<SectionMeta>();
   const [showMap, setShowMap] = useState(() => localStorage.getItem('spinalatlas.sectionMap') !== '0');
   const [showFill, setShowFill] = useState(readMapFill);
@@ -117,6 +119,12 @@ export function SectionPage() {
       <Button onClick={() => { setDraft(meta(s)); setOpen('edit'); }}>{t('section.edit')}</Button>
       <Button kind={last ? 'plain' : 'main'} onClick={() => setOpen('process')}>{t('section.process')}</Button></>}</>}>
     <Steps s={s} jobs={jobs.data} last={last} />
+    {s.questions && s.questions.total > 0 && <div className={s.questions.pending ? 'questions-banner questions-banner-compact' : 'questions-banner questions-banner-compact questions-banner-done'}>
+      <div className="questions-banner-body">
+        <p><strong>{t('questions.title')}:</strong> {t(s.questions.pending ? 'questions.sectionBanner' : 'questions.sectionDone', { answered: s.questions.answered, total: s.questions.total })}</p>
+      </div>
+      <Link className={s.questions.pending ? 'btn btn-main btn-small' : 'btn btn-plain btn-small'} to={`/projects/${s.project}/review?at=${s.id}`}>{t(s.questions.pending ? 'questions.open' : 'questions.viewAnswers')}</Link>
+    </div>}
     {inputs.data?.stale && inputs.data.stale.length > 0 && <p className="warning">{t('stale.title', { v: staleText(t, inputs.data.stale) })}</p>}
     {last && map.data?.level.refused && <p className="warning">{map.data.reason ?? t('result.notMapped')}</p>}
     <Workspace kind="whole" canvas={<Picture section={s} map={showMap ? shownMap : null} showFill={showFill} />}>
@@ -143,10 +151,13 @@ export function SectionPage() {
     <Loaded state={jobs}>{(all) => all.length ? <JobTable jobs={all} bare /> : <p className="empty">{t('section.noJobs')}</p>}</Loaded>
     {open === 'process' && <Process section={s} jobs={jobs.data ?? []} onClose={() => setOpen('')} onDone={() => { setOpen(''); jobs.reload(); }} />}
     {open === 'edit' && draft && <Dialog title={t('section.edit')} onClose={() => setOpen('')} actions={<>
-      <Button kind="danger" onClick={() => { if (confirm(t('section.deleteAsk', { name: s.name }))) del(`/sections/${id}`).then(() => go(`/projects/${s.project}/sections`), fail); }}>{t('delete')}</Button><span className="grow" />
+      <Button kind="danger" onClick={() => setAskDelete(true)}>{t('delete')}</Button><span className="grow" />
       <Button onClick={() => setOpen('')}>{t('cancel')}</Button>
       <Button kind="main" disabled={!draft.name.trim() || !!scaleProblem(draft.um_per_px, t)} onClick={() => put(`/sections/${id}`, draft).then(() => { ok(t('saved')); setOpen(''); section.reload(); }, fail)}>{t('save')}</Button></>}>
       <MetaFields value={draft} onChange={setDraft} />
       <Field label={t('section.project')}><select value={draft.project} onChange={(e) => setDraft({ ...draft, project: e.target.value })}>{(projects.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field></Dialog>}
+    {askDelete && <ConfirmDialog title={t('delete')} message={t('section.deleteAsk', { name: s.name })} confirmLabel={t('delete')} danger
+      onCancel={() => setAskDelete(false)}
+      onConfirm={() => { setAskDelete(false); void del(`/sections/${id}`).then(() => go(`/projects/${s.project}/sections`), fail); }} />}
   </Page>}</Loaded>;
 }

@@ -29,6 +29,10 @@ spinalatlas section revert opyt-12 gray                    # сбросить р
 spinalatlas series show koshka-12
 spinalatlas series set koshka-12 s1 s2 s3 --distance s1=0 --distance s2=2.5 --distance s3=6.0
 spinalatlas project summary koshka-12 --csv summary.csv
+spinalatlas project questions init koshka-12            # создать опросник для эксперта
+spinalatlas project questions show koshka-12            # показать прогресс и ответы
+spinalatlas project questions set koshka-12 qs.json     # загрузить свой опросник
+spinalatlas project questions export koshka-12 -o out.json
 spinalatlas animals --metric density --stain myelin
 spinalatlas sources list
 spinalatlas trash list

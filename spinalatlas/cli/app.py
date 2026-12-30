@@ -498,6 +498,78 @@ def project_summary(project: str = typer.Argument(..., help="Номер прое
             typer.echo(f"исключено из сводки: {len(d['excluded'])}", err=True)
 
 
+questions_app = typer.Typer(no_args_is_help=True, help="Вопросы к эксперту внутри проекта.")
+project_app.add_typer(questions_app, name="questions")
+
+
+@questions_app.command("show")
+def questions_show(project: str = typer.Argument(..., help="Номер проекта."), server: Optional[str] = SERVER) -> None:
+    """Показать статус вопросов к эксперту и ответы по срезам."""
+    with _api(server) as s:
+        d = s.get(f"/projects/{project}/questions")
+        sm = d.get("summary") or {}
+        typer.echo(f"{d.get('title', 'Вопросы')} (версия {d.get('revision', 0)}): отвечено {sm.get('answered_questions', 0)} из {sm.get('total_questions', 0)}")
+        rows = []
+        for q in d.get("general") or []:
+            rows.append(("общий", q["id"], q["prompt"][:48], q.get("answer") or q.get("note") or "—"))
+        for sec in d.get("sections") or []:
+            for q in sec.get("questions") or []:
+                ans = q.get("answer") or q.get("note") or "—"
+                if q.get("confidence"):
+                    ans = f"{ans} ({q['confidence']})"
+                rows.append((sec.get("section_name") or sec["section_uid"][:8], q["id"], q["prompt"][:48], ans))
+        _table(rows, ("срез", "id", "вопрос", "ответ"))
+
+
+@questions_app.command("init")
+def questions_init(project: str = typer.Argument(..., help="Номер проекта."),
+                   overwrite: bool = typer.Option(False, "--overwrite", help="Заменить существующий опросник стандартным шаблоном."),
+                   server: Optional[str] = SERVER) -> None:
+    """Создать стандартный опросник для эксперта-гистолога по всем срезам проекта."""
+    with _api(server) as s:
+        r = s.post(f"/projects/{project}/questions/template?overwrite={'true' if overwrite else 'false'}")
+        sm = r.get("summary") or {}
+        typer.echo(f"опросник готов: срезов {sm.get('total_sections', 0)}, вопросов {sm.get('total_questions', 0)}, версия {r.get('revision', 0)}")
+
+
+@questions_app.command("set")
+def questions_set(project: str = typer.Argument(..., help="Номер проекта."),
+                  file: Path = typer.Argument(..., exists=True, dir_okay=False, help="JSON-файл с вопросами."),
+                  server: Optional[str] = SERVER) -> None:
+    """Загрузить опросник из JSON-файла (поддерживает section_uid, section_id или section_name)."""
+    import json
+    payload = json.loads(file.read_text(encoding="utf-8-sig"))
+    with _api(server) as s:
+        proj = s.get(f"/projects/{project}")
+        by_id = {x["id"]: x["uid"] for x in proj.get("sections", [])}
+        by_name = {x["name"]: x["uid"] for x in proj.get("sections", [])}
+        for entry in payload.get("sections") or []:
+            if not entry.get("section_uid"):
+                sid = entry.get("section_id") or entry.get("section")
+                sname = entry.get("section_name") or entry.get("name")
+                uid = by_id.get(sid) or by_name.get(sname)
+                if not uid:
+                    raise typer.BadParameter(f"не найден срез для записи вопросов: {sid or sname}")
+                entry["section_uid"] = uid
+        cur = s.get(f"/projects/{project}/questions")
+        payload.setdefault("base", cur.get("revision", 0))
+        r = s.put(f"/projects/{project}/questions", payload)
+        sm = r.get("summary") or {}
+        typer.echo(f"вопросы сохранены: срезов {sm.get('total_sections', 0)}, вопросов {sm.get('total_questions', 0)}, версия {r.get('revision', 0)}")
+
+
+@questions_app.command("export")
+def questions_export(project: str = typer.Argument(..., help="Номер проекта."),
+                     out: Path = typer.Option(..., "--out", "-o", help="Куда сохранить JSON с вопросами и ответами."),
+                     server: Optional[str] = SERVER) -> None:
+    """Выгрузить вопросы и ответы эксперта в JSON."""
+    import json
+    with _api(server) as s:
+        d = s.get(f"/projects/{project}/questions")
+        out.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+        typer.echo(f"{out}: вопросов {d.get('summary', {}).get('total_questions', 0)}")
+
+
 section_app = typer.Typer(no_args_is_help=True, help="Срезы.")
 app.add_typer(section_app, name="section")
 

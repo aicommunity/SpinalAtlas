@@ -83,7 +83,10 @@ function Tiles({ rows, selected, onToggle }: { rows: Row[]; selected?: Set<strin
       {onToggle && <label className="tile-check"><input type="checkbox" checked={picked} aria-label={s.name} onChange={() => onToggle(s.id)} /></label>}
       <Link to={`/sections/${s.id}`} className="tile">
         <img src={url(`/sections/${s.id}/image?width=720&turns=${s.quarter_turns}`)} alt="" loading="lazy" />
-        <strong>{s.name}</strong><span className="tile-line">{t(`stain.${s.stain}` as Key)} <WorkMark work={s.work} />{s.conclusion && <span className="mark mark-done">{t('list.accepted', { level: s.conclusion.level })}</span>}</span></Link>
+        <strong>{s.name}</strong><span className="tile-line">{t(`stain.${s.stain}` as Key)} <WorkMark work={s.work} />{s.conclusion && <span className="mark mark-done">{t('list.accepted', { level: s.conclusion.level })}</span>}
+          {s.questions && <span className={s.questions.pending ? 'mark mark-waiting' : 'mark mark-done'}>
+            {t(s.questions.pending ? 'questions.badgePending' : 'questions.badgeDone', { answered: s.questions.answered, total: s.questions.total })}
+          </span>}</span></Link>
     </div>;
   })}</div>;
 }
@@ -194,9 +197,25 @@ export function ProjectPage() {
     const facts = ([['project.animal', p.animal], ['project.species', p.species], ['project.group', p.group], ['project.sex', p.sex && t(`project.sex.${p.sex}` as Key)], ['project.age_group', [p.age_group && t(`age.${p.age_group}` as Key), p.age].filter(Boolean).join(', ')], ['project.protocol', p.protocol],
       ['section.stain', p.stain && t(`stain.${p.stain}` as Key)], ['section.scale', p.um_per_px ? num(p.um_per_px, 3) : '']] as [Key, string][]).filter(([, v]) => v);
     const meta = ({ name, animal, species, group, sex, age_group, age, protocol, note, stain, um_per_px, quarter_turns }: FullProject): ProjectMeta => ({ name, animal, species, group, sex, age_group, age, protocol, note, stain, um_per_px, quarter_turns });
-    return <Page wide title={p.name} trail={trail} actions={<>{can('researcher') && p.sections.length > 0 && <Button kind="main" onClick={() => setAdding(true)}>{t('section.upload')}</Button>}{p.sections.length > 0 && <Link className="btn btn-plain" to={`/projects/${p.id}/review`}>{t('review.nav')}</Link>}<Button onClick={() => setSaving(true)}>{t('archive.exportShort')}</Button>{can('researcher') && <Button onClick={() => setDraft(meta(p))}>{t('project.edit')}</Button>}</>}>
+    const q = p.questions;
+    const hasPendingQ = !!q?.has_questions && q.pending_questions > 0;
+    const qPct = q && q.total_questions > 0 ? Math.round((100 * q.answered_questions) / q.total_questions) : 0;
+    return <Page wide title={p.name} trail={trail} actions={<>{can('researcher') && p.sections.length > 0 && <Button kind={hasPendingQ ? 'plain' : 'main'} onClick={() => setAdding(true)}>{t('section.upload')}</Button>}{p.sections.length > 0 && <Link className={hasPendingQ ? 'btn btn-main' : 'btn btn-plain'} to={`/projects/${p.id}/review`}>{hasPendingQ ? t('questions.openCount', { n: q.pending_questions }) : t('review.nav')}</Link>}<Button onClick={() => setSaving(true)}>{t('archive.exportShort')}</Button>{can('researcher') && <Button onClick={() => setDraft(meta(p))}>{t('project.edit')}</Button>}</>}>
       {saving && <ExportDialog project={p.id} name={p.name} onClose={() => setSaving(false)} />}
       {adding && <Upload project={p} onClose={() => setAdding(false)} onDone={state.reload} />}
+      {q?.has_questions && <section className={hasPendingQ ? 'questions-banner' : 'questions-banner questions-banner-done'} aria-label={t('questions.title')}>
+        <div className="questions-banner-body">
+          <h2>{t('questions.title')}</h2>
+          <p>{hasPendingQ
+            ? t('questions.bannerPending', { answered: q.answered_questions, total: q.total_questions, secDone: q.answered_sections, secTotal: q.total_sections })
+            : t('questions.bannerDone', { total: q.total_questions })}</p>
+          <div className="questions-bar" aria-hidden="true"><i style={{ width: `${qPct}%` }} /></div>
+        </div>
+        <div className="actions">
+          <Link className={hasPendingQ ? 'btn btn-main' : 'btn btn-plain'} to={`/projects/${p.id}/review`}>{t(hasPendingQ ? 'questions.open' : 'questions.viewAnswers')}</Link>
+          <Button kind={hasPendingQ ? 'plain' : 'main'} onClick={() => setSaving(true)}>{t('questions.exportZip')}</Button>
+        </div>
+      </section>}
       <Path c={p.counts} />
       <Next p={p} reload={state.reload} onEdit={() => setDraft(meta(p))} />
       <h2>{t('project.about')}</h2>{facts.length ? <dl className="facts">{facts.map(([k, v]) => <Fragment key={k}><dt>{t(k)}</dt><dd>{v}</dd></Fragment>)}</dl> : <p className="hint">{t('project.noFacts')}</p>}{p.note && <p className="note">{p.note}</p>}
