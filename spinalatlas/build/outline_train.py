@@ -12,9 +12,14 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
-from outline_drawn import Drawn
-from outline_sources import digest, inventory, selection
 from torch import nn
+
+if __package__:
+    from .outline_drawn import Drawn
+    from .outline_sources import digest, inventory, selection
+else:
+    from outline_drawn import Drawn
+    from outline_sources import digest, inventory, selection
 
 BATCH = 12
 

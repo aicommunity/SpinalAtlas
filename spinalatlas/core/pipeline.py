@@ -243,8 +243,9 @@ def species_issue(cfg: dict) -> str:
 
 
 def refuse(cfg: dict, out: Path, gray: Polygon, origin: str, reason: str, lev: dict | None = None, extra: tuple = (), count: int | None = None, hint: int | None = None,
-           issue: dict | None = None, doubts: list[str] | None = None) -> dict:
+           issue: dict | None = None, doubts: list[str] | None = None, *, upright: dict | None = None, sides: dict | None = None, section: dict | None = None) -> dict:
     """Сохранить только наблюдения и объяснение, не строя атласную карту."""
+    from .section_research import integration
     data = {"refused": True, "best_segment": None, "mass_within_1": 0.0, "positions": {}, "segments": {}}
     if lev:
         data.update(lev["extra"])
@@ -257,14 +258,18 @@ def refuse(cfg: dict, out: Path, gray: Polygon, origin: str, reason: str, lev: d
         result["map_issue"] = issue
     if doubts:
         result["doubts"] = doubts
+    # В v4 независимая оценка и данные для серии считаются даже при отказе основной карты (если контур валиден).
+    if lev is not None and upright is not None and sides is not None and section is not None:
+        integration.attach(result, cfg, upright, sides, section)
     io.write_json(out / "result.json", result)
     features = [feat(gray, name="gray_matter", origin=origin), *extra]
     io.write_json(out / "contours.geojson", {"type": "FeatureCollection", "units": "px", "quarter_turns": cfg.get("quarter_turns", 0), "features": features})
     page = out / "report.html"
     turn = f"<p>Проверьте поворот снимка. Возможно, его нужно повернуть ещё {report.TURN[hint]}.</p>" if hint and map_quality.checked(cfg) else ""
     note = "Назначения и площади не рассчитаны." if issue and issue["code"] == "invalid_geometry" else "Перенос областей не выполнялся."
+    extra_html = report.research(result["level"])
     page.write_text('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Отказ</title><h1>Карта не построена</h1>'
-                    f'<p>{html.escape(reason)}</p>{turn}<p>Контуры сохранены отдельно. {note}</p></html>', encoding="utf-8")
+                    f'<p>{html.escape(reason)}</p>{turn}<p>Контуры сохранены отдельно. {note}</p>{extra_html}</html>', encoding="utf-8")
     return {"report": str(page), "text": "Карта не построена. " + reason, "out": str(out), "result": result}
 
 
@@ -314,13 +319,14 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     upright = {n: cv2.warpAffine(s[n], rot, s["gm"].shape[::-1], flags=cv2.INTER_NEAREST) for n in ("gm", "cord")}
 
     say(0.2, "Сегмент среза")
-    def stop(reason: str, estimate=None, issue=None, check_turn=False):
+    def stop(reason: str, estimate=None, issue=None, check_turn=False, with_sides=None):
         cord = feat(mask_polygon(s["cord"], k), name="cord", origin="manual" if trace and trace.get("cord") else "image")
         canal = {"type": "Feature", "geometry": {"type": "Point", "coordinates": (np.array(s["canal"]) / k).tolist()},
                  "properties": {"name": "canal", "origin": "manual" if trace and trace.get("canal") else "image" if s["canal_seen"] else "computed"}}
         hint = orient.from_ring(ring, list(ref.values())) if estimate is not None or check_turn else None
         return refuse(cfg, out, mask_polygon(s["gm"], k), "manual" if trace else "image", reason, estimate, (cord, canal), hint=hint, issue=issue,
-                      doubts=s["doubts"] if map_quality.checked(cfg) else None)
+                      doubts=s["doubts"] if map_quality.checked(cfg) else None,
+                      upright=upright if with_sides is not None else None, sides=with_sides, section=s if with_sides is not None else None)
 
     if issue := species_issue(cfg):
         return stop(issue)
@@ -333,7 +339,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
             if map_quality.checked(cfg):
                 return stop(f"Причина отказа — {segment.NOT_BUTTERFLY}.", check_turn=True)
             return stop("Контур не похож на серое вещество. Проверьте снимок, поворот и границы.")
-        return stop("Сегмент определён неуверенно. Проверьте контур или задайте диапазон по протоколу.", lev)
+        return stop("Сегмент определён неуверенно. Проверьте контур или задайте диапазон по протоколу.", lev, with_sides=sides)
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     hint = orient.from_ring(ring, list(ref.values()))

@@ -147,12 +147,12 @@ def test_hypothesis_preserves_limits_scale_and_orientation(monkeypatch):
         ({"accepted": [False]}, "low_mass"),
         ({"valid_geometry": [False]}, "geometry"),
     ]:
-        result = integration.hypothesis({**d, **patch}, cfg, level)
+        result = integration.hypothesis({**d, **patch}, cfg | {"research_version": 3}, level)
         assert result["status"] == "refused" and result["reasons"] == [code] and "segment" not in result
     monkeypatch.setattr(evidence, "predict", lambda *args: d)
     res = {"level": dict(level), "candidates": {"L1_R": 1}}
     gray, cord = d["masks"][0]
-    integration.attach(res, cfg, {}, {}, {"gm": gray, "cord": cord, "scale": 0.5})
+    integration.attach(res, cfg | {"research_version": 3}, {}, {}, {"gm": gray, "cord": cord, "scale": 0.5})
     note = res["level"].pop("research")
     assert note["segment"] == "T9" and note["status"] == "review"
     assert set(note["reasons"]) >= {"differs", "large_disagreement", "manual_position", "outside_limit", "age_unknown"}
@@ -176,7 +176,7 @@ def test_legacy_and_invalid_inputs(monkeypatch, error):
         integration.attach(res, cfg | options, {}, {}, {})
         assert res == {"level": {"refused": False}}
     res = {"level": {"refused": True}}
-    integration.attach(res, cfg, {}, {}, {})
+    integration.attach(res, cfg | {"research_version": 3}, {}, {}, {})
     assert res == {"level": {"refused": True}}
     res["level"]["refused"] = False
     integration.attach(res, cfg, {}, {}, {})
@@ -186,12 +186,13 @@ def test_legacy_and_invalid_inputs(monkeypatch, error):
 
 def test_report_and_frozen_resources():
     param = MyelinParams(image="file.png")
-    assert param.research_version == integration.VERSION == 3
+    assert param.research_version == integration.VERSION == 4
     assert "research_version" not in param.model_json_schema()["properties"]
     old = provenance("section.myelin", {"map_version": 1})["resources"]
     new = provenance("section.myelin", param.model_dump())["resources"]
     assert "research" not in old
     assert {k.split("/")[0] for k in new["research"]} == {"evidence", "section", "sequence"}
+    assert "section/v4.json" in new["research"] and "sequence/model_v2.json" in new["research"]
     assert all(len(digest) == 64 for digest in new["research"].values())
     assert report.research({}) == ""
     lev = {"best_segment": "T7", "research": {"segment": "T9", "alternative": "T10", "message": "<test>"}}
