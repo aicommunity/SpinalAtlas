@@ -1,6 +1,6 @@
 [[groups]]
 title = ""
-pages = ["index.md"]
+pages = ["index.md", "release-0.0.3.md"]
 
 [[groups]]
 title = "Пользователю"

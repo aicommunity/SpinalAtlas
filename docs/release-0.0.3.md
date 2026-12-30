@@ -1,0 +1,46 @@
+# Изменения в версии 0.0.3
+
+## Главное
+
+Версия `0.0.3` обновляет алгоритмическое ядро (`map_version = 2`, `research_version = 4`, единая байесовская модель серий `sequence.py`), устраняет критические узкие места производительности сервера и веб-редакторов, добавляет пирамидальный тайловый просмотр крупных панорам (WSI > 4096 px) и режим быстрого экспертного ревью для гистолога — при **полной обратной совместимости** точного повтора (`repeat`) расчётов `0.0.1` и `0.0.2`.
+
+## Безопасность, целостность данных и надёжность (Этап 0)
+
+- Защищено скачивание результатов (`/jobs/{id}/files/...` проверяет `is_relative_to`), запрещён перезапуск/подмена входов чужих срезов, ограничено число неудачных попыток входа с одного IP, исключён `sessionStorage`-переход прав.
+- Устранены гонки при записи заключений (`conclusion_lock`), падения при перестройке атласа без `atlas.json`, числовые граничные дефекты в `level.py`, `register.py` и `series.py`, синхронизированы справка и документация.
+
+## Алгоритмическое ядро `map_version = 2` (Этап 1A)
+
+- **Равные априорные вероятности сегментов и лог-слияние половин:** устранено смещение в сторону сегментов с тремя позициями, добавлена метрика согласия левой и правой половины `bilateral_agreement`.
+- **Единый модуль выравнивания `core/align.py`:** расширенный диапазон наклона `±35°` и защита от выпуклых овалов (`outline.SOLIDITY = 0.94`).
+- **Регистрация TPS v2 (`core/register.py`):** якорь центрального канала и точная сериализация преобразований (`Transform`/`Frame`). Официальный бенчмарк `assign`: **A1 вырос с 89,93 % до 90,78 % (порог 90 % выполнен)**, A2–A3 — с 80,60 % до 81,71 %; бенчмарк `register`: улучшены все 6 метрик, 0/166 инверсий.
+- **Сегментация NeuN и клетки:** масштабно-адаптивные `CellParams`, нормированная локальная коррекция освещённости (без краевого ореола склейки), тайловый Cellpose для панорам, CUDA-провайдер ONNX для StarDist, перевод `outline_net.py` на ONNX Runtime, облачный `segment.neun` с `cKDTree` и единый стиль отчётов NeuN.
+
+## Производительность сервера и редакторов (Этап 1B)
+
+- Серверный mtime/size-кэш метаданных и проектная выборка `by_project()` (`GET /projects/{pid}` для 200 срезов < 50 мс), SQLite-индексы очереди, неблокирующая очистка в `finish()`, single-flight и LRU-кэш `state/thumbs/` (до 1 ГБ).
+- Однократная загрузка ZIP-архива при импорте (`staging_id` в `state/staged/`), эндпоинты отката ручной разметки `DELETE /api/v1/sections/{sid}/{gray|points|control|borders}` с сохранением истории.
+- Гибридный `<canvas>` + `SpatialGrid` в `Points.tsx` и `Result.tsx` (60 FPS и мгновенный клик на >20 000 нейронов), учёт `quarter_turns` в `Points.tsx` и `Scale.tsx`, горячие клавиши и `onCancel`, отложенная проверка `selfCrossing()` при перетаскивании в `Gray.tsx`, пакетное сохранение порядка в `Series.tsx` и debounce в `Figure.tsx`.
+
+## Вероятностная оценка `v4` и единая модель серий (Этап 2A)
+
+- Единый модуль морфологии `core/morphology.py` (16 активных признаков рогов, исключены 19 нулевых колонок) и детерминированные генераторы ресурсов `build/{section_v4,evidence_bank,series_reference}.py`.
+- **Регуляризованная вероятностная модель `research_version = 4`** (`resources/section/v4.json`, 11 глобальных скалярных параметров, без каскада ~60 правил) показывает сегмент, **90 % доверительный интервал** и вероятности отделов даже при отказе основного метода:
+  - Строгий LOAO (`N = 267`, 3 открытые кошки): `±1 = 85,0 %`, `±2 = 97,4 %`, `MAE = 0,79`, отдел `94,4 %`, `NLL = 1,46`, `CI90 = 97,0 %`.
+  - Стресс-тест (`+20 %` растяжение + `15 %` асимметрия + `±10°` наклон): `±1 = 80,5 %`, `MAE = 1,06`, отдел `95,1 %`, `CI90 = 94,8 %`.
+  - Невиденные синтетические животные (`N = 166`): превосходит `v3` по точности отдела (`78,9 %` против `72,9 %`) и `MAE` (`2,98` против `3,72`).
+- **Единый байесовский декодер серий `core/sequence.py`** (`resources/sequence/model_v2.json`): поддерживает режим порядка и физические координаты `distance_mm` с региональной усадкой, 90 % интервалами, флагами разрыва `> 8 мм`, NeuN и котятами.
+- **Приёмка разметки гистолога:** добавлен сравнительный скрипт `tools/eval_histologist.py` (`0.0.2` vs `0.0.3`, директория, ZIP и `--synthetic`). Независимая валидация на разметке гистолога запланирована после поступления экспертных данных (цикл `0.1.0`).
+
+## Тайловый WSI-просмотр, UX, быстрое ревью и CLI (Этап 2B)
+
+- **Пирамидальные тайлы WSI (`> 4096 px`):** `server/tiles.py` (`GET /sections/{id}/tiles/info` и `/tiles/{z}/{x}/{y}.jpg`, 512×512, `tifffile` для пирамидальных TIFF, кэш + single-flight) и прогрессивный `Canvas.tsx` во всех редакторах.
+- **Модульный `Result`, `v4` и шкала `мм`:** разбиение `Result.tsx` на модули, таблица `v4`, переключение оси графика серии «По номеру / По расстоянию, мм» с 90 % интервалами и разрывами `> 8 мм`, упрощённое заключение с прямой кнопкой «Пересчитать для …», клавиатурный зум/пан, ARIA-вкладки, баннер потери связи, доступный `<ConfirmDialog>`, отказ от сырых `fetch()` и жёстких размеров `1494×1931`.
+- **Быстрое ревью для гистолога (`/projects/{pid}/review`):** последовательный просмотр срезов (`←`/`→`, слои `1–4`), быстрое принятие заключения, структурированные отметки по контуру/сегменту/границам и экспорт протокола в JSON/CSV.
+- **Пакетные операции и CLI-паритет:** массовое изменение окраски/масштаба/поворота и запуск расчётов в проекте; новые команды CLI `section process` (полные параметры), `section conclusion`, `section revert`, `series show/set`, `project summary`, `animals`, `sources list`, `trash list/restore`, `worker-token list/add/revoke`.
+
+---
+
+## English Summary (0.0.3)
+
+SpinalAtlas `0.0.3` introduces core pipeline `map_version = 2` (equal segment priors, log-space bilateral fusion, ±35° alignment, canal-anchored TPS v2 lifting official NeuN `assign` A1 to **90.78%**, scale-aware tiled Cellpose + CUDA ONNX StarDist), replaces the ad-hoc `v1–v3` rule cascade with regularized probabilistic **`research_version = 4`** (LOAO ±1 = 85.0%, region = 94.4%, CI90 = 97.0%, decoupled from primary refusal) and unified Bayesian **`core/sequence.py`** (order + `distance_mm` with 90% CI, NeuN, and kittens), adds pyramidal **WSI tile streaming (`> 4096 px`)**, `<canvas>` + `SpatialGrid` 60 FPS neuron rendering, a dedicated **histologist quick-review mode** with JSON/CSV export, batch project operations, and full CLI parity—while preserving bit-exact `repeat` replay for `0.0.1` and `0.0.2` runs. Independent expert histologist benchmark validation is scheduled for the `0.1.0` cycle using `tools/eval_histologist.py`.
