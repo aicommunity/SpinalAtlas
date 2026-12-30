@@ -22,7 +22,20 @@ spinalatlas section list --project koshka-12
 spinalatlas project export koshka-12 --out koshka.zip   # для другой установки
 spinalatlas project import koshka.zip --preview
 spinalatlas project import koshka.zip
-spinalatlas section process opyt-12 --pipeline myelin --wait
+spinalatlas section process opyt-12 --pipeline myelin --level-from L3 --level-to L6 --age adult --contour checked --wait
+spinalatlas section conclusion opyt-12 --job НОМЕР --level L4 --note "проверено"
+spinalatlas section conclusion opyt-12 --revoke
+spinalatlas section revert opyt-12 gray                    # сбросить ручную разметку (сохранив в истории)
+spinalatlas series show koshka-12
+spinalatlas series set koshka-12 s1 s2 s3 --distance s1=0 --distance s2=2.5 --distance s3=6.0
+spinalatlas project summary koshka-12 --csv summary.csv
+spinalatlas animals --metric density --stain myelin
+spinalatlas sources list
+spinalatlas trash list
+spinalatlas trash restore НОМЕР_В_КОРЗИНЕ
+spinalatlas worker-token list
+spinalatlas worker-token add gpu-lab
+spinalatlas worker-token revoke НОМЕР_ТОКЕНА
 spinalatlas job list
 spinalatlas job logs НОМЕР --follow
 spinalatlas job download НОМЕР папка
@@ -31,7 +44,7 @@ spinalatlas job repeat НОМЕР --wait
 
 `job repeat` считает ещё раз с входами, какими они были тогда, и сравнивает результат. Код возврата ненулевой, если числа не совпали.
 
-`--pipeline` принимает `myelin` (карта пластин) и `neurons` (поиск нейронов и карта). С ключом `--wait` команда ждёт конца расчёта. Если он не удался, код возврата будет ненулевым: это удобно в скриптах.
+`--pipeline` принимает `myelin`, `neurons`, `neurons-from-cells` (с `--cells-job`) и `neurons-from-points`. Доступны параметры `--level-from`, `--level-to`, `--position`, `--age`, `--contour`, `--candidates`, `--min-agreement` и `--priority`. С ключом `--wait` команда ждёт конца расчёта. Если он не удался, код возврата будет ненулевым: это удобно в скриптах.
 
 Любой тип расчёта можно поставить напрямую:
 

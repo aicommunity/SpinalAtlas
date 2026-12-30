@@ -62,7 +62,8 @@ def test_simulated_profile_conflict_keeps_map_and_raw_gate():
     level = {"best_segment": "L4", "refused": False}
     old = integration.hypothesis(d, dict(cfg, research_version=2), level)
     assert old["version"] == 2 and "profile_check" not in old and "profile_weights" not in old
-    new = integration.hypothesis(d, cfg, level)
+    v3_cfg = dict(cfg, research_version=3)
+    new = integration.hypothesis(d, v3_cfg, level)
     assert new["profile_check"] == {"before": "L4", "after": "T1", "shape": "T1", "review": True}
     assert new["segment"] == new["baseline"] == "T1" and new["status"] == "review"
     assert {"profile_review", "department_change", "large_correction", "manual_position", "outside_limit"} <= set(new["reasons"])
@@ -72,7 +73,7 @@ def test_simulated_profile_conflict_keeps_map_and_raw_gate():
     assert "Проверка профиля" in report.research(dict(level, research=new))
     assert json.dumps(new, allow_nan=False)
     assert level["best_segment"] == "L4" and cfg["position"] == "L4_R" and p.argmax() == 24
-    rejected = integration.hypothesis(dict(d, accepted=[False]), cfg, level)
+    rejected = integration.hypothesis(dict(d, accepted=[False]), v3_cfg, level)
     assert rejected["status"] == "refused" and "profile_check" not in rejected and "segment" not in rejected
 
 
