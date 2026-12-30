@@ -243,9 +243,9 @@ def test_myelin_version_is_internal_and_strict():
 def test_only_exact_replay_uses_the_frozen_myelin_version(specimen, monkeypatch, version):
     c, s, job, run = specimen
     meta = json.loads((run / "inputs.json").read_bytes())
-    meta["params"].update(map_version=1, research_version=version)
+    meta["params"].update(map_version=2, research_version=version)
     io.write_json(run / "inputs.json", meta)
-    job["params"]["research_version"] = version
+    job["params"].update(map_version=2, research_version=version)
 
     async def queue(method, path, body=None, params=None):
         if method == "POST":

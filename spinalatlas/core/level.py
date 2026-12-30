@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 
 import cv2
 import numpy as np
@@ -149,9 +150,58 @@ def scores(query: dict, ref: list[dict], metrics: tuple[str, ...]) -> np.ndarray
     return np.mean([v / m if (m := float(np.median(v))) > 0 else v for v in d], axis=0)
 
 
-def probabilities(score: np.ndarray, temperature: float) -> np.ndarray:
+def segment_prior(ids: list[str]) -> np.ndarray:
+    """Равный априорный вес каждого сегмента независимо от числа его позиций (2 или 3) в атласе."""
+    segs = [i.split("_")[0] for i in ids]
+    counts = Counter(segs)
+    w = np.array([1.0 / counts[s] for s in segs], float)
+    return w / w.sum()
+
+
+def probabilities(score: np.ndarray, temperature: float, prior: np.ndarray | None = None) -> np.ndarray:
     p = np.exp(-(score - score.min()) / temperature)
-    return p / p.sum()
+    if prior is not None:
+        p = p * np.asarray(prior, float)
+    total = float(p.sum())
+    return p / total if total > 0 else np.full_like(p, 1.0 / len(p))
+
+
+def fuse_sides(by_side: dict[str, np.ndarray], allowed: np.ndarray, min_dist: dict[str, float] | None = None) -> tuple[np.ndarray, dict[str, float]]:
+    """Логарифмическое объединение левой и правой половин с ослаблением веса повреждённой половины."""
+    keys = list(by_side)
+    if len(keys) == 1:
+        return by_side[keys[0]].copy(), {keys[0]: 1.0}
+    if min_dist and all(np.isfinite(min_dist.get(k, np.nan)) for k in keys):
+        best_d = min(min_dist[k] for k in keys)
+        raw = {k: float(np.exp(-max(0.0, min_dist[k] - best_d) / 0.12)) for k in keys}
+        tot = sum(raw.values())
+        clipped = {k: float(np.clip(v / tot, 0.15, 0.85)) for k, v in raw.items()}
+        ctot = sum(clipped.values())
+        weights = {k: v / ctot for k, v in clipped.items()}
+    else:
+        weights = {k: 1.0 / len(keys) for k in keys}
+    tiny = np.finfo(float).tiny
+    log_p = sum(weights[k] * np.log(np.maximum(by_side[k][allowed], tiny)) for k in keys)
+    log_p = log_p - float(np.max(log_p))
+    q = np.exp(log_p)
+    q /= float(q.sum())
+    out = np.zeros_like(by_side[keys[0]], dtype=float)
+    out[allowed] = np.maximum(q, tiny)
+    return out, weights
+
+
+def bilateral_agreement(by_side: dict[str, np.ndarray], ids: list[str], weights: dict[str, float]) -> dict:
+    """Согласие левой и правой половин: перекрытие распределений Бхаттачарии и расхождение в сегментах."""
+    segs = {k: by_segment(v, ids) for k, v in by_side.items()}
+    order = list(next(iter(segs.values())))
+    if "left" in segs and "right" in segs:
+        overlap = float(sum(np.sqrt(max(0.0, segs["left"][s]) * max(0.0, segs["right"][s])) for s in order))
+        best_l = max(segs["left"], key=segs["left"].get)
+        best_r = max(segs["right"], key=segs["right"].get)
+        gap = abs(order.index(best_l) - order.index(best_r))
+    else:
+        overlap, gap = 1.0, 0
+    return {"overlap": round(overlap, 4), "side_gap": int(gap), "weights": {k: round(float(v), 3) for k, v in weights.items()}}
 
 
 def calibrate(queries: list[dict], truth: list[str], ref: dict[str, dict], metrics: tuple[str, ...]) -> dict:

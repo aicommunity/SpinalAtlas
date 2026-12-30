@@ -135,15 +135,74 @@ def match(lab: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float = 15
 
 
 def pairs(c: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float, inside: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Номера клеток и точек, которые соответствуют друг другу. inside — лежит ли точка внутри самой клетки."""
+    """Номера клеток и точек, которые соответствуют друг другу. inside — лежит ли точка внутри самой клетки.
+
+    Разреженное сопоставление через cKDTree и связные компоненты двудольного графа: результат математически
+    совпадает с плотной задачей о назначениях, но не требует O(N*M) памяти на больших панорамах.
+    """
+    from collections import deque
+
     from scipy.optimize import linear_sum_assignment
+    from scipy.spatial import cKDTree
+
     if not len(c) or not len(points):
         return np.zeros(0, int), np.zeros(0, int)
-    d = np.linalg.norm(c[:, None] - points[None], axis=2)
-    ok = d <= tol if inside is None else (d <= tol) | inside
-    i, j = linear_sum_assignment(np.where(ok, d - 1e3 - 1e3 * sure[None], 0))
-    good = ok[i, j]
-    return i[good], j[good]
+    c = np.asarray(c, float)
+    points = np.asarray(points, float)
+    sure = np.asarray(sure, bool)
+
+    # Строим разреженные допустимые рёбра (клетка i, точка j)
+    edges_i: dict[int, set[int]] = {}
+    edges_j: dict[int, set[int]] = {}
+    tree = cKDTree(points)
+    for i, js in enumerate(tree.query_ball_point(c, tol)):
+        if js:
+            edges_i[i] = set(js)
+            for j in js:
+                edges_j.setdefault(j, set()).add(i)
+    if inside is not None:
+        in_i, in_j = np.nonzero(inside)
+        for i, j in zip(in_i.tolist(), in_j.tolist()):
+            edges_i.setdefault(i, set()).add(j)
+            edges_j.setdefault(j, set()).add(i)
+
+    if not edges_i:
+        return np.zeros(0, int), np.zeros(0, int)
+
+    out_i: list[int] = []
+    out_j: list[int] = []
+    visited_i: set[int] = set()
+    for start_i in sorted(edges_i):
+        if start_i in visited_i:
+            continue
+        comp_i: list[int] = []
+        comp_j: set[int] = set()
+        queue: deque[int] = deque([start_i])
+        visited_i.add(start_i)
+        while queue:
+            u = queue.popleft()
+            comp_i.append(u)
+            for v in edges_i[u]:
+                if v not in comp_j:
+                    comp_j.add(v)
+                    for nxt in edges_j[v]:
+                        if nxt not in visited_i:
+                            visited_i.add(nxt)
+                            queue.append(nxt)
+        ci = np.array(sorted(comp_i), int)
+        cj = np.array(sorted(comp_j), int)
+        d = np.linalg.norm(c[ci, None] - points[None, cj], axis=2)
+        ok = d <= tol if inside is None else (d <= tol) | inside[np.ix_(ci, cj)]
+        cost = np.where(ok, d - 1e3 - 1e3 * sure[cj][None], 0.0)
+        ri, rj = linear_sum_assignment(cost)
+        good = ok[ri, rj]
+        out_i.extend(ci[ri[good]].tolist())
+        out_j.extend(cj[rj[good]].tolist())
+
+    if not out_i:
+        return np.zeros(0, int), np.zeros(0, int)
+    order = np.argsort(out_i)
+    return np.asarray(out_i, int)[order], np.asarray(out_j, int)[order]
 
 
 def by_areas(c: np.ndarray, marked: list[dict], areas: list[dict], tol: float = 15.0) -> dict:

@@ -21,6 +21,9 @@ from shapely.geometry import Polygon
 
 from ..core.map_quality import valid
 from ..core.paths import RESOURCES
+from ..core.pipeline import Frame
+from ..core.pipeline_neun import AxisFrame
+from ..core.register import Transform
 from ..core.report import COLORS
 from ..core.segments import about
 from .sections import SectionError, write_json
@@ -97,11 +100,25 @@ def _read(p: Path, stamp: float) -> dict:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+def _project_entry(entry: dict):
+    """Точная функция отображения координат атласа (мм) -> пиксели снимка, если записана в transforms.json."""
+    exact = entry.get("exact")
+    if isinstance(exact, dict) and "transform" in exact and "frame" in exact:
+        t = Transform.from_dict(exact["transform"])
+        fd = exact["frame"]
+        fr = AxisFrame.from_dict(fd) if fd.get("kind") == "axis_frame" else Frame.from_dict(fd)
+        return lambda xy: fr.to_image(t(xy))
+    return None
+
+
 @lru_cache(64)
-def _moves(run: Path, stamp: float) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Куда совмещение перенесло точки атласа: вариант и половина -> миллиметры атласа и пиксели снимка."""
+def _moves(run: Path, stamp: float) -> dict[str, tuple[np.ndarray, np.ndarray, object]]:
+    """Куда совмещение перенесло точки атласа: вариант и половина -> миллиметры атласа, пиксели и точное преобразование."""
     d = json.loads((run / "transforms.json").read_text(encoding="utf-8"))
-    return {k: (np.array(v["points_atlas_mm"]), np.array(v["points_image_px"])) for k, v in d.items() if "points_image_px" in v}
+    return {
+        k: (np.array(v["points_atlas_mm"]), np.array(v["points_image_px"]), _project_entry(v))
+        for k, v in d.items() if "points_image_px" in v or "exact" in v
+    }
 
 
 def digest(data: dict) -> str:
@@ -233,9 +250,12 @@ class Sources:
             if not flat:
                 continue
             xy = np.array(flat, float)
-            for side, (a, b) in sides.items():
-                a, keep = np.unique(a.round(4), axis=0, return_index=True)
-                px = np.round(RBFInterpolator(a, b[keep], kernel="thin_plate_spline", neighbors=min(60, len(a)))(xy), 1).tolist()
+            for side, (a, b, exact_fn) in sides.items():
+                if exact_fn is not None:
+                    px = np.round(exact_fn(xy), 1).tolist()
+                else:
+                    a, keep = np.unique(a.round(4), axis=0, return_index=True)
+                    px = np.round(RBFInterpolator(a, b[keep], kernel="thin_plate_spline", neighbors=min(60, len(a)))(xy), 1).tolist()
                 rings: dict[tuple, dict[str, list]] = {}
                 for sid, kind, n, part, start, size in slots:
                     rings.setdefault((sid, kind, n), {}).setdefault(part, []).append(px[start:start + size])

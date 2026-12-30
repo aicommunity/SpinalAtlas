@@ -15,10 +15,11 @@ BARS_UM = (50, 100, 200, 250, 500, 1000, 2000, 5000)
 FONT = "Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif"
 WORDS = {
     "ru": {"um": "мкм", "mm": "мм", "gray": "край серого вещества", "hand": "граница проведена вручную", "doubt": "метка неуверенная", "level": "Сегмент", "refused": "Сегмент не определён",
-           "source": "Границы пластин перенесены из атласа Veshchitskii et al., 2022 (doi:10.3389/fnana.2022.1034395, CC BY 4.0) программой SpinalAtlas {v}"},
+           "source": "Границы пластин перенесены из атласа {atlas} программой SpinalAtlas {v}"},
     "en": {"um": "µm", "mm": "mm", "gray": "gray matter outline", "hand": "border drawn by hand", "doubt": "uncertain label", "level": "Level", "refused": "Level undetermined",
-           "source": "Laminar borders transferred from the atlas of Veshchitskii et al., 2022 (doi:10.3389/fnana.2022.1034395, CC BY 4.0) with SpinalAtlas {v}"},
+           "source": "Laminar borders transferred from the atlas {atlas} with SpinalAtlas {v}"},
 }
+DEFAULT_ATLAS = "Veshchitskii et al., 2022 (doi:10.3389/fnana.2022.1034395, CC BY 4.0)"
 
 
 def bar(um_per_px: float, width_px: float) -> tuple[int, float]:
@@ -96,8 +97,9 @@ def build(m: dict, img: np.ndarray, version: str, level: str = "", width_mm: flo
             x += wide + 1.2 * size
         out.append(f'<g id="legend" {text}>{"".join(rows)}</g>')
         y += 0.6 * size
+    atlas_label = (m.get("atlas") or {}).get("source") or DEFAULT_ATLAS
     small, line, lines = 0.75 * size, "", []
-    for word in w["source"].format(v=version).split():  # перенос строк вручную: в SVG его нет
+    for word in w["source"].format(atlas=atlas_label, v=version).split():  # перенос строк вручную: в SVG его нет
         if (len(line) + len(word)) * small * 0.54 > pw and line:
             lines.append(line)
             line = ""

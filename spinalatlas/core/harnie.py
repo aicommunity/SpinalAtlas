@@ -131,33 +131,8 @@ def upright(contour: np.ndarray, px: float = 40.0) -> tuple[Polygon, float, floa
 
 def upright_full(contour: np.ndarray, px: float = 40.0) -> tuple[Polygon, float, float, float, float]:
     """Поворачивает сечение осью симметрии вертикально; начало — середина спайки на оси. Возвращает симметрию и угол."""
-    import cv2
-    c = np.asarray(contour)
-    r = np.abs(c).max() * 1.5
-    n = int(2 * r * px) | 1
-    best = (-1.0, 0.0, 0.0)
-    for step, span, around in ((4.0, 40.0, 0.0), (1.0, 4.0, None)):
-        for a in np.arange(-span, span + 0.1, step) + (best[1] if around is None else around):
-            t = np.radians(a)
-            q = c @ np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]])
-            m = np.zeros((n, n), np.uint8)
-            cv2.fillPoly(m, [np.round(q * px + n // 2).astype(np.int32)], 1)
-            cols = m.sum(0).astype(float)
-            f, b = (np.fft.rfft(q, 2 * n, axis=1) for q in (m, m[:, ::-1]))
-            g = np.fft.irfft((f * np.conj(b)).sum(0), 2 * n)  # сдвиг только вдоль x
-            k = int(np.argmax(g))
-            i = g[k]
-            k = k - 2 * n if k > n else k
-            best = max(best, (float(i / (2 * cols.sum() - i)), float(a), k / 2 / px))
-    sym, a, dx = best
-    t = np.radians(a)
-    p = Polygon(c @ np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]]) - [dx, 0]).buffer(0)
-    y0, y1 = p.bounds[1], p.bounds[3]
-    from shapely.geometry import LineString
-    line = p.intersection(LineString([(0, y0 - 1), (0, y1 + 1)]))
-    y = line.centroid.y if not line.is_empty else p.centroid.y
-    from shapely.affinity import translate
-    return translate(p, 0, -y), sym, a, dx, y
+    from . import align
+    return align.upright_contour(contour, px=px, max_deg=40.0)
 
 
 def halves(p: Polygon) -> dict[str, Polygon]:

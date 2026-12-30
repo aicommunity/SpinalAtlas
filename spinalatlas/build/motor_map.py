@@ -173,7 +173,8 @@ def position(pid: str, found: dict[str, np.ndarray]) -> list[list[list[float]]]:
     """Область одной позиции: свои клетки и клетки соседних, перенесённые подгонкой контура серого вещества."""
     at = atlas.load()
     body = lambda k: regions.main_body(at[k]["gray_matter"], regions.load(k))
-    return area(pid, [q if k == pid else register.fit(body(k), body(pid))(q) for k, q in found.items()], at[pid])
+    # Файл veshchitskii2022-chat.json собран регистрацией v1; сохраняем воспроизводимость ресурса.
+    return area(pid, [q if k == pid else register.fit(body(k), body(pid), version=1)(q) for k, q in found.items()], at[pid])
 
 
 def near(pid: str) -> list[str]:

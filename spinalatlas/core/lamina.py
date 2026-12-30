@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -162,7 +163,8 @@ def save(pid: str, pos: dict, lines: list[np.ndarray], labels: list, status: str
 
 def rebuild(folder=None) -> dict[str, list[str]]:
     """Собирает области заново по сохранённым линиям. Нужно после изменения контура A0. folder — папка атласа, иначе правки пользователя."""
-    at, out = atlas.load(), {}
+    at = atlas.load(str(folder)) if (folder is not None and (Path(folder) / "atlas.json").is_file()) else atlas.load()
+    out = {}
     for p in sorted((resolve("atlas_edits") if folder is None else folder / "edits").glob("*.json")):
         e = json.loads(p.read_text(encoding="utf-8"))
         out[p.stem] = save(p.stem, at[p.stem], [np.array(q) for q in e["lines"]], [(n, tuple(xy)) for n, xy in e["labels"]],

@@ -17,7 +17,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon, shape
 from shapely.ops import nearest_points, polygonize, unary_union
 
-from . import atlas, io, lamina, map_quality, measure, regions, report
+from . import atlas, io, lamina, map_quality, measure, regions, report, segments
 
 GRID = 0.05  # пикселей: до этой точности сводятся общие границы соседних областей
 SIMPLE_MM = 0.008  # упрощение линий для правки
@@ -123,7 +123,7 @@ def _half(side: str, outline: Polygon, regs: list[tuple[str, Polygon]], mm: floa
     return Half(side, outline, lines, simple, labels)
 
 
-def load(geometry: str | Path, numbers: str | Path) -> Base:
+def load(geometry: str | Path, numbers: str | Path, atlas_dir: str = segments.BUILTIN) -> Base:
     """geometry — contours.geojson расчёта, numbers — его result.json."""
     fs = json.loads(Path(geometry).read_text(encoding="utf-8"))["features"]
     result = json.loads(Path(numbers).read_text(encoding="utf-8"))
@@ -131,7 +131,7 @@ def load(geometry: str | Path, numbers: str | Path) -> Base:
     outline = {f["properties"]["side"]: shape(f["geometry"]) for f in fs if f["properties"]["name"] == "half"}
     if not outline:
         raise NoBorders("этот расчёт сделан прежней сборкой: пересчитайте срез, и границы можно будет править")
-    mm = float(np.sqrt(atlas.load()[main]["gray_matter"].area / np.mean([p.area for p in outline.values()])))
+    mm = float(np.sqrt(atlas.load(atlas_dir)[main]["gray_matter"].area / np.mean([p.area for p in outline.values()])))
     regs = {s: [(f["properties"]["name"], shape(f["geometry"])) for f in fs if f["properties"].get("candidate") == main and f["properties"]["side"] == s] for s in outline}
     original = None
     if "neurons" in result:
@@ -242,7 +242,7 @@ def run(cfg: dict, out: Path, say) -> dict:
     old = json.loads(Path(cfg["numbers"]).read_text(encoding="utf-8"))
     if map_quality.checked(cfg) and (reason := map_quality.saved_reason(old, Path(cfg["geometry"]))):
         raise NoBorders(reason)
-    base = load(cfg["geometry"], cfg["numbers"])
+    base = load(cfg["geometry"], cfg["numbers"], cfg.get("atlas_dir", segments.BUILTIN))
     made = build(base, drawn["lines"], drawn["labels"])
     if made["problems"]:
         raise NoBorders("границы не собираются в области: " + "; ".join(made["problems"][:5]))

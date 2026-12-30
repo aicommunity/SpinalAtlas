@@ -54,7 +54,7 @@ def evaluate(cfg: dict, run) -> dict:
     from .evalreg import TRACED, region_of
     at = atlas.load()
     pages = {p.id: p.image for p in atlas.plates()}
-    ok1, ok2, soft, rows, view = [], [], [], [], []
+    ok1, ok2, soft, rows = [], [], [], []
     names: dict[str, list] = {}
     whole: dict[str, list] = {}
     ids = [i for i in at if regions.load(i)]
@@ -68,7 +68,7 @@ def evaluate(cfg: dict, run) -> dict:
             if 0 <= j < len(ids):
                 main = pid in TRACED and ids[j] in TRACED  # критерий задан на L3-L6, остальное сообщается отдельно
                 src = regions.load(ids[j])
-                t = register.fit(regions.main_body(at[ids[j]]["gray_matter"], src), body)
+                t = register.fit(regions.main_body(at[ids[j]]["gray_matter"], src), body, anchor_canal=True, version=2)
                 got = label_points(regions.warp(src, t), pts)
                 if main:
                     votes.append(got)
@@ -85,10 +85,7 @@ def evaluate(cfg: dict, run) -> dict:
             for a, b, c in zip(truth, *votes):
                 if a and a != "?" and b == c and b not in ("", "?"):
                     soft.append(a == b)
-        y = pages[pid][1075:1895, 60:760]
-        v = cv2.cvtColor(y, cv2.COLOR_GRAY2BGR)
         rows[-1]["offset_checked"] = True
-        view.append((pid, v, pts))
     io.write_json(run / "positions.json", rows)
     both = len(soft)
     out = {"нейронов (сумма по переносам)": len(ok1), "доля клеток внутри серого вещества, худшая": min(r["inside_share"] for r in rows if r["main"]),
