@@ -48,7 +48,9 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
   const { can } = useSession();
   const { ok, fail } = useNotice();
   const edit = can('researcher'), myelin = section.stain !== 'neun';
-  const back = useSearchParams()[0].get('result');
+  const search = useSearchParams()[0];
+  const back = search.get('result');
+  const reviewPid = search.get('review');
   const h = useHistory<Draft>(start(saved, found, section.quarter_turns));
   const [revision, setRevision] = useState(saved?.revision ?? 0);
   const [target, setTarget] = useState<Target>('gray');
@@ -184,7 +186,7 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
       {edit && mine && tool === 'points' && !stroke && (r.ring.length < 600 || v.k > 0.6) && r.ring.map((q, i) => <circle key={i} cx={q[0]} cy={q[1]} r={(i === pick ? 5 : 3) / v.k} className={i === pick ? 'vertex picked' : 'vertex'} />)}
       {drawing && stroke && stroke.length > 0 && <><path d={path(stroke, false)} className={`border border-${k} drafting`} /><circle cx={stroke[0][0]} cy={stroke[0][1]} r={4 / v.k} className="vertex picked" /></>}</g>;
   };
-  return <Page work title={t('gray.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>
+  return <Page work title={t('gray.title')} trail={trail} actions={<><Link className="btn btn-plain" to={reviewPid ? `/projects/${reviewPid}/review?at=${section.id}` : back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(reviewPid ? 'questions.backToQuestions' : back ? 'backResult' : 'back')}</Link>
     {edit && <Button kind="main" disabled={busy || open || bad || (!h.dirty && revision > 0)} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <Workspace canvas={
       <Canvas {...size} image={overviewImageUrl(section.id, size.width, size.height, section.quarter_turns, 4000)}

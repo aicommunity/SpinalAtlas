@@ -14,6 +14,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import questions as qmod
 from .sections import ID, SectionError, Sections, identity, slug, write_json
 
 NO_ANIMAL = "Без животного"
@@ -127,6 +128,30 @@ class Projects:
         """Порядок срезов вдоль мозга: от ростральных к каудальным."""
         p = self.folder(pid) / "series.json"
         return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {"order": [], "revision": 0}
+
+    def questions(self, pid: str) -> dict:
+        """Вопросы к эксперту и сохранённые ответы по проекту."""
+        return qmod.load(self.folder(pid))
+
+    def save_questions(self, pid: str, body: qmod.QuestionsBody, author: str) -> dict:
+        with self._lock:
+            return qmod.save(self.folder(pid), body, author)
+
+    def answer_questions(self, pid: str, patch: qmod.AnswerPatch, author: str) -> dict:
+        with self._lock:
+            return qmod.patch_answers(self.folder(pid), patch, author)
+
+    def init_questions(self, pid: str, author: str, overwrite: bool = False) -> dict:
+        with self._lock:
+            folder = self.folder(pid)
+            cur = qmod.load(folder)
+            if cur["revision"] > 0 and not overwrite and qmod.summary(cur)["has_questions"]:
+                return cur
+            proj = self.get(pid)
+            secs = self.sections.by_project(pid)
+            tpl = qmod.default_template(proj, secs)
+            tpl.base = cur["revision"]
+            return qmod.save(folder, tpl, author)
 
     def save_series(self, pid: str, order: list[str], author: str, base: int | None, *,
                     distance_mm: dict[str, float] | None = None, uids: dict[str, str] | None = None) -> dict:

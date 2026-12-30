@@ -15,6 +15,7 @@ from ...core.segment import NotFound
 from ...tasks.builtin import Segment
 from ..access import observer, researcher
 from ..archive_choices import version_key
+from ..questions import section_summary as questions_section_summary
 from ..sections import Meta
 
 router = APIRouter()
@@ -76,7 +77,8 @@ def sections(request: Request):
 
 def _view(st, s: dict) -> dict:
     p = st.projects.get(s["project"])
-    return {**s, "animal": p["animal"], "species": p.get("species", ""), "age_group": p.get("age_group", ""), "project_name": p["name"]}
+    q = questions_section_summary(st.projects.questions(s["project"]), s["uid"])
+    return {**s, "animal": p["animal"], "species": p.get("species", ""), "age_group": p.get("age_group", ""), "project_name": p["name"], "questions": q}
 
 
 def _place(st, meta: Meta, user: dict) -> Meta:

@@ -58,7 +58,10 @@ export function ProjectsPage() {
       : <div className="tiles">{all.map((p) => <Link key={p.id} to={`/projects/${p.id}`} className="tile project">
         <span className="covers">{p.covers.length ? p.covers.map((id) => <img key={id} src={url(`/sections/${id}/image?width=240`)} alt="" loading="lazy" />) : <span className="cover-none" />}</span>
         <strong>{p.name}</strong><span>{[p.animal !== p.name && p.animal, p.group].filter(Boolean).join(', ')}</span>
-        <span className="hint">{t('project.sections', { n: p.counts.sections })}, {t('project.computed', { n: p.counts.computed })}</span></Link>)}</div>}</Loaded>
+        <span className="tile-line"><span className="hint">{t('project.sections', { n: p.counts.sections })}, {t('project.computed', { n: p.counts.computed })}</span>
+          {p.questions?.has_questions && <span className={p.questions.pending_questions ? 'mark mark-waiting' : 'mark mark-done'}>
+            {t(p.questions.pending_questions ? 'questions.badgePending' : 'questions.badgeDone', { answered: p.questions.answered_questions, total: p.questions.total_questions })}
+          </span>}</span></Link>)}</div>}</Loaded>
     {loading && <ImportDialog onClose={() => setLoading(false)} onDone={list.reload} />}
     {adding && <Create onClose={() => setAdding(false)} />}
   </Page>;

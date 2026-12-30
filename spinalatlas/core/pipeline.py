@@ -305,7 +305,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     say(0.05, "Контуры среза и серого вещества")
     trace = json.loads(io.resolve(cfg["gray"]).read_text(encoding="utf-8")) if cfg.get("gray") else None
     s = segment.myelin(img, gray=trace and trace["xy"], center=trace and trace.get("canal"), edge=trace and trace.get("cord"),
-                       how=cfg.get("contour", "rules"), atlas_dir=atlas_dir)
+                       how=cfg.get("contour", "rules"), atlas_dir=atlas_dir, trim_tongue=is_v2)
     k = s["scale"]
     ring = np.array(mask_polygon(s["gm"], k).exterior.coords)
     if s["canal"] is None:
@@ -370,7 +370,11 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
             if is_v2:
                 reg[f"{i}_{side}"]["exact"] = {"transform": t.to_dict(), "frame": fr.to_dict()}
             for r in regions.warp(regs, t):
-                g = poly_map(r["polygon"].intersection(target), fr.to_image)
+                inter = r["polygon"].intersection(target)
+                g = poly_map(inter, fr.to_image)
+                # Жесткий аффинный перенос (to_image) гомеоморфен: если inter валиден, самопересечение в g — артефакт float64.
+                if is_v2 and inter.is_valid and not g.is_valid:
+                    g = g.buffer(0)
                 if g.area > 0:
                     maps[i].append({**r, "polygon": g, "side": side})
 

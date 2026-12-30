@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as RKeyboard } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { del, get, getText, post, url, type CheckRow, type FileEntry, type Inputs, type Job, type ResultMap, type Section } from '../api';
 import { useProject, useProjectTrail } from '../here';
 import { bytes, day, percent, useT, type Key } from '../i18n';
@@ -150,6 +150,12 @@ export function JobPage() {
       {askDelete && <ConfirmDialog title={t('delete')} message={t('job.deleteAsk')} confirmLabel={t('delete')} danger
         onCancel={() => setAskDelete(false)}
         onConfirm={() => { setAskDelete(false); void del(`/jobs/${id}`).then(() => go(section ? `/sections/${section.id}` : '/jobs'), fail); }} />}
+      {section?.questions && section.questions.total > 0 && <div className={section.questions.pending ? 'questions-banner questions-banner-compact' : 'questions-banner questions-banner-compact questions-banner-done'}>
+        <div className="questions-banner-body">
+          <p><strong>{t('questions.title')}:</strong> {t(section.questions.pending ? 'questions.sectionBanner' : 'questions.sectionDone', { answered: section.questions.answered, total: section.questions.total })}</p>
+        </div>
+        <Link className={section.questions.pending ? 'btn btn-main btn-small' : 'btn btn-plain btn-small'} to={`/projects/${section.project}/review?at=${section.id}`}>{t(section.questions.pending ? 'questions.open' : 'questions.viewAnswers')}</Link>
+      </div>}
       {!map && <p className="job-line"><StateMark state={j.state} /> {line}</p>}
       {j.state === 'running' && <div className="progress"><progress value={j.progress} max={1} /><span>{percent(j.progress)} {j.stage}</span></div>}
       {j.state === 'waiting' && <p className="hint">{t('job.waits')}</p>}

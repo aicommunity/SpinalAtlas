@@ -94,7 +94,7 @@ def _automatic(small: np.ndarray, edge: np.ndarray | None = None, atlas_dir: str
                                      "Проверьте окраску и поворот. Если снимок верный, обведите серое вещество вручную")
 
 
-def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str, atlas_dir: str = BUILTIN) -> dict:
+def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str, atlas_dir: str = BUILTIN, *, trim_tongue: bool = False) -> dict:
     """Два способа рядом: порогами яркости и сетью. first — чей ответ берётся, пока он похож на бабочку; второй его заменяет, если не похож, и показывает места, где ответу верить нельзя."""
     try:
         old, error = _automatic(small, edge, atlas_dir), None
@@ -103,6 +103,12 @@ def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str, atlas_dir: 
     n = outline_net.find(small)
     if n is not None and edge is not None:
         n |= {"cord": edge, "gm": n["gm"] & edge}
+    if n is not None and trim_tongue:
+        wide = outline.width(n["cord"])
+        if wide > 0:
+            trimmed = outline.no_tongue(n["gm"], 0.07 * wide)
+            if trimmed.any():
+                n = {**n, "gm": trimmed}
     j = outline.judge(n["gm"], n["cord"], atlas_dir) if n is not None else None
     if not outline.good(j):
         if old is None:
@@ -120,7 +126,7 @@ def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str, atlas_dir: 
     return {"threshold": old["threshold"] if old else 0.0, "cord": n["cord"], "gm": n["gm"], "canal": at, "seen": seen, "doubts": doubts + ([] if seen else [CANAL_GUESSED])}
 
 
-def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None, how: str = "rules", *, atlas_dir: str = BUILTIN) -> dict:
+def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None, how: str = "rules", *, atlas_dir: str = BUILTIN, trim_tongue: bool = False) -> dict:
     """Контуры на уменьшенном снимке. Радиусы заданы для ширины 1047 px.
 
     gray — край серого вещества, обведённый человеком, center — указанный им канал,
@@ -132,7 +138,7 @@ def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None
     shape = small.shape[:2]
     cord = _filled(edge, f, shape) if edge is not None else None
     try:
-        own = _automatic(small, cord, atlas_dir) if how == "rules" else _by_both(small, cord, "net" if how == "net" else "rules", atlas_dir)
+        own = _automatic(small, cord, atlas_dir) if how == "rules" else _by_both(small, cord, "net" if how == "net" else "rules", atlas_dir, trim_tongue=trim_tongue)
     except NotFound:
         if gray is None:
             raise

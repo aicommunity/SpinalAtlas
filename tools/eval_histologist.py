@@ -219,9 +219,76 @@ def _make_synthetic_package(root: Path) -> Path:
     return root
 
 
+def _items_from_spinalatlas_archive(pkg_dir: Path, manifest: dict) -> list[dict]:
+    """Извлекает эталонные срезы из обычного архива SpinalAtlas (контуры gray.json + ответы из questions.json или conclusion.json)."""
+    expert_seg: dict[str, str] = {}
+    expert_age: dict[str, str] = {}
+    for p in manifest.get("projects") or []:
+        qf = pkg_dir / p["path"] / "questions.json"
+        if not qf.is_file():
+            continue
+        qdata = json.loads(qf.read_text(encoding="utf-8"))
+        for entry in qdata.get("sections") or []:
+            uid = entry.get("section_uid")
+            if not uid:
+                continue
+            for q in entry.get("questions") or []:
+                ans = (q.get("answer") or "").strip()
+                if q.get("kind") == "segment" and ans in SEG_IDX:
+                    expert_seg[uid] = ans
+                elif q.get("kind") == "age" and ans in ("adult", "young"):
+                    expert_age[uid] = ans
+
+    job_age: dict[str, str] = {}
+    for j in manifest.get("jobs") or []:
+        if j.get("type") == "section.myelin" and j.get("section"):
+            ag = (j.get("params") or {}).get("age_group")
+            if ag in ("adult", "young"):
+                job_age[j["section"]] = ag
+
+    items = []
+    for s in manifest.get("sections") or []:
+        sp = pkg_dir / s["path"]
+        sec_file = sp / "снимок" / "section.json"
+        if not sec_file.is_file():
+            continue
+        sec = json.loads(sec_file.read_text(encoding="utf-8"))
+        stain = sec.get("stain") or "myelin"
+        if stain not in ("myelin", "neun"):
+            continue
+        img_rel = (sp / "снимок" / sec["file"]).relative_to(pkg_dir).as_posix()
+        uid = s.get("uid") or sec.get("uid") or ""
+        seg_gt = expert_seg.get(uid)
+        conc_file = sp / "разметка" / "conclusion.json"
+        if not seg_gt and conc_file.is_file():
+            cand = (json.loads(conc_file.read_text(encoding="utf-8")).get("level") or "").strip()
+            if cand in SEG_IDX:
+                seg_gt = cand
+        gray_gt = None
+        gray_file = sp / "разметка" / "gray.json"
+        if gray_file.is_file():
+            gray_gt = json.loads(gray_file.read_text(encoding="utf-8")).get("xy")
+        if not seg_gt and not gray_gt:
+            continue
+        items.append({
+            "id": s["id"],
+            "image": img_rel,
+            "stain": stain,
+            "um_per_px": sec.get("um_per_px"),
+            "quarter_turns": int(sec.get("quarter_turns") or 0),
+            "age_group": expert_age.get(uid) or job_age.get(s["id"]) or "",
+            "segment_gt": seg_gt,
+            "gray_gt": gray_gt,
+        })
+    return items
+
+
 def evaluate_package(pkg_dir: Path) -> dict:
     manifest = json.loads((pkg_dir / "manifest.json").read_text(encoding="utf-8"))
-    items = manifest.get("items") or []
+    if manifest.get("format") == "spinalatlas-archive":
+        items = _items_from_spinalatlas_archive(pkg_dir, manifest)
+    else:
+        items = manifest.get("items") or []
     with tempfile.TemporaryDirectory() as tmp:
         ws = init_workspace(Path(tmp) / "ws")
         rows_002 = [_eval_one(ws, it, pkg_dir, map_version=1, research_version=3) for it in items]

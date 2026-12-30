@@ -68,10 +68,30 @@ export type Stain = '' | 'myelin' | 'neun' | 'other';
 export interface SectionMeta {
   name: string; project: string; stain: Stain; um_per_px: number | null; segment: string; quarter_turns: number; note: string;
 }
+export type QuestionKind = 'segment' | 'age' | 'choice' | 'text';
+export type QuestionConfidence = '' | 'high' | 'medium' | 'low';
+export type QuestionSectionStatus = 'pending' | 'done' | 'skipped';
+export interface ExpertQuestion {
+  id: string; prompt: string; kind: QuestionKind; options: string[]; hint: string; required: boolean;
+  answer: string; confidence: QuestionConfidence; note: string; answered_by: string; answered_at: number | null;
+}
+export interface SectionQuestionsEntry {
+  section_uid: string; section_id?: string; section_name?: string; status: QuestionSectionStatus; questions: ExpertQuestion[];
+}
+export interface QuestionsSummary {
+  has_questions: boolean; total_questions: number; answered_questions: number; pending_questions: number;
+  total_sections: number; answered_sections: number; general_total: number; general_answered: number; revision: number;
+}
+export interface SectionQuestionSummary { total: number; answered: number; pending: number; status: QuestionSectionStatus }
+export interface ProjectQuestionsData {
+  schema: number; title: string; intro: string; general: ExpertQuestion[]; sections: SectionQuestionsEntry[];
+  revision: number; author: string; updated_at: number | null; summary: QuestionsSummary;
+}
 export interface Section extends SectionMeta {
-  id: string; image: string; width: number; height: number; original_name: string; created_by: string; created_at: number;
+  id: string; uid?: string; image: string; width: number; height: number; original_name: string; created_by: string; created_at: number;
   has_gray: boolean; has_points: boolean; has_control: boolean; animal: string; species?: string; age_group?: Age; scale_from?: string; project_name?: string;
   conclusion: { job: string; level: string; note: string; author: string; updated_at: number; stale?: Inputs['stale'] } | null; conclusion_revision: number;
+  questions?: SectionQuestionSummary | null;
 }
 /** Что уже посчитано по срезу. null — очередь расчётов сейчас недоступна. */
 export interface Work { done: { id: string; type: string; result: Record<string, unknown> | null; finished_at: number; stale: Inputs['stale'] } | null; open: number; failed: { id: string; error: string } | null }
@@ -79,7 +99,7 @@ export interface ProjectMeta {
   name: string; animal: string; species: string; group: string; sex: '' | 'female' | 'male'; age_group: Age; age: string; protocol: string; note: string; stain: Stain; um_per_px: number | null; quarter_turns: number;
 }
 export interface Counts { sections: number; contours: number; computed: number; accepted: number; open: number; stale: number; refused: number; no_stain: number }
-export interface Project extends ProjectMeta { id: string; created_by: string; created_at: number; counts: Counts; covers: string[] }
+export interface Project extends ProjectMeta { id: string; created_by: string; created_at: number; counts: Counts; covers: string[]; questions?: QuestionsSummary }
 export interface FullProject extends Omit<Project, 'covers'> { sections: (Section & { work: Work | null })[] }
 export interface Access { open: boolean; port: number; https: boolean; urls: string[]; firewall: string; windows: boolean; has_admin: boolean; changeable: boolean; seen: { address: string; at: number } | null }
 export type JobState = 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
