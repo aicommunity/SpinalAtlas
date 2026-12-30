@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from ..worker import process_tree
@@ -62,13 +63,18 @@ class Practice:
 
     def save(self, uid: str, name: str, text: str, sha: str) -> dict:
         """sha — версия, которую правил ученик. Если файл изменили в другой программе, правка не затирается."""
-        p = self._file(uid, name)
-        if p.exists() and _sha(p.read_bytes()) != sha:
-            raise PracticeError("файл изменён в другой программе: откройте его заново", 409)
-        tmp = p.with_name(p.name + ".tmp")
-        tmp.write_bytes(text.encode("utf-8"))
-        os.replace(tmp, p)
-        return self.read(uid, name)
+        with self._lock:
+            p = self._file(uid, name)
+            if p.exists() and _sha(p.read_bytes()) != sha:
+                raise PracticeError("файл изменён в другой программе: откройте его заново", 409)
+            tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                tmp.write_bytes(text.encode("utf-8"))
+                os.replace(tmp, p)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+            return self.read(uid, name)
 
     def reset(self, uid: str) -> None:
         """Начать заново. Прежняя папка переименовывается, а не удаляется."""
@@ -88,13 +94,13 @@ class Practice:
     def _log(self, uid: str) -> Path:
         return self.root / "logs" / f"{uid}.txt"
 
-    def start(self, uid: str) -> None:
+    def start(self, uid: str, extra_env: dict[str, str] | None = None) -> None:
         with self._lock:
             if self.running:
                 raise PracticeError("программа уже выполняется: дождитесь её или остановите", 409)
             folder = self.folder(uid)
             self._log(uid).parent.mkdir(parents=True, exist_ok=True)
-            env = {**os.environ, **self.env, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+            env = {**os.environ, **self.env, **(extra_env or {}), "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
             with open(self._log(uid), "wb") as f:
                 self._p = process_tree.spawn([sys.executable, "main.py"], cwd=str(folder), stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
             self._unit, self._started, self._stopped = uid, time.monotonic(), ""

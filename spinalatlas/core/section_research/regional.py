@@ -33,7 +33,8 @@ def choose(p, stable, h, donor, *, delta=0.0):
     # A thin cord profile near the thoracolumbar junction is a separate case.
     junction = upper & (d == 2) & (height < 0.46 - delta) & (width < 0.60 - delta) & (mass[:, 2] > 0.1 + delta)
     thorax = (raw == 2) & (d == 1) & (level <= 10) & (height > 0.50 + delta) & (width < 0.62 - delta) & (p[:, 8:11].sum(1) > 0.1 + delta)
-    assert np.max(neck.astype(int) + lumbar + junction + thorax) <= 1
+    if np.max(neck.astype(int) + lumbar + junction + thorax) > 1:
+        raise ValueError("overlapping regional hypothesis rules")
     mu = conditional(p, 0, 8, level)
     c[neck] = np.rint((2 * level[neck] + mu[neck]) / 3).astype(int)
     # The independent atlas can mistake a broad L6 for T2. Use the original

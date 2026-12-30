@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import type { JsonSchema } from './api';
 import { useT, type T } from './i18n';
 import { Field } from './ui';
@@ -44,8 +45,35 @@ export function SchemaForm({ schema, values, onChange }: { schema: JsonSchema; v
   })}</div>;
 }
 
-/** Принимает и запятую, и точку. */
+const formatNumber = (v: number | null | undefined) => (v === undefined || v === null || Number.isNaN(v) ? '' : String(v).replace('.', ','));
+
+/** Проверка положительного масштаба в мкм/пиксель: пусто допустимо, некорректный ввод возвращает текст ошибки. */
+export function scaleProblem(value: number | null | undefined, t: T): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'number' || !Number.isFinite(value)) return t('form.number');
+  if (value <= 0) return t('form.more', { v: 0 });
+  return '';
+}
+
+/** Принимает и запятую, и точку. Контролируемое поле: сохраняет ввод пользователя и отмечает ошибки валидации. */
 export function NumberInput({ value, onChange, placeholder, id }: { value: number | null | undefined; onChange: (v: number | undefined) => void; placeholder?: string; id?: string }) {
-  return <input id={id} inputMode="decimal" placeholder={placeholder} defaultValue={value === undefined || value === null ? '' : String(value).replace('.', ',')}
-    onChange={(e) => { const s = e.target.value.trim().replace(',', '.'); onChange(s === '' ? undefined : Number(s)); }} />;
+  const [text, setText] = useState(() => formatNumber(value));
+  const prev = useRef(value);
+  useEffect(() => {
+    if (Object.is(value, prev.current)) return;
+    prev.current = value;
+    if (typeof value === 'number' && Number.isNaN(value)) return;
+    const trimmed = text.trim().replace(',', '.');
+    const parsed = trimmed === '' ? undefined : Number(trimmed);
+    if ((value ?? undefined) !== parsed) setText(formatNumber(value));
+  }, [value, text]);
+  return <input id={id} inputMode="decimal" placeholder={placeholder} value={text} aria-invalid={typeof value === 'number' && !Number.isFinite(value) ? true : undefined}
+    onChange={(e) => {
+      const raw = e.target.value;
+      setText(raw);
+      const s = raw.trim().replace(',', '.');
+      const next = s === '' ? undefined : Number(s);
+      prev.current = next;
+      onChange(next);
+    }} />;
 }

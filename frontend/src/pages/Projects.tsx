@@ -4,7 +4,7 @@ import { get, post, url, type Project, type ProjectMeta, type Stain } from '../a
 import { ImportDialog } from '../Archive';
 import { atlas } from '../atlas';
 import { useT, type Key } from '../i18n';
-import { NumberInput } from '../SchemaForm';
+import { NumberInput, scaleProblem } from '../SchemaForm';
 import { useSession } from '../session';
 import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 
@@ -29,7 +29,7 @@ export function ProjectFields({ value, onChange }: { value: ProjectMeta; onChang
     <Field label={t('project.note')} hint={t('section.unknownHint')}><textarea rows={2} maxLength={4000} value={value.note} onChange={(e) => set('note', e.target.value)} /></Field>
     <fieldset className="group"><legend>{t('project.defaults')}</legend><p className="hint">{t('project.defaultsHint')}</p><div className="form-grid">
       <Field label={t('section.stain')}><select value={value.stain} onChange={(e) => set('stain', e.target.value as Stain)}>{(['', 'myelin', 'neun', 'other'] as Stain[]).map((s) => <option key={s} value={s}>{t(`stain.${s}` as Key)}</option>)}</select></Field>
-      <Field label={t('section.scale')}><NumberInput value={value.um_per_px} placeholder={t('unknown')} onChange={(v) => set('um_per_px', v ?? null)} /></Field>
+      <Field label={t('section.scale')} error={scaleProblem(value.um_per_px, t)}><NumberInput value={value.um_per_px} placeholder={t('unknown')} onChange={(v) => set('um_per_px', v === undefined ? null : v)} /></Field>
       <Field label={t('section.turns')}><select value={value.quarter_turns} onChange={(e) => set('quarter_turns', Number(e.target.value))}>{[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n * 90}°</option>)}</select></Field>
     </div></fieldset>
   </>;
@@ -40,8 +40,9 @@ function Create({ onClose }: { onClose: () => void }) {
   const go = useNavigate();
   const { fail } = useNotice();
   const [meta, setMeta] = useState({ ...BLANK, species: atlas.species });
-  const submit = (e: FormEvent) => { e.preventDefault(); post<Project>('/projects', meta).then((p) => go(`/projects/${p.id}`), fail); };
-  return <Dialog title={t('project.new')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" type="submit" form="project" disabled={!meta.name.trim()}>{t('project.create')}</Button></>}>
+  const scaleErr = scaleProblem(meta.um_per_px, t);
+  const submit = (e: FormEvent) => { e.preventDefault(); if (scaleErr) return; post<Project>('/projects', meta).then((p) => go(`/projects/${p.id}`), fail); };
+  return <Dialog title={t('project.new')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" type="submit" form="project" disabled={!meta.name.trim() || !!scaleErr}>{t('project.create')}</Button></>}>
     <form id="project" onSubmit={submit}><ProjectFields value={meta} onChange={setMeta} /></form></Dialog>;
 }
 

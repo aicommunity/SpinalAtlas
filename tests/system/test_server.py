@@ -68,9 +68,10 @@ def test_network_server_needs_login_and_first_password_change(net, ws):
 
 def test_every_route_checks_access(net):
     """Новый адрес без проверки прав не пройдёт незамеченным."""
-    public = {"/api/v1/health", "/api/v1/auth/me", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/password", "/api/v1/auth/token", "/api/v1/openapi.json", "/api/v1/help", "/api/v1/pairing/{i}/answer"}
+    public = {"/api/v1/health", "/api/v1/auth/me", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/password", "/api/v1/auth/token", "/api/v1/help", "/api/v1/pairing/{i}/answer"}
+    assert net.get("/api/v1/openapi.json").status_code == 401
     seen = 0
-    for path, methods in net.get("/api/v1/openapi.json").json()["paths"].items():
+    for path, methods in net.app_.openapi()["paths"].items():
         for m in methods:
             url = path
             if (m, path) == ("post", "/api/v1/pairing"):  # просит тот, у кого входа ещё нет

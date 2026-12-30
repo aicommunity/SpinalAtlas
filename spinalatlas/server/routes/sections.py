@@ -96,6 +96,8 @@ async def add(request: Request, file: UploadFile = File(...), meta: str = Form("
         parsed = Meta.model_validate(data)
     except (ValueError, ValidationError) as e:
         raise HTTPException(422, f"описание среза: {e}") from e
+    if parsed.project:
+        st.projects.get(parsed.project)
     folder = st.workspace / "state" / "uploads"
     folder.mkdir(parents=True, exist_ok=True)
     tmp, size = folder / uuid.uuid4().hex, 0
@@ -106,8 +108,10 @@ async def add(request: Request, file: UploadFile = File(...), meta: str = Form("
                 if size > st.settings.max_upload_mb << 20:
                     raise HTTPException(413, f"файл больше {st.settings.max_upload_mb} МБ")
                 await run_in_threadpool(f.write, block)
-        placed = _place(st, parsed, user)
-        return _view(st, await run_in_threadpool(st.sections.add, tmp, file.filename or "срез.jpg", placed, user["name"]))
+        created = await run_in_threadpool(
+            lambda: st.sections.add(tmp, file.filename or "срез.jpg", parsed, user["name"], resolve_project=lambda m: _place(st, m, user))
+        )
+        return _view(st, created)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -190,25 +194,27 @@ async def scored(request: Request, sid: str, job: Optional[str] = None, tol: flo
 @router.put("/sections/{sid}/conclusion")
 async def conclude(request: Request, sid: str, body: Conclusion, user: dict = Depends(researcher)):
     st = request.app.state
-    if body.job:
-        j = await st.queue.call("GET", f"/jobs/{body.job}") if body.job.isalnum() else {}
-        if j.get("section") != sid or j.get("state") != "done" or not j.get("type", "").startswith("section."):
-            raise HTTPException(422, "принять можно только готовую карту этого среза")
-        if body.level is None:
-            raise HTTPException(422, "укажите окончательный сегмент")
-        if (j.get("result") or {}).get("refused"):
-            raise HTTPException(409, "отказ от карты: исправьте входы и повторите расчёт")
-    def save():
-        with st.sections.lock:
-            current = st.sections.get(sid)
-            if body.job and (why := st.results.exclusion(body.job, current, body.level)):
-                raise HTTPException(409, why)
-            data = body.model_dump(exclude={"base"})
-            if body.job:
-                run = st.results.folder(st.results.base(j))
-                data["source_snapshot"] = st.sources.freeze(run, st.results.specimen(current)["species"])
-            return st.sections.save_annotation(sid, "conclusion", data, user["name"], body.base)
-    return await run_in_threadpool(save)
+    async with st.conclusion_lock:
+        if body.job:
+            j = await st.queue.call("GET", f"/jobs/{body.job}") if body.job.isalnum() else {}
+            if j.get("section") != sid or j.get("state") != "done" or not j.get("type", "").startswith("section."):
+                raise HTTPException(422, "принять можно только готовую карту этого среза")
+            if body.level is None:
+                raise HTTPException(422, "укажите окончательный сегмент")
+            if (j.get("result") or {}).get("refused"):
+                raise HTTPException(409, "отказ от карты: исправьте входы и повторите расчёт")
+
+        def save():
+            with st.sections.lock:
+                current = st.sections.get(sid)
+                if body.job and (why := st.results.exclusion(body.job, current, body.level)):
+                    raise HTTPException(409, why)
+                data = body.model_dump(exclude={"base"})
+                if body.job:
+                    run = st.results.folder(st.results.base(j))
+                    data["source_snapshot"] = st.sources.freeze(run, st.results.specimen(current)["species"])
+                return st.sections.save_annotation(sid, "conclusion", data, user["name"], body.base)
+        return await run_in_threadpool(save)
 
 
 @router.get("/sections/{sid}/contour", dependencies=[Depends(observer)])

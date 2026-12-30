@@ -48,31 +48,48 @@ class Progress:
             os.replace(tmp, self.path)
             return d
 
-    def unit(self, unit: dict) -> dict:
-        """Запись урока. Если урок обновился, прежний зачёт остаётся в истории, но сдаётся заново."""
-        u = self.load()["units"].get(unit["id"], {})
+    @staticmethod
+    def _unit_from(d: dict, unit: dict) -> dict:
+        u = d["units"].get(unit["id"], {})
         return u if u.get("version") == unit["version"] else {"version": unit["version"], "answers": {}, "hints": 0, "before": u.get("quiz_at") and u}
 
+    def unit(self, unit: dict) -> dict:
+        """Запись урока. Если урок обновился, прежний зачёт остаётся в истории, но сдаётся заново."""
+        return self._unit_from(self.load(), unit)
+
     def update(self, unit: dict, **values) -> dict:
-        now = {**self.unit(unit), **values}
-        self.change(lambda d: d["units"].__setitem__(unit["id"], now))
-        return now
+        saved: dict = {}
+
+        def edit(d: dict) -> None:
+            now = {**self._unit_from(d, unit), **values}
+            d["units"][unit["id"]] = now
+            saved.clear()
+            saved.update(now)
+
+        self.change(edit)
+        return saved
 
     def answer(self, unit: dict, answers: dict[str, str]) -> dict:
         """Проверяет ответы. Верные запоминаются, поэтому исправлять нужно только ошибки."""
-        kept = dict(self.unit(unit).get("answers", {}))
-        notes = {}
-        for q in unit["quiz"]:
-            o = next((o for o in q["options"] if o["id"] == answers.get(q["id"])), None)
-            if o is None:
-                continue
-            notes[q["id"]] = {"right": bool(o.get("right")), "why": o["why"]}
-            if o.get("right"):
-                kept[q["id"]] = o["id"]
-        passed = len(kept) == len(unit["quiz"])
-        old = self.unit(unit)
-        self.update(unit, answers=kept, quiz_at=old.get("quiz_at") or (time.time() if passed else None))
-        return {"notes": notes, "passed": passed}
+        result: dict = {}
+
+        def edit(d: dict) -> None:
+            old = self._unit_from(d, unit)
+            kept = dict(old.get("answers", {}))
+            notes = {}
+            for q in unit["quiz"]:
+                o = next((o for o in q["options"] if o["id"] == answers.get(q["id"])), None)
+                if o is None:
+                    continue
+                notes[q["id"]] = {"right": bool(o.get("right")), "why": o["why"]}
+                if o.get("right"):
+                    kept[q["id"]] = o["id"]
+            passed = len(kept) == len(unit["quiz"])
+            d["units"][unit["id"]] = {**old, "answers": kept, "quiz_at": old.get("quiz_at") or (time.time() if passed else None)}
+            result["notes"], result["passed"] = notes, passed
+
+        self.change(edit)
+        return result
 
 
 def complete(unit: dict, u: dict) -> bool:

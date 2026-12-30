@@ -43,7 +43,7 @@ export async function call<T>(method: string, path: string, body?: unknown, sign
 }
 
 export const get = <T,>(path: string, signal?: AbortSignal) => call<T>('GET', path, undefined, signal);
-export const post = <T,>(path: string, body: unknown = {}) => call<T>('POST', path, body);
+export const post = <T,>(path: string, body: unknown = {}, signal?: AbortSignal) => call<T>('POST', path, body, signal);
 export const put = <T,>(path: string, body: unknown) => call<T>('PUT', path, body);
 export const patch = <T,>(path: string, body: unknown) => call<T>('PATCH', path, body);
 export const del = <T = void,>(path: string) => call<T>('DELETE', path);

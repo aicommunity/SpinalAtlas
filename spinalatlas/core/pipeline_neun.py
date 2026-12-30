@@ -13,7 +13,7 @@ import shapely
 from shapely.geometry import Polygon, mapping
 
 from . import assign, atlas, harnie, io, level, map_quality, measure, neurons, orient, regions, register, report, segment, segments
-from .pipeline import estimate_level, feat, mask_polygon, pick, poly_map, position_issue, read_edits, refuse, silent, species_issue, told, zoned
+from .pipeline import _largest_poly, estimate_level, feat, mask_polygon, pick, poly_map, position_issue, read_edits, refuse, silent, species_issue, told, zoned
 
 OUT = "вне серого вещества"
 
@@ -168,10 +168,11 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     auto = segment.neun(pts, img.shape[:2])
     if cfg.get("gray"):
         trace = json.loads(io.resolve(cfg["gray"]).read_text(encoding="utf-8")) | {"origin": "manual"}
-        gm = Polygon(trace["xy"]).buffer(0)
+        gm = _largest_poly(Polygon(trace["xy"]).buffer(0))
         m = np.zeros_like(auto["gm"])
         cv2.fillPoly(m, [np.round(np.array(gm.exterior.coords) * auto["scale"]).astype(np.int32)], 1)
-        auto_dice = float(2 * (m & auto["gm"]).sum() / (m.sum() + auto["gm"].sum()))
+        denom = float(m.sum() + auto["gm"].sum())
+        auto_dice = float(2 * (m & auto["gm"]).sum() / denom) if denom > 0 else 0.0
     else:
         trace = {"origin": "image", "status": "найден автоматически по расположению нейронов"}
         gm, auto_dice = mask_polygon(auto["gm"], auto["scale"]), None
@@ -263,7 +264,7 @@ def _report(out, cfg, res, img, pts, rows, maps, traced, weights, gm) -> str:
     z = 1500 / img.shape[1]
     base = cv2.resize(img, None, fx=z, fy=z, interpolation=cv2.INTER_AREA)
     pale = cv2.addWeighted(base, 0.45, np.full_like(base, 255), 0.55, 0)
-    color = {**report.COLORS, OUT: "#000000", "VII": "#8b7f63", "II": "#5fb4ea", "IV": "#58b98f"}
+    color = {**report.COLORS, OUT: "#000000"}
     for r in maps[traced[0]]:
         report._draw(pale, r["polygon"], z, (60, 60, 60), 1)
     for p, r in zip(pts, rows):

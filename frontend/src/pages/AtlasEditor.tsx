@@ -53,7 +53,7 @@ function Editor({ start }: { start: AtlasPosition }) {
       {next(-1) && <Link className="btn btn-plain" to={`/atlas/${next(-1)!.id}`} title={t('atlas.prev')}>← {next(-1)!.id.replace('_', ' ')}</Link>}{next(1) && <Link className="btn btn-plain" to={`/atlas/${next(1)!.id}`} title={t('atlas.next')}>{next(1)!.id.replace('_', ' ')} →</Link>}
       {edit && <><Button disabled={!h.dirty || busy} onClick={() => void save(false)}>{t('atlas.saveDraft')}</Button><Button kind="main" disabled={busy || state.checking || !!state.problems?.length || (info.reviewed && !h.dirty)} onClick={() => void save(true)}>{t('atlas.saveReviewed')}</Button></>}</>}>
     <BorderEditor {...PLATE} image={url(`/atlas/${info.id}/plate`)} focus={box} outline={outline} names={info.names} history={h} edit={edit} readonly={t('atlas.readonly')} onState={setState}
-      start={{ regions: start.regions, problems: [] }} check={(d) => post<Checked>(`/atlas/${info.id}/check`, d)}
+      start={{ regions: start.regions, problems: [] }} check={(d, signal) => post<Checked>(`/atlas/${info.id}/check`, d, signal)}
       snap={async (points, closed) => (await post<{ points: XY[] }>(`/atlas/${info.id}/snap`, { points, closed })).points}
       top={info.doubt && !info.reviewed ? <p className="warning"><strong>{t('atlas.look')}</strong> {info.doubt}</p> : undefined}
       bottom={<><p className="hint">{info.edited && info.author ? t('atlas.changedBy', { who: info.author, when: info.updated_at ? day(info.updated_at) : '' }) : t('atlas.builtin')}<br />{info.status}</p>

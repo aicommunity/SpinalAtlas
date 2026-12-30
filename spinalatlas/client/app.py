@@ -43,6 +43,8 @@ def create_app(port: int = 8430) -> FastAPI:
         app.state.http, app.state.asked = {}, {}
         yield
         await run_in_threadpool(app.state.sandboxes.close)
+        if hasattr(app.state, "learn_http"):
+            await app.state.learn_http.aclose()
         for c in app.state.http.values():
             await c.aclose()
 
@@ -112,7 +114,8 @@ def create_app(port: int = 8430) -> FastAPI:
 
     def upstream(verify: bool) -> httpx.AsyncClient:
         if verify not in app.state.http:
-            app.state.http[verify] = httpx.AsyncClient(timeout=httpx.Timeout(300, connect=8), verify=verify)
+            # Большие архивы и снимки передаются потоково и могут идти дольше 5 минут.
+            app.state.http[verify] = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=8, pool=30), verify=verify)
         return app.state.http[verify]
 
     @app.api_route("/api/v1/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

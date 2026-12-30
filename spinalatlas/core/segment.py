@@ -1,4 +1,4 @@
-"""Выделение среза, серого вещества и канала. Пока только окраска на миелин: белое вещество тёмное."""
+"""Выделение среза, серого вещества и канала для миелиновых (пороги + нейросеть) и NeuN-срезов."""
 from __future__ import annotations
 
 import cv2
@@ -58,9 +58,13 @@ CANAL_GUESSED = "Центральный канал на снимке не вид
 
 def _clear(img: np.ndarray, gm: np.ndarray, at: tuple[float, float], wide: float) -> bool:
     """Похоже ли найденное пятно на просвет: крупное и заметно светлее соседей. Бледная полоска над каналом мельче и слабее."""
+    if wide <= 0 or not gm.any():
+        return False
     light = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[..., 0]
     inside = light[gm > 0].astype(float)
     n, lab, st, c = cv2.connectedComponentsWithStats(((light > np.percentile(inside, 97)) & (gm > 0)).astype(np.uint8))
+    if n < 2:
+        return False
     spot = (lab == 1 + int(np.argmin(np.hypot(*(c[1:] - at).T)))).astype(np.uint8)
     near = (cv2.dilate(spot, _disk(max(5, int(0.03 * wide)))) > 0) & (cv2.dilate(spot, _disk(4)) == 0) & (gm > 0)
     if not near.any():
@@ -159,8 +163,12 @@ def _canal_in(small: np.ndarray, gm: np.ndarray, cord: np.ndarray) -> dict:
 def canal(img: np.ndarray, gm: np.ndarray) -> tuple[float, float] | None:
     """Просвет канала: самая светлая округлая область у оси симметрии серого вещества."""
     m = cv2.moments(gm, True)
+    if m["m00"] <= 0:
+        return None
     cx = m["m10"] / m["m00"]
     xs = np.where(gm.any(0))[0]
+    if not len(xs):
+        return None
     half = 0.05 * (xs.max() - xs.min())
     light = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[..., 0]
     inside = light[gm > 0]
@@ -168,7 +176,7 @@ def canal(img: np.ndarray, gm: np.ndarray) -> tuple[float, float] | None:
     best, score = None, 0.0
     for i in range(1, n):
         x, y, w, h, area = st[i]
-        if abs(c[i][0] - cx) > half or area < 2e-4 * gm.sum():
+        if w <= 0 or h <= 0 or abs(c[i][0] - cx) > half or area < 2e-4 * gm.sum():
             continue
         s = area * area / (w * h) / max(w / h, h / w)  # крупная, компактная и не вытянутая
         if s > score:
@@ -183,11 +191,15 @@ def neun(cells: np.ndarray, shape: tuple[int, int], width: int = 900) -> dict:
     около расстояния до соседей: в плотном дорсальном роге он мал, в вентральном велик. Одиночки отбрасываются.
     """
     from scipy.spatial import cKDTree
+    if len(cells) < 7:
+        raise NotFound("слишком мало клеток для построения контура серого вещества (нужно хотя бы 7)")
     f = width / shape[1]
     h, w = round(shape[0] * f), width
     p = cells * f
     d = cKDTree(p).query(p, 7)[0]
     alone = d[:, 3] > 0.075 * width
+    if not (~alone).any():
+        raise NotFound("клетки расположены слишком разреженно для автоматического контура: обведите серое вещество вручную")
     r = np.clip(d[:, 6], 0.012 * width, 0.075 * width)
     pad = 80
     m = np.zeros((h + 2 * pad, w + 2 * pad), np.uint8)

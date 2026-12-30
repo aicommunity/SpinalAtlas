@@ -32,6 +32,12 @@ python -m pytest tests/core
 python -m pytest tests/system tests/learn
 ```
 
+На Windows, если `pytest` получает `PermissionError` при создании временных папок в системном `%TEMP%` или `.pytest_cache`, укажите отдельную временную папку:
+
+```powershell
+.venv\Scripts\python.exe -m pytest tests/core --basetemp=.tmp\pytest -o cache_dir=.tmp\pytest_cache
+```
+
 ## Чтобы числа не изменились незаметно
 
 Переделка кода не должна менять результаты. Перед ней сохраните итоги проверок `spinalatlas eval …`, после неё сравните. Если число изменилось, это либо ошибка, либо отдельное решение, которое записывают вместе с причиной.

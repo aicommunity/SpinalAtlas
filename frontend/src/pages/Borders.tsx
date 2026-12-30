@@ -55,7 +55,7 @@ function Editor({ id, start, section }: { id: string; start: Start; section: Sec
     {offer && start.other && <p className="note">{t('borders.other', { who: start.other.author, when: day(start.other.updated_at) })} <Button small onClick={() => { h.set(() => full(start.other!)); setOffer(false); }}>{t('borders.carry')}</Button> <Button small kind="quiet" onClick={() => setOffer(false)}>{t('borders.fresh')}</Button></p>}
     <BorderEditor width={start.width} height={start.height} image={url(`/sections/${section.id}/image?width=4000&turns=${start.quarter_turns}`)} outline={start.outline} names={start.names} history={h} edit={edit} joined photo readonly={t('borders.readonly')}
       own={(l) => !known.has(JSON.stringify(l))} start={start} onState={setState}
-      check={(d) => post<Checked>(`/jobs/${id}/borders/check`, { lines: d.lines, labels: d.labels })}
+      check={(d, signal) => post<Checked>(`/jobs/${id}/borders/check`, { lines: d.lines, labels: d.labels }, signal)}
       top={<p><strong>{section.name}</strong><br /><span className="hint">{t('borders.about')}</span></p>}
       bottom={<><p>{t('borders.share', { p: percent(share) })}</p>
         {edit && <><label className="field"><span className="field-label">{t('borders.note')}</span><input value={note} maxLength={1000} onChange={(e) => setNote(e.target.value)} /></label>

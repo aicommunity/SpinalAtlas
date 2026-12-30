@@ -19,7 +19,7 @@ const roundXY = (p: XY): XY => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10
 
 interface Props {
   width: number; height: number; image: string; focus?: { x: number; y: number; w: number; h: number }; outline: XY[][]; names: RegionName[];
-  history: ReturnType<typeof useHistory<Drawing>>; edit: boolean; start: Checked; check: (d: Drawing) => Promise<Checked>;
+  history: ReturnType<typeof useHistory<Drawing>>; edit: boolean; start: Checked; check: (d: Drawing, signal?: AbortSignal) => Promise<Checked>;
   onState?: (s: EditorState) => void;
   /** Притягивание к пунктиру схемы: есть только в атласе. */
   snap?: (points: XY[], closed: boolean) => Promise<XY[]>;
@@ -44,34 +44,54 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
   const [name, setName] = useState('IX');
   const [state, setState] = useState<Checked>(start);
   const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState('');
   const [layers, setLayers] = useState(() => ({ regions: localStorage.getItem(fillKey) !== '0', lines: true, labels: true }));
   const [bright, setBright] = useState(100);
   const drag = useRef<{ pick: NonNullable<Pick>; vertex: number; from: XY; began: boolean } | null>(null);
   const strokeRef = useRef<XY[] | null>(null);
+  const mounted = useRef(true);
+  const toolGen = useRef(0);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; toolGen.current += 1; }; }, []);
   const ask = useRef(check); ask.current = check;
   const tell = useRef(onState); tell.current = onState;
   const clamp = (p: XY): XY => [Math.min(width, Math.max(0, p[0])), Math.min(height, Math.max(0, p[1]))];
   const cancelStroke = () => { strokeRef.current = null; setStroke(null); };
-  const chooseTool = (k: Tool) => { localStorage.setItem(toolKey, k); setTool(k); setDraft([]); cancelStroke(); setPick(null); };
+  const chooseTool = (k: Tool) => { toolGen.current += 1; localStorage.setItem(toolKey, k); setTool(k); setDraft([]); cancelStroke(); setPick(null); };
 
   // Области пересобираются на сервере после каждой правки: видно сразу, какая граница не замкнута
   useEffect(() => {
     if (!edit) return;
     let live = true;
+    const stop = new AbortController();
     setChecking(true);
-    const n = setTimeout(() => { ask.current(d).then((r) => { if (live) { setState(r); setChecking(false); } }, (e) => { if (live) { setChecking(false); fail(e); } }); }, 250);
-    return () => { live = false; clearTimeout(n); };
-  }, [d, edit, fail]);
-  useEffect(() => { tell.current?.({ checking, problems: edit ? state.problems : null, checked: state }); }, [checking, state, edit]);
+    setCheckError('');
+    const n = setTimeout(() => {
+      ask.current(d, stop.signal).then(
+        (r) => { if (live) { setState(r); setCheckError(''); setChecking(false); } },
+        (e) => {
+          if (live && !stop.signal.aborted) {
+            setCheckError(t('atlas.checkFailed'));
+            setChecking(false);
+            fail(e);
+          }
+        },
+      );
+    }, 250);
+    return () => { live = false; stop.abort(); clearTimeout(n); };
+  }, [d, edit, fail, t]);
+  const shownProblems = checkError ? [checkError] : state.problems;
+  useEffect(() => { tell.current?.({ checking, problems: edit ? shownProblems : null, checked: state }); }, [checking, state, checkError, edit]); // eslint-disable-line
 
   const finish = useCallback(async (points: XY[], k: number, forceClosed?: boolean) => {
     setDraft([]);
     if (points.length < 2) return;
+    const gen = toolGen.current;
     const closed = forceClosed ?? (points.length > 3 && dist(points[0], points[points.length - 1]) * k < 12);
     let line = closed ? (dist(points[0], points[points.length - 1]) < 1e-6 ? points : [...points.slice(0, -1), points[0]]) : points;
     if ((tool === 'line' || tool === 'pencil') && snap && snapping) {
-      try { line = await snap(closed ? line.slice(0, -1) : line, closed); } catch (e) { fail(e); }
+      try { line = await snap(closed ? line.slice(0, -1) : line, closed); } catch (e) { if (mounted.current) fail(e); }
     }
+    if (!mounted.current || gen !== toolGen.current) return;
     const kind = tool === 'virtual' ? 'virtual' : 'lines';
     h.set((s) => ({ ...s, [kind]: [...s[kind], line] }));
   }, [tool, snap, snapping, fail, h]);
@@ -211,7 +231,7 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
       </> : <p className="hint">{readonly}</p>}
       <div className="layers">{([['regions', 'atlas.showRegions'], ['lines', 'atlas.showLines'], ['labels', 'atlas.showLabels']] as const).map(([k, key]) => <label key={k} className="check"><input type="checkbox" checked={layers[k]} onChange={(e) => { const v = e.target.checked; if (k === 'regions') localStorage.setItem(fillKey, v ? '1' : '0'); setLayers({ ...layers, [k]: v }); }} /> {t(key)}</label>)}</div>
       {photo && <label className="field"><span className="field-label">{t('result.photo')}</span><input type="range" min={0} max={100} value={bright} onChange={(e) => setBright(Number(e.target.value))} /></label>}
-      {edit && <><h2>{t('atlas.problems')}</h2><div aria-live="polite">{checking ? <p className="hint">{t('atlas.checking')}</p> : state.problems.length ? <ul className="problems">{state.problems.map((p) => <li key={p}>{p}</li>)}</ul> : <p className="hint">{t('atlas.noProblems')}</p>}</div></>}
+      {edit && <><h2>{t('atlas.problems')}</h2><div aria-live="polite">{checking ? <p className="hint">{t('atlas.checking')}</p> : shownProblems.length ? <ul className="problems">{shownProblems.map((p) => <li key={p}>{p}</li>)}</ul> : <p className="hint">{t('atlas.noProblems')}</p>}</div></>}
       {bottom}
       <ul className="legend">{names.filter((q) => state.regions.some((r) => r.name === q.name)).map((q) => <li key={q.name}><i style={{ background: q.color }} />{q.name}<span className="hint"> {q.title}</span></li>)}</ul>
   </Workspace>;

@@ -71,7 +71,11 @@ class Api:
         with self.http.stream("GET", "/archive", params={"project": projects, "atlas": atlas, "runs": runs, "about": about}, timeout=None) as r:
             if r.is_error:
                 r.read()
-                raise ApiError(r.json().get("detail", r.reason_phrase), r.status_code)
+                try:
+                    detail = r.json().get("detail", r.reason_phrase)
+                except ValueError:
+                    detail = r.text[:300] or r.reason_phrase
+                raise ApiError(detail, r.status_code)
             # Keep the last complete backup if the download is interrupted.
             with tempfile.TemporaryDirectory(dir=Path(out).parent, prefix=".export-") as folder:
                 temp = Path(folder) / "download.zip"
@@ -124,9 +128,23 @@ class Api:
             if not p.is_relative_to(Path(folder).resolve()):
                 raise ApiError("сервер прислал недопустимое имя файла")
             p.parent.mkdir(parents=True, exist_ok=True)
-            with self.http.stream("GET", f"/jobs/{job_id}/files/{f['path']}", params={"download": "1"}) as r, open(p, "wb") as w:
-                for block in r.iter_bytes(1 << 20):
-                    w.write(block)
+            with self.http.stream("GET", f"/jobs/{job_id}/files/{f['path']}", params={"download": "1"}) as r:
+                if r.is_error:
+                    r.read()
+                    try:
+                        detail = r.json().get("detail", r.reason_phrase)
+                    except ValueError:
+                        detail = r.text[:300] or r.reason_phrase
+                    raise ApiError(detail, r.status_code)
+                tmp = p.with_name(f"{p.name}.part")
+                try:
+                    with open(tmp, "wb") as w:
+                        for block in r.iter_bytes(1 << 20):
+                            w.write(block)
+                    tmp.replace(p)
+                except BaseException:
+                    tmp.unlink(missing_ok=True)
+                    raise
             out.append(p)
         return out
 

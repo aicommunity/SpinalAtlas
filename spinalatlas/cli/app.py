@@ -175,8 +175,24 @@ def client(server: Optional[str] = typer.Option(None, "--server", help="Адре
     typer.echo(f"SpinalAtlas, клиент: http://127.0.0.1:{port}\nостановить: Ctrl+C")
     if browser:
         import threading
+        import time
         import webbrowser
-        threading.Timer(1.5, webbrowser.open, (f"http://127.0.0.1:{port}",)).start()
+
+        import httpx
+
+        def _open_when_ready() -> None:
+            url = f"http://127.0.0.1:{port}"
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                try:
+                    if httpx.get(f"{url}/api/v1/health", timeout=1.0).status_code == 200:
+                        webbrowser.open(url)
+                        return
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.2)
+
+        threading.Thread(target=_open_when_ready, daemon=True).start()
     parts.serve(create_app(port), "127.0.0.1", port)
 
 
@@ -222,8 +238,19 @@ def service_install(name: str = NAME, host: Optional[str] = HOST, port: Optional
         from ..client.connections import normal_url
         if not token and not show:
             token = typer.prompt("токен вычислителя", hide_input=True)
-        folder = user_data_path("SpinalAtlas", appauthor=False)
-        folder.mkdir(parents=True, exist_ok=True)
+        if system and sys.platform != "win32" and account:
+            import pwd
+            try:
+                pw = pwd.getpwnam(account)
+                folder = Path(pw.pw_dir) / ".local" / "share" / "SpinalAtlas"
+            except KeyError as e:
+                if not show:
+                    raise typer.BadParameter(f"нет системного пользователя {account}") from e
+                folder = Path("/home") / account / ".local" / "share" / "SpinalAtlas"
+        else:
+            folder = user_data_path("SpinalAtlas", appauthor=False)
+        if not show:
+            folder.mkdir(parents=True, exist_ok=True)
         env = "" if show else str(_service(lambda: manager.worker_env(name, token)))
         args = ["worker", "--server", normal_url(worker_for), "--cpu-slots", str(cpu_slots), *(["--token-file", env] if env and sys.platform == "win32" else [])]
         s = manager.Service(name, "worker", str(folder), args, scope, account or "", env)
@@ -408,7 +435,7 @@ def project_add(name: str, animal: str = "", species: str = typer.Option("", hel
                 group: str = typer.Option("", help="Группа для сравнения животных, например «контроль»."), note: str = "", server: Optional[str] = SERVER) -> None:
     """Создать проект."""
     with _api(server) as s:
-        typer.echo(f"проект {s.post('/projects', {'name': name, 'animal': animal or name, 'species': species, 'age_group': age, 'group': group, 'note': note})['id']}")
+        typer.echo(f"проект {s.post('/projects', {'name': name, 'animal': animal, 'species': species, 'age_group': age, 'group': group, 'note': note})['id']}")
 
 
 @project_app.command("export")

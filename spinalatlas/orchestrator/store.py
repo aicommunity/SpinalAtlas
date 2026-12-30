@@ -301,6 +301,17 @@ class Queue:
             raise QueueError("аренда задачи закончилась", 409)
         return r
 
+    def lease_owner(self, lease_id: str) -> str | None:
+        """Идентификатор токена вычислителя, владеющего активной арендой (None — локальный вычислитель)."""
+        with self._lock:
+            r = self._db.execute(
+                "SELECT w.token_id FROM jobs j LEFT JOIN workers w ON w.id = j.worker_id WHERE j.lease_id=? AND j.state=?",
+                (lease_id, RUNNING),
+            ).fetchone()
+            if r is None:
+                raise QueueError("аренда задачи закончилась", 409)
+            return r["token_id"]
+
     def input_files(self, lease_id: str) -> list[str]:
         with self._lock:
             r = self._held(self._db, lease_id)
@@ -432,7 +443,7 @@ class Queue:
             p.unlink(missing_ok=True)
 
     # --- журнал и файлы ---
-    def write_log(self, lease_id: str, offset: int, data: bytes) -> int:
+    def write_log(self, lease_id: str, offset: int, data: bytes, max_bytes: int = 64 << 20) -> int:
         """Пишет кусок журнала по смещению: повторная отправка того же куска ничего не портит."""
         with self._lock:
             r = self._held(self._db, lease_id)
@@ -440,6 +451,8 @@ class Queue:
             size = p.stat().st_size if p.exists() else 0
             if offset > size:
                 raise QueueError(f"пропущен кусок журнала: ожидалось {size}", 409)
+            if offset + len(data) > max_bytes:
+                raise QueueError("журнал задачи превысил предельный размер", 413)
             if offset == 0:
                 # Пустую папку могли убрать после старта. Не восстанавливаем отсутствующее состояние очереди.
                 self.logs.mkdir(exist_ok=True)

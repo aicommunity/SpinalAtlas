@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from ...service import settings as config
 from ...service.parts import SUPERVISED
 from .. import network
-from ..access import LOCAL_HOSTS, admin
+from ..access import admin, is_local_client
 
 router = APIRouter()
 TRAINING = "state/training-access.json"
@@ -24,7 +24,7 @@ class Change(BaseModel):
 
 
 def _here(request: Request) -> bool:
-    return bool(request.client) and request.client.host in (*LOCAL_HOSTS, "testclient")
+    return is_local_client(request)
 
 
 @router.get("/access", dependencies=[Depends(admin)])

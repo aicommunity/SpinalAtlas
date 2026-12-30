@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { call, get, TRAINING, url, type ProjectMeta, type Section, type SectionMeta, type Stain } from '../api';
 import { useT, type Key } from '../i18n';
-import { NumberInput } from '../SchemaForm';
+import { NumberInput, scaleProblem } from '../SchemaForm';
 import type { Stage } from '../training';
 import { Button, Dialog, errorText, Field, useLoad, useNotice } from '../ui';
 
@@ -15,7 +15,7 @@ export function MetaFields({ value, onChange, single = true }: { value: SectionM
     {single && <Field label={t('section.name')}><input value={value.name} maxLength={120} required onChange={(e) => set('name', e.target.value)} /></Field>}
     <div className="form-grid">
       <Field label={t('section.stain')}><select value={value.stain} onChange={(e) => set('stain', e.target.value as Stain)}>{(['', 'myelin', 'neun', 'other'] as Stain[]).map((s) => <option key={s} value={s}>{t(`stain.${s}` as Key)}</option>)}</select></Field>
-      <Field label={t('section.scale')}><NumberInput value={value.um_per_px} placeholder={t('unknown')} onChange={(v) => set('um_per_px', v ?? null)} /></Field>
+      <Field label={t('section.scale')} error={scaleProblem(value.um_per_px, t)}><NumberInput value={value.um_per_px} placeholder={t('unknown')} onChange={(v) => set('um_per_px', v === undefined ? null : v)} /></Field>
       <Field label={t('section.turns')} hint={t('section.turnsHint')}><select value={value.quarter_turns} onChange={(e) => set('quarter_turns', Number(e.target.value))}>{[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n * 90}°</option>)}</select></Field>
       {single && <Field label={t('section.segment')}><input value={value.segment} maxLength={20} placeholder={t('unknown')} onChange={(e) => set('segment', e.target.value)} /></Field>}
     </div>
@@ -62,8 +62,10 @@ export function Upload({ project, onClose, onDone }: { project: ProjectMeta & { 
     setFiles(q);
     if (q.length === 1) setMeta((m) => (m.name ? m : { ...m, name: title(q[0].file) })); // поля могли заполнить, пока снимок загружался
   };
+  const scaleErr = scaleProblem(meta.um_per_px, t);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (scaleErr) return;
     const bad: typeof files = [];
     let last: Section | undefined;
     for (const [i, { file }] of files.entries()) {
@@ -76,7 +78,7 @@ export function Upload({ project, onClose, onDone }: { project: ProjectMeta & { 
     if (files.length > bad.length) ok(t('section.uploaded', { n: files.length - bad.length }));
     if (bad.length) setFiles(bad); else if (one && last) go(`/sections/${last.id}`); else onClose();
   };
-  return <Dialog title={t('section.upload')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" type="submit" form="upload" disabled={!files.length || at > 0 || (one && !meta.name.trim())}>{at ? t('section.uploading', { n: at, of: files.length }) : t('section.upload')}</Button></>}>
+  return <Dialog title={t('section.upload')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" type="submit" form="upload" disabled={!files.length || at > 0 || (one && !meta.name.trim()) || !!scaleErr}>{at ? t('section.uploading', { n: at, of: files.length }) : t('section.upload')}</Button></>}>
     <form id="upload" onSubmit={(e) => void submit(e)}>
       <Field label={t('section.file')} hint={t('section.fileHint')}><input ref={input} className="visually-hidden" type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.bmp" onChange={(e) => pick(e.target.files)} />
         <span className="picker"><Button onClick={() => input.current?.click()}>{t('section.pick')}</Button><span className="hint">{files.length > 1 ? t('section.picked', { n: files.length }) : files[0]?.file.name}</span></span></Field>

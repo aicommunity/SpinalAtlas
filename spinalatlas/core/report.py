@@ -232,7 +232,7 @@ th{{font-weight:600;font-size:14px}}td i{{display:inline-block;width:14px;height
 <table><tr><th>Область<th>Доля серого вещества{'<th>Площадь, мм²' if 'gray_mm2' in res else ''}<th>Уверенная часть{reg_rows}</table>
 <h2>Что найдено на снимке</h2><figure>{_img(contour, 'Контуры')}<figcaption>Красный — внешний контур, зелёный — серое вещество, синий — канал и срединная линия. Серое вещество занимает {100 * res['fraction']:.1f} % среза, наклон оси {res['tilt_deg']:.1f}°, симметрия половин {res['symmetry']:.2f}.</figcaption></figure>
 <h2>Сегмент</h2><table><tr><th>Сегмент<th>Вероятность<th>Только по форме{seg_rows}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}.</p>
-<h2>Три варианта совмещения</h2><div class="three">{cand}</div>
+<h2>Варианты совмещения ({len(traced)})</h2><div class="three">{cand}</div>
 <h2>Ограничения</h2><ul>{''.join(f'<li>{escape(n)}' for n in notes)}</ul></html>"""
     p = out / "report.html"
     p.write_text(html, encoding="utf-8")
