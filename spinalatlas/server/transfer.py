@@ -80,9 +80,11 @@ class Transfer:
                 self.idle.set()
 
     async def guard(self, request, call_next):
-        """Обычные запросы идут параллельно. Загрузка ZIP и проверка контрольных сумм их не задерживают."""
+        """Обычные запросы идут параллельно. Загрузка ZIP, проверка контрольных сумм и связь вычислителей их не задерживают."""
         path = request.url.path.rstrip("/")
-        if not path.startswith("/api/v1/") or (request.method == "POST" and path == "/api/v1/archive"):
+        if (not path.startswith("/api/v1/") or path == "/api/v1/health"
+                or path.startswith("/api/v1/remote/worker/")
+                or (request.method == "POST" and path == "/api/v1/archive")):
             return await call_next(request)
         try:
             async with self._read():
@@ -145,6 +147,22 @@ class Transfer:
                     query["before"] = page[-1]["seq"]
 
     async def apply(self, data: archive.Unpacked, author: str, preview: bool, resolutions: dict | None = None, inspect: str | None = None) -> dict:
+        if preview:
+            async with self._read():
+                token = uuid.uuid4().hex
+                root = self.folder / token
+                try:
+                    try:
+                        report, _, known = await run_in_threadpool(_stage, self.st, data, author, root, True, resolutions, inspect)
+                        await self._check_known(known)
+                    except (SectionError, EditError):
+                        raise
+                    except (KeyError, TypeError, ValueError, AttributeError) as e:
+                        raise SectionError(f"описание в архиве неполное: {str(e)[:200]}", 422) from e
+                    return report
+                finally:
+                    if root.exists():
+                        await run_in_threadpool(shutil.rmtree, root, ignore_errors=True)
         async with self.entry:
             await self.idle.wait()
             await self._recover()
@@ -152,14 +170,12 @@ class Transfer:
             root = self.folder / token
             try:
                 try:
-                    report, rows, known = await run_in_threadpool(_stage, self.st, data, author, root, preview, resolutions, inspect)
+                    report, rows, known = await run_in_threadpool(_stage, self.st, data, author, root, False, resolutions, inspect)
                     await self._check_known(known)
                 except (SectionError, EditError):
                     raise
                 except (KeyError, TypeError, ValueError, AttributeError) as e:
                     raise SectionError(f"описание в архиве неполное: {str(e)[:200]}", 422) from e
-                if preview:
-                    return report
                 op = {"operation": token, "runs": [r["id"] for r in rows], "committed": not rows}
                 await run_in_threadpool(self._prepare, op)
                 if rows:

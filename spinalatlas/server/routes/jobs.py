@@ -368,11 +368,17 @@ def compare(request: Request, a: str, b: str):
 async def delete(request: Request, job_id: str, user: dict = Depends(researcher)):
     st = request.app.state
     await _own(request, job_id, user)
-    j = await st.queue.call("GET", f"/jobs/{job_id}")
-    s = next((q for q in st.sections.all() if q["id"] == j["section"]), None)
-    if (s and s["conclusion"] and s["conclusion"]["job"] == job_id) or st.sections.trashed_conclusion(job_id):
-        raise HTTPException(409, "эта карта принята: сначала отзовите заключение по срезу")
-    await st.queue.call("DELETE", f"/jobs/{job_id}")
+    async with st.conclusion_lock:
+        j = await st.queue.call("GET", f"/jobs/{job_id}")
+
+        def check_unused():
+            with st.sections.lock:
+                s = next((q for q in st.sections.all() if q["id"] == j["section"]), None)
+                if (s and s["conclusion"] and s["conclusion"]["job"] == job_id) or st.sections.trashed_conclusion(job_id):
+                    raise HTTPException(409, "эта карта принята: сначала отзовите заключение по срезу")
+
+        await run_in_threadpool(check_unused)
+        await st.queue.call("DELETE", f"/jobs/{job_id}")
 
 
 @router.get("/jobs/{job_id}/log", dependencies=[Depends(observer)])

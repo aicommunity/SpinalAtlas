@@ -197,18 +197,28 @@ class Sandboxes:
             return
         # При сбросе учебной копии действия уходят вместе с прежним рабочим пространством.
         p = c.ws / "state" / "seen.jsonl"
-        try:
-            if p.exists() and p.stat().st_size > 1_000_000:
-                p.unlink()
-            with open(p, "a", encoding="utf-8") as f:
-                f.write(json.dumps({"at": time.time(), "unit": unit, "do": f"{method} {path}"}, ensure_ascii=False) + "\n")
-        except OSError:
-            pass
+        line = json.dumps({"at": time.time(), "unit": unit, "do": f"{method} {path}"}, ensure_ascii=False) + "\n"
+        with c.lock:
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                if p.exists() and p.stat().st_size > 1_000_000:
+                    # Сохраняем свежие записи (включая текущий урок), обрезая старую половину файла.
+                    tail = p.read_text(encoding="utf-8", errors="replace").splitlines()[-2000:]
+                    tmp = p.with_name(f"seen.{os.getpid()}.{threading.get_ident()}.tmp")
+                    tmp.write_text("\n".join(tail) + ("\n" if tail else "") + line, encoding="utf-8")
+                    os.replace(tmp, p)
+                else:
+                    with open(p, "a", encoding="utf-8") as f:
+                        f.write(line)
+            except OSError:
+                pass
 
     def seen(self, learner: str, unit: str) -> list[str]:
-        p = self.copy(learner).ws / "state" / "seen.jsonl"
-        try:
-            rows = [json.loads(t) for t in p.read_text(encoding="utf-8").splitlines() if t.strip()]
-        except (OSError, ValueError):
-            return []
+        c = self.copy(learner)
+        p = c.ws / "state" / "seen.jsonl"
+        with c.lock:
+            try:
+                rows = [json.loads(t) for t in p.read_text(encoding="utf-8").splitlines() if t.strip()]
+            except (OSError, ValueError):
+                return []
         return [r["do"] for r in rows if r.get("unit") == unit]

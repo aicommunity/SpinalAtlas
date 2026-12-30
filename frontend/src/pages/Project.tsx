@@ -7,6 +7,7 @@ import { num, useT, type Key } from '../i18n';
 import { useSession } from '../session';
 import { Button, Dialog, Loaded, Page, useLoad, useNotice } from '../ui';
 import { otherSpecies } from '../atlas';
+import { scaleProblem } from '../SchemaForm';
 import { ProjectFields } from './Projects';
 import { staleText } from './Result';
 import { Upload } from './Upload';
@@ -121,7 +122,7 @@ export function ProjectPage() {
       {draft && <Dialog title={t('project.edit')} onClose={() => setDraft(undefined)} actions={<>
         <Button kind="danger" onClick={() => { if (confirm(t('project.deleteAsk', { name: p.name }))) del(`/projects/${p.id}`).then(() => go('/projects'), fail); }}>{t('delete')}</Button><span className="grow" />
         <Button onClick={() => setDraft(undefined)}>{t('cancel')}</Button>
-        <Button kind="main" disabled={!draft.name.trim()} onClick={() => put(`/projects/${p.id}`, draft).then(() => { ok(t('saved')); setDraft(undefined); state.reload(); }, fail)}>{t('save')}</Button></>}>
+        <Button kind="main" disabled={!draft.name.trim() || !!scaleProblem(draft.um_per_px, t)} onClick={() => put(`/projects/${p.id}`, draft).then(() => { ok(t('saved')); setDraft(undefined); state.reload(); }, fail)}>{t('save')}</Button></>}>
         <ProjectFields value={draft} onChange={setDraft} /></Dialog>}
     </Page>;
   }}</Loaded>;

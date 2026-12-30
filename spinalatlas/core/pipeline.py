@@ -93,12 +93,23 @@ def pick(order: list[str], prob: dict[str, float], cfg: dict, edits: dict | None
     return traced, skipped, {i: prob[i] / total for i in traced}, total
 
 
+def _largest_poly(g) -> Polygon:
+    """После buffer(0) самопересекающийся контур может стать MultiPolygon: берём самую крупную часть."""
+    parts = [q for q in getattr(g, "geoms", [g]) if q.geom_type == "Polygon" and q.area > 0]
+    if not parts:
+        raise ValueError("контур имеет нулевую площадь")
+    return max(parts, key=lambda q: q.area)
+
+
 def _conditional(shape: np.ndarray, fraction: float, ref: np.ndarray, usual: dict | None, sd: float, allowed: np.ndarray) -> np.ndarray:
     """Нормируем внутри диапазона. Мягкое ограничение не должно превратиться в запрет при округлении exp к нулю."""
     p = np.maximum(np.asarray(shape[allowed], dtype=float), np.finfo(float).tiny)
     if not np.isnan(fraction):
         if usual:
-            p = p * level.age_likelihood([fraction], ref[allowed], **usual)[0]
+            diff = level._gray_to_white([fraction])[0] - level._gray_to_white(ref[allowed]) - usual["log_shift"]
+            error = (diff / usual["log_sd"]) ** 2
+            with np.errstate(over="ignore"):
+                p = p * np.exp(-0.5 * (error - error.min()))
         else:
             # Снимаем общий штраф до деления на малый разброс, сохраняя различия даже на далёком диапазоне.
             error = np.log(fraction / ref[allowed]) ** 2
@@ -307,9 +318,10 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     if issue := position_issue(cfg, lev, traced[0], s["doubts"]):
         return stop(map_quality.conflict(lev["best_segment"], traced[0]), lev, issue)
 
-    gm_px, cord_px = Polygon(trace["xy"]).buffer(0) if trace else mask_polygon(s["gm"], k), mask_polygon(s["cord"], k)
+    gm_px = _largest_poly(Polygon(trace["xy"]).buffer(0)) if trace else mask_polygon(s["gm"], k)
+    cord_px = mask_polygon(s["cord"], k)
     if trace and trace.get("cord"):
-        cord_px = Polygon(trace["cord"]).buffer(0)
+        cord_px = _largest_poly(Polygon(trace["cord"]).buffer(0))
     maps, reg, halves = {i: [] for i in traced}, {}, []
     for step, side in enumerate(("left", "right")):
         say(0.45 + 0.2 * step, "Совмещение с атласом")
@@ -361,6 +373,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px повёрнутого снимка" if cfg.get("quarter_turns") else "px", "quarter_turns": cfg.get("quarter_turns", 0), "features": fs}, ensure_ascii=False), encoding="utf-8")
     io.write_json(out / "transforms.json", reg)
     res = {"id": cfg["id"], "canal_px": canal_px, "tilt_deg": tilt, "symmetry": symmetry, "fraction": float(s["gm"].sum() / s["cord"].sum()),
+           "labels_scale": float(z),
            "level": {"refused": bool(lev["refused"]), "best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]),
                      "by_side": lev["sides"], "segments": lev["segments"], "shape_only": lev["shape_only"], "positions": prob, "calibration": lev["calibration"], **lev["extra"]},
            "candidates": traced, "weights": weights, "probability_covered": total, "higher_but_not_traced": skipped,

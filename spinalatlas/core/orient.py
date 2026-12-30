@@ -19,14 +19,27 @@ def _nearest(sides: list[dict], ref: list[dict]) -> float:
 
 def _better(distance: list[float]) -> int:
     """На сколько четвертей против часовой стрелки стоит довернуть снимок. 0 — менять нечего."""
-    k = int(np.nanargmin(distance))
-    return k if k and distance[0] / distance[k] > MARGIN else 0
+    arr = np.asarray(distance, float)
+    if not np.isfinite(arr).any():
+        return 0
+    k = int(np.nanargmin(arr))
+    if k == 0:
+        return 0
+    if not np.isfinite(arr[0]):
+        return k
+    if arr[k] <= 0:
+        return k if arr[0] > 0 else 0
+    return k if arr[0] / arr[k] > MARGIN else 0
 
 
 def from_ring(ring: np.ndarray, ref: list[dict]) -> int:
     """ring — край серого вещества в пикселях снимка: y идёт вниз. Канал не нужен: у лежащего боком среза он находится неверно."""
     c = np.asarray(ring, float) * [1, -1]
-    c = (c - c.mean(0)) / np.abs(c - c.mean(0)).max() * 3
+    centered = c - c.mean(0)
+    span = float(np.abs(centered).max()) if centered.size else 0.0
+    if span <= 0 or not np.isfinite(span):
+        return 0
+    c = centered / span * 3
     out = []
     for _ in range(4):
         try:

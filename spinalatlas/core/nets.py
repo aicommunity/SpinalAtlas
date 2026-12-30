@@ -175,7 +175,8 @@ def segment_file(image: Path, out: Path, params: dict, say) -> dict:
     say(0.7, "StarDist")
     b = stardist(rgb, params["stardist_size"], params["stardist_prob"], weights["stardist"], lambda f, _: say(0.7 + 0.2 * f, "StarDist"))
     say(0.92, "Объединение клеток")
-    dark, scale = neurons.darkness(img), neurons.contrast(img, neurons.valid_area(img, 40))
+    dark = neurons.darkness(img)
+    scale = neurons.contrast(img, neurons.valid_area(img, 40), dark=dark)
     lab, source = neurons.combine(neurons._relabel(a, params["min_area"]), neurons._relabel(b, params["min_area"]), dark, scale, params["min_dark"], params["overlap"])
     if lab.max() == 0:
         raise RuntimeError("не найдено ни одной клетки: проверьте размер клетки и окраску снимка")

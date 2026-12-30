@@ -116,7 +116,7 @@ class Sections:
         return sorted(found, key=lambda d: d["created_at"], reverse=True)
 
     @synchronized
-    def add(self, upload: Path, filename: str, meta: Meta, author: str, move: bool = True, *, uid: str | None = None) -> dict:
+    def add(self, upload: Path, filename: str, meta: Meta, author: str, move: bool = True, *, uid: str | None = None, resolve_project=None) -> dict:
         suffix = Path(filename).suffix.lower()
         if suffix not in SUFFIXES:
             raise SectionError(f"формат {suffix or 'без расширения'} не поддерживается: нужен JPEG, PNG, TIFF или BMP")
@@ -143,6 +143,8 @@ class Sections:
                 raise SectionError("срез в корзине: сначала восстановите его", 409)
         if any(s["uid"] == uid for s in self.all()):
             raise SectionError("этот срез уже есть", 409)
+        if resolve_project is not None:
+            meta = resolve_project(meta)
         base = slug(meta.name)
         sid, n = base, 2
         while sid in reserved or (self.root / sid).exists() or (self.ws / "annotations" / sid).exists():

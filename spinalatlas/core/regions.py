@@ -89,7 +89,8 @@ def group(regs: list[dict], names) -> dict[str, Polygon]:
 
 
 def dice(a, b) -> float:
-    return float(2 * a.intersection(b).area / (a.area + b.area))
+    denom = a.area + b.area
+    return float(2 * a.intersection(b).area / denom) if denom > 0 else 0.0
 
 
 def level_of(name: str) -> str:

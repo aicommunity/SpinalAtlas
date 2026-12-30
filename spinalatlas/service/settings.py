@@ -23,6 +23,8 @@ class Settings(BaseModel):
     ssl_keyfile: Optional[str] = None
     training: bool = Field(False, description="Учебная копия: доступ из сети только изображается")
     max_upload_mb: int = Field(2048, ge=1)
+    max_archive_mb: int = Field(8192, ge=1, description="Предельный размер загружаемого архива проектов, МБ")
+    trusted_proxies: list[str] = Field(default_factory=list, description="IP или подсети CIDR доверенных обратных прокси")
 
     @property
     def local(self) -> bool:

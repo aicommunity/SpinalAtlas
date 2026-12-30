@@ -80,10 +80,14 @@ async def load(request: Request, file: UploadFile = File(...), preview: bool = F
     st = request.app.state
     folder = st.workspace / "state" / "uploads"
     folder.mkdir(parents=True, exist_ok=True)
-    tmp = folder / f"{uuid.uuid4().hex}.zip"
+    tmp, size = folder / f"{uuid.uuid4().hex}.zip", 0
+    limit = st.settings.max_archive_mb << 20
     try:
         with open(tmp, "wb") as f:
             while block := await file.read(1 << 20):
+                size += len(block)
+                if size > limit:
+                    raise HTTPException(413, f"архив больше {st.settings.max_archive_mb} МБ")
                 await run_in_threadpool(f.write, block)
         with tempfile.TemporaryDirectory(dir=folder) as work:
             data = await run_in_threadpool(archive.unpack, tmp, Path(work))

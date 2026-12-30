@@ -4,22 +4,107 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
+import sys
 import uuid
 from pathlib import Path
 
 from .store import Queue
 
+log = logging.getLogger("spinalatlas.secrets")
+
+
+def restrict_file(path: Path) -> None:
+    """Ограничивает доступ к секретному файлу только владельцем (POSIX 0600, Windows protected DACL)."""
+    if sys.platform != "win32":
+        os.chmod(path, 0o600)
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        TOKEN_QUERY = 0x0008
+        TokenUser = 1
+        SDDL_REVISION_1 = 1
+        SE_FILE_OBJECT = 1
+        DACL_SECURITY_INFORMATION = 0x00000004
+        PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token)):
+            return
+        try:
+            size = wintypes.DWORD(0)
+            advapi32.GetTokenInformation(token, TokenUser, None, 0, ctypes.byref(size))
+            buf = ctypes.create_string_buffer(size.value)
+            if not advapi32.GetTokenInformation(token, TokenUser, buf, size, ctypes.byref(size)):
+                return
+            sid_ptr = ctypes.c_void_p.from_buffer(buf)
+            sid_str = wintypes.LPWSTR()
+            advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+            advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+            if not advapi32.ConvertSidToStringSidW(sid_ptr, ctypes.byref(sid_str)):
+                return
+            try:
+                user_sid = sid_str.value
+            finally:
+                kernel32.LocalFree(sid_str)
+        finally:
+            kernel32.CloseHandle(token)
+
+        sddl = f"D:P(A;;FA;;;SY)(A;;FA;;;{user_sid})"
+        sd = ctypes.c_void_p()
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.ULONG),
+        ]
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+        if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, ctypes.byref(sd), None):
+            return
+        try:
+            present = wintypes.BOOL()
+            dacl = ctypes.c_void_p()
+            defaulted = wintypes.BOOL()
+            advapi32.GetSecurityDescriptorDacl.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL),
+            ]
+            advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+            if not advapi32.GetSecurityDescriptorDacl(sd, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)) or not present.value:
+                return
+            advapi32.SetNamedSecurityInfoW.argtypes = [
+                wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ]
+            advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+            rc = advapi32.SetNamedSecurityInfoW(
+                str(path), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                None, None, dacl, None,
+            )
+            if rc != 0:
+                log.warning("не удалось ограничить права NTFS для %s (код %s)", path, rc)
+        finally:
+            kernel32.LocalFree(sd)
+    except OSError as e:
+        log.warning("не удалось ограничить права NTFS для %s: %s", path, e)
+
 
 def private_json(path: Path, data: dict) -> None:
-    """Файл, который может читать только владелец (на Windows он лежит в папке пользователя)."""
+    """Файл, который может читать только владелец (POSIX 0600, Windows protected DACL)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    restrict_file(path)
 
 
 def internal_token(workspace: Path) -> str:

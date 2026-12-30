@@ -4,7 +4,7 @@ import { del, get, post, put, url, type Inputs, type Job, type KnownAge, type Pi
 import { Canvas } from '../Canvas';
 import { useProject, useProjectTrail } from '../here';
 import { num, useT, type Key } from '../i18n';
-import { SchemaForm, valid, type Values } from '../SchemaForm';
+import { SchemaForm, scaleProblem, valid, type Values } from '../SchemaForm';
 import { useSession } from '../session';
 import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 import { JobTable } from './Jobs';
@@ -46,7 +46,7 @@ function Process({ section, jobs, onClose, onDone }: { section: Section; jobs: J
   return <Dialog title={t('process.title')} onClose={onClose} actions={<><Button onClick={onClose}>{t('cancel')}</Button><Button kind="main" disabled={!good || busy} onClick={() => void start()}>{t('process.start')}</Button></>}>
     <Loaded state={list}>{(all) => <>
       <fieldset className="choices"><legend>{t('process.what')}</legend>{all.map((q) => <label key={q.name} className="choice">
-        <input type="radio" name="pipeline" checked={p?.name === q.name} onChange={() => setChosen(q.name)} /><span><strong>{q.title}</strong><br /><span className="hint">{q.about}</span></span></label>)}</fieldset>
+        <input type="radio" name="pipeline" checked={p?.name === q.name} onChange={() => { setChosen(q.name); setParams({}); setCellParams({}); }} /><span><strong>{q.title}</strong><br /><span className="hint">{q.about}</span></span></label>)}</fieldset>
       {p && section.stain && section.stain !== p.stain && <p className="warning">{t('process.stainWarn', { stain: t(`stain.${section.stain}` as Key) })}</p>}
       {otherSpecies(section.species) && <p className="warning">{t('species.other', { v: section.species!, atlas: atlas.species })}</p>}
       {p && section.has_gray && <p className="hint">{t('process.grayOwn')}</p>}
@@ -145,7 +145,7 @@ export function SectionPage() {
     {open === 'edit' && draft && <Dialog title={t('section.edit')} onClose={() => setOpen('')} actions={<>
       <Button kind="danger" onClick={() => { if (confirm(t('section.deleteAsk', { name: s.name }))) del(`/sections/${id}`).then(() => go(`/projects/${s.project}/sections`), fail); }}>{t('delete')}</Button><span className="grow" />
       <Button onClick={() => setOpen('')}>{t('cancel')}</Button>
-      <Button kind="main" disabled={!draft.name.trim()} onClick={() => put(`/sections/${id}`, draft).then(() => { ok(t('saved')); setOpen(''); section.reload(); }, fail)}>{t('save')}</Button></>}>
+      <Button kind="main" disabled={!draft.name.trim() || !!scaleProblem(draft.um_per_px, t)} onClick={() => put(`/sections/${id}`, draft).then(() => { ok(t('saved')); setOpen(''); section.reload(); }, fail)}>{t('save')}</Button></>}>
       <MetaFields value={draft} onChange={setDraft} />
       <Field label={t('section.project')}><select value={draft.project} onChange={(e) => setDraft({ ...draft, project: e.target.value })}>{(projects.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field></Dialog>}
   </Page>}</Loaded>;

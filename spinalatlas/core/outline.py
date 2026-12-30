@@ -4,7 +4,7 @@
 из получившихся масок берётся похожая на бабочку, симметричная и с самым резким краем. Размеры заданы долями ширины среза
 или для снимка шириной 1047 px, как в segment.
 
-Числа подобраны на девяти снимках восьми животных, обведённых вручную не гистологом. Они же измерены: см. docs/dev/checks.md.
+Числа подобраны на девяти снимках восьми животных, обведённых вручную не гистологом. Они же измерены: см. docs/science/quality.md.
 """
 from __future__ import annotations
 
@@ -70,17 +70,28 @@ class Axis:
     """Ось зеркальной симметрии маски: точка на ней, наклон в градусах и доля маски, совпавшая с отражением."""
 
     def __init__(self, mask: np.ndarray, small: int = 260):
-        f = small / mask.shape[1]
+        f = small / max(1, mask.shape[1])
         s = cv2.resize(mask.astype(np.float32), None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
         h, w = s.shape
         q = cv2.moments(s)
-        c, best = (q["m10"] / q["m00"], q["m01"] / q["m00"]), (-1.0, 0.0, 0.0)
+        if q["m00"] <= 0:
+            self.same, self.tilt = 0.0, 0.0
+            self.at = (float(mask.shape[1] / 2), float(mask.shape[0] / 2))
+            self.m = cv2.getRotationMatrix2D(self.at, 0.0, 1)
+            self.inv = cv2.invertAffineTransform(self.m)
+            self.x = int(round(self.at[0]))
+            return
+        c = (q["m10"] / q["m00"], q["m01"] / q["m00"])
+        best = (-1.0, 0.0, c[0])
         for a in np.arange(-14, 14.1, 1):
             r = cv2.warpAffine(s, cv2.getRotationMatrix2D(c, a, 1), (w, h))
+            energy = float((r * r).sum())
+            if energy <= 0:
+                continue
             ft = np.fft.rfft(r, 2 * w, 1)
             own = np.fft.irfft(ft * ft, 2 * w, 1).sum(0)  # свёртка строк с собой: пик в удвоенной абсциссе оси
-            best = max(best, (float(own.max() / (r * r).sum()), float(a), int(own.argmax()) / 2))
-        self.same, self.tilt, x = best
+            best = max(best, (float(own.max() / energy), float(a), int(own.argmax()) / 2))
+        self.same, self.tilt, x = (0.0, 0.0, c[0]) if best[0] < 0 else best
         p = cv2.invertAffineTransform(cv2.getRotationMatrix2D(c, self.tilt, 1)) @ [x, c[1], 1]
         self.at = (float(p[0] / f), float(p[1] / f))
         self.m = cv2.getRotationMatrix2D(self.at, self.tilt, 1)
@@ -112,7 +123,7 @@ def no_tongue(gm: np.ndarray, wide: float) -> np.ndarray:
         return gm
     cut = np.zeros_like(up)
     for y in range((b[0] + b[1]) // 2, b[1] + 1):
-        if not up[y, ax.x - 3:ax.x + 4].any():
+        if not up[y, max(0, ax.x - 3):ax.x + 4].any():
             continue
         dark = np.where(up[y] == 0)[0]
         left, right = dark[dark < ax.x], dark[dark > ax.x]
@@ -125,7 +136,7 @@ def no_tongue(gm: np.ndarray, wide: float) -> np.ndarray:
 
 def judge(gm: np.ndarray, cord: np.ndarray) -> dict | None:
     """Насколько маска похожа на бабочку. Канал при этом ставится на его обычное место по серой спайке."""
-    if not gm.any():
+    if not gm.any() or not cord.any():
         return None
     ax = Axis(gm)
     up = ax.upright(gm)
@@ -160,7 +171,7 @@ def canal(img: np.ndarray, gm: np.ndarray, j: dict, wide: float) -> tuple[float,
     """Просвет канала на снимке: светлые и тёмные пятна на срединной линии внутри серой спайки, части одной щели складываются."""
     ax, (top, low) = j["axis"], j["bridge"]
     light = cv2.GaussianBlur(ax.upright(cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[..., 0], cv2.INTER_LINEAR), (0, 0), 1.5)
-    k, w, y0, high = _disk(max(6, int(0.018 * wide))), int(0.03 * wide), max(0, top - 2), max(1, low - top)
+    k, w, y0, high = _disk(max(6, int(0.018 * wide))), max(1, int(0.03 * wide)), max(0, top - 2), max(1, low - top)
     where = np.s_[y0:low + 3, max(0, ax.x - w):ax.x + w + 1]
     area = light[where].astype(float)
     if not area.size:
@@ -221,6 +232,6 @@ def find(img: np.ndarray, cord: np.ndarray | None = None) -> dict | None:
     if not found:
         return None
     top = max(s for _, _, s in found)
-    j, gm, _ = min(found, key=lambda q: q[0]["far"] + 0.5 * (1 - q[0]["same"]) + 0.4 * (1 - q[2] / top))
+    j, gm, _ = min(found, key=lambda q: q[0]["far"] + 0.5 * (1 - q[0]["same"]) + 0.4 * (1 - (q[2] / top if top > 0 else 0.0)))
     at = canal(img, gm, j, wide)
     return {"cord": cord, "gm": gm, "canal": at or j["canal"], "seen": at is not None, "judge": j}

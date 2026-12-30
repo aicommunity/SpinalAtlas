@@ -1,6 +1,7 @@
 """Сборка сервера управления."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import socket
@@ -9,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
@@ -24,7 +25,7 @@ from ..orchestrator.store import QueueError
 from ..service import discovery
 from ..service.settings import Settings
 from . import help, network, web
-from .access import LOCAL_HOSTS, observer
+from .access import LOCAL_HOSTS, client_ip, is_local_client, observer
 from .accounts import AccountError, Accounts, Throttle
 from .atlas_edit import AtlasEdits, EditError
 from .projects import Projects
@@ -76,13 +77,16 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
             await run_in_threadpool(beacon.close)
         if hasattr(app.state, "sandboxes"):
             await run_in_threadpool(app.state.sandboxes.close)
+        if hasattr(app.state, "learn_http"):
+            await app.state.learn_http.aclose()
         await app.state.queue.http.aclose()
         app.state.accounts.close()
 
-    app = FastAPI(title="SpinalAtlas", version=__version__, lifespan=life, docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
+    app = FastAPI(title="SpinalAtlas", version=__version__, lifespan=life, docs_url=None, redoc_url=None, openapi_url=None)
     st = app.state
     st.workspace, st.settings, st.internal = Path(workspace), settings, token
-    st.accounts, st.throttle, st.pairing = Accounts(workspace / "state"), Throttle(), pairing.Pairing()
+    st.accounts, st.throttle, st.ip_throttle, st.pairing = Accounts(workspace / "state"), Throttle(), Throttle(limit=50), pairing.Pairing()
+    st.conclusion_lock = asyncio.Lock()
     st.sections, st.atlas, st.queue = Sections(workspace), AtlasEdits(workspace), QueueClient(settings.orchestrator_port, token)
     st.projects, st.seen = Projects(Path(workspace), st.sections), None  # seen — последнее обращение с другого компьютера
     st.results = Results(Path(workspace), st.sections, st.projects)
@@ -94,11 +98,16 @@ def create_app(workspace: Path, settings: Settings) -> FastAPI:
 
     web.guard(app, lambda: settings.local)
 
+    @app.get("/api/v1/openapi.json", dependencies=[Depends(observer)], include_in_schema=False)
+    def openapi_schema():
+        return app.openapi()
+
     @app.middleware("http")
     async def notice_others(request: Request, call_next):
-        ip = request.client.host if request.client else ""
+        ip = client_ip(request)
+        local_direct = is_local_client(request)
         r = await call_next(request)
-        if ip in (*LOCAL_HOSTS, "testclient", "") or r.status_code >= 400:
+        if local_direct or ip in (*LOCAL_HOSTS, "testclient", "", "?") or r.status_code >= 400:
             return r
         if (st.seen or {}).get("address") == ip or not network.own(ip):  # свой же сетевой адрес не в счёт
             st.seen = {"address": ip, "at": time.time()}

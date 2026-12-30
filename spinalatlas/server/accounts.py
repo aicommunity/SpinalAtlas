@@ -125,6 +125,8 @@ class Accounts:
         fd = os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(f"Первый вход в SpinalAtlas\nИмя: admin\nПароль: {password}\n\nПосле смены пароля этот файл удалится сам.\n")
+        from ..orchestrator.secrets import restrict_file
+        restrict_file(note)
         return note
 
     @staticmethod

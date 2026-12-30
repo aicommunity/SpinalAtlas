@@ -35,6 +35,9 @@ def _to_frame(big: np.ndarray) -> np.ndarray:
 
 def _features(gm_area: float, cord_area: float, draw) -> dict:
     """draw(масштаб) возвращает маску серого вещества в общем кадре, увеличенном в Z раз."""
+    if gm_area <= 0 or cord_area <= 0:
+        empty = np.zeros((H, W), bool)
+        return {"fraction": np.nan, "cord": empty, "shape": empty, "hu": np.zeros((2, 7), float)}
     big = {k: draw(Z * v / np.sqrt(cord_area if k == "cord" else gm_area)) for k, v in SCALE.items()}
     return {"fraction": gm_area / cord_area,
             "cord": _to_frame(big["cord"]), "shape": _to_frame(big["shape"]),
@@ -70,26 +73,42 @@ def from_masks(gm: np.ndarray, cord: np.ndarray, canal: tuple[float, float], sid
     return _features(float(half.sum()), float(whole.sum()), draw)
 
 
+def _shift_y(arr: np.ndarray, dy: int) -> np.ndarray:
+    """Вертикальный сдвиг по оси 1 с заполнением нулями без циклического переноса."""
+    if dy == 0:
+        return arr
+    out = np.zeros_like(arr)
+    if dy > 0:
+        out[:, dy:] = arr[:, :-dy]
+    else:
+        out[:, :dy] = arr[:, -dy:]
+    return out
+
+
 def _iou_distance(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     fa = a.reshape(len(a), -1).astype(np.float32)
+    sa = fa.sum(1)[:, None]
     best = np.zeros((len(a), len(b)), np.float32)
     for dy in SHIFTS:
-        fb = np.roll(b, dy, 1).reshape(len(b), -1).astype(np.float32)
+        fb = _shift_y(b, dy).reshape(len(b), -1).astype(np.float32)
         inter = fa @ fb.T
-        best = np.maximum(best, inter / (fa.sum(1)[:, None] + fb.sum(1)[None] - inter))
+        denom = sa + fb.sum(1)[None] - inter
+        best = np.maximum(best, np.where(denom > 0, inter / np.maximum(denom, 1e-12), 0.0))
     return 1 - best
 
 
 def _stretch_distance(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """То же, что _iou_distance, но форма b подгоняется по ширине и высоте: животные одного вида различаются пропорциями."""
-    moved = np.stack([np.roll(a, -dy, 1) for dy in SHIFTS]).reshape(len(SHIFTS) * len(a), -1).astype(np.float32)  # сдвигать дешевле a, чем каждую форму b
+    moved = np.stack([_shift_y(a, -dy) for dy in SHIFTS]).reshape(len(SHIFTS) * len(a), -1).astype(np.float32)  # сдвигать дешевле a, чем каждую форму b
     own, out = moved.sum(1)[:, None], np.full((len(a), len(b)), np.inf, np.float32)
     for x, y in STRETCH:
         m = np.float32([[x, 0, CX * (1 - x)], [0, y, CY * (1 - y)]])
         q = b if x == y == 1 else np.stack([cv2.warpAffine(v.astype(np.uint8), m, (W, H), flags=cv2.INTER_NEAREST) for v in b])
         q = q.reshape(len(b), -1).astype(np.float32)
         both = moved @ q.T
-        d = (1 - both / (own + q.sum(1)[None] - both)).reshape(len(SHIFTS), len(a), len(b)).min(0)
+        denom = own + q.sum(1)[None] - both
+        iou = np.where(denom > 0, both / np.maximum(denom, 1e-12), 0.0)
+        d = (1 - iou).reshape(len(SHIFTS), len(a), len(b)).min(0)
         out = np.minimum(out, d + PULL * ((x != 1) + (y != 1)))
     return out
 
@@ -103,7 +122,10 @@ def distance(a: list[dict], b: list[dict], metric: str) -> np.ndarray:
         k = metric[4:]
         return _iou_distance(np.stack([x[k] for x in a]), np.stack([x[k] for x in b]))
     if metric == "hu":
-        ia, ib = (1 / np.stack([x["hu"] for x in q]) for q in (a, b))
+        def inv(q):
+            h = np.stack([x["hu"] for x in q]).astype(float)
+            return np.divide(1.0, h, out=np.zeros_like(h), where=h != 0)
+        ia, ib = inv(a), inv(b)
         return np.abs(ia[:, None] - ib[None]).sum(-1).mean(-1)
     raise ValueError(f"неизвестная мера: {metric}")
 
@@ -124,7 +146,7 @@ SHAPE_METRICS = ("iou_shape", "hu")  # есть и у срезов без пло
 def scores(query: dict, ref: list[dict], metrics: tuple[str, ...]) -> np.ndarray:
     """Среднее расстояние до каждой позиции; каждая мера делится на свою медиану по атласу."""
     d = [distance([query], ref, m)[0] for m in metrics]
-    return np.mean([v / np.median(v) for v in d], axis=0)
+    return np.mean([v / m if (m := float(np.median(v))) > 0 else v for v in d], axis=0)
 
 
 def probabilities(score: np.ndarray, temperature: float) -> np.ndarray:

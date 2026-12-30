@@ -70,7 +70,7 @@ export const ru = {
   'atlas.changedBy': '{who}, {when}', 'atlas.builtin': 'Встроенная обводка', 'atlas.showRegions': 'Области', 'atlas.showLines': 'Линии', 'atlas.showLabels': 'Подписи',
   'atlas.prev': 'Предыдущая позиция', 'atlas.next': 'Следующая позиция', 'atlas.saveDraft': 'Сохранить черновик', 'atlas.saveReviewed': 'Проверено, сохранить',
   'atlas.revert': 'Вернуть встроенную', 'atlas.revertAsk': 'Вернуть встроенную обводку? Ваша правка останется в папке atlas_edits/history.', 'atlas.problems': 'Замечания', 'atlas.noProblems': 'Замечаний нет: области замкнуты и подписаны.',
-  'atlas.checking': 'Проверяю…', 'atlas.readonly': 'У вас нет прав на правку атласа.', 'atlas.label': 'Имя области',
+  'atlas.checking': 'Проверяю…', 'atlas.checkFailed': 'Не удалось проверить геометрию. Повторите правку или проверьте соединение.', 'atlas.readonly': 'У вас нет прав на правку атласа.', 'atlas.label': 'Имя области',
   'tool.select': 'Выбор', 'tool.line': 'Линия', 'tool.pencil': 'Карандаш', 'tool.virtual': 'Условная линия', 'tool.label': 'Подпись', 'tool.snap': 'Притягивать к пунктиру', 'tool.snapOne': 'Притянуть выбранную',
   'tool.selectHelp': 'Щелчок выбирает линию или подпись. Точки выбранной линии можно двигать. Delete удаляет. Пустое место двигает схему, колесо меняет масштаб.',
   'tool.lineHelp': 'Ставьте точки вдоль пунктира через 50–100 пикселей. Двойной щелчок или Enter заканчивает линию, Esc отменяет. Чтобы замкнуть ядро, закончите рядом с первой точкой.',

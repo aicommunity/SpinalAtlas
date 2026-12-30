@@ -5,6 +5,7 @@ import { useT } from '../i18n';
 import { renderLesson, type Glossary } from '../markdown';
 import { Button, Loaded, Page, useLoad, useNotice } from '../ui';
 import { enter, useBegin } from '../training';
+import { useLeaveGuard } from './AtlasEditor';
 import type { Program } from './Learn';
 
 export interface Lesson {
@@ -50,16 +51,24 @@ function Code({ id }: { id: string }) {
   const [log, setLog] = useState('');
   const [state, setState] = useState<{ running: boolean; code: number | null; note: string }>({ running: false, code: null, note: '' });
   const dirty = !!file && file.text !== text;
+  useLeaveGuard(dirty);
   const show = useCallback((path: string) => get<{ path: string; text: string; sha: string }>(`/learn/code/${id}/file?path=${encodeURIComponent(path)}`).then((f) => { setFile(f); setText(f.text); setName(path); }, fail), [id, fail]);
   useEffect(() => { if (list.data && !name) { const all = list.data.files.filter((f) => f.path.endsWith('.py')); void show((all.find((f) => f.path !== 'main.py') ?? all[0]).path); } }, [list.data, name, show]);
   const save = async () => { if (!file) return true; if (!dirty) return true; try { const f = await put<typeof file>(`/learn/code/${id}/file`, { path: file.path, text, sha: file.sha }); setFile(f); return true; } catch (e) { fail(e); return false; } };
   const offset = useRef(0);
+  const alive = useRef(true);
+  const timer = useRef<number>();
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; clearTimeout(timer.current); };
+  }, [id]);
   const follow = useCallback(async () => {
     try {
       const s = await get<{ running: boolean; code: number | null; note: string; text: string; offset: number }>(`/learn/code/${id}/run?offset=${offset.current}`);
+      if (!alive.current) return;
       offset.current = s.offset; if (s.text) setLog((q) => (q + s.text).slice(-200_000)); setState(s);
-      if (s.running) setTimeout(() => void follow(), 700); else list.reload();
-    } catch (e) { fail(e); }
+      if (s.running) timer.current = window.setTimeout(() => void follow(), 700); else list.reload();
+    } catch (e) { if (alive.current) fail(e); }
   }, [id, fail]); // eslint-disable-line
   const run = async () => { if (!(await save())) return; try { offset.current = 0; setLog(''); await post(`/learn/code/${id}/run`); setState({ running: true, code: null, note: '' }); void follow(); } catch (e) { fail(e); } };
   return <Loaded state={list}>{(d) => <div className="code-box">

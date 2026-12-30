@@ -1,4 +1,4 @@
-"""Нейроны. Пока: совмещение двух панорам одного среза и пороговый счёт как нижняя планка качества."""
+"""Нейроны: совмещение панорам, детекция, объединение масок Cellpose/StarDist и сопоставление с разметкой."""
 from __future__ import annotations
 
 import cv2
@@ -58,9 +58,9 @@ def detect_hsv(img: np.ndarray, v_max: int, s_min: int, min_area: int) -> np.nda
     return _relabel(cv2.connectedComponents(m)[1], min_area)
 
 
-def contrast(img: np.ndarray, area: np.ndarray | None = None) -> float:
+def contrast(img: np.ndarray, area: np.ndarray | None = None, dark: np.ndarray | None = None) -> float:
     """Насколько самые тёмные клетки темнее фона. Делает порог сравнимым между снимками разной яркости и склейки."""
-    d = shrink(darkness(img), 0.25)
+    d = shrink(darkness(img) if dark is None else dark, 0.25)
     return float(np.percentile(d if area is None else d[shrink(area.astype(np.uint8), 0.25) > 0], 99.5))
 
 
@@ -108,11 +108,16 @@ def centers(lab: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def labeled_centers(lab: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Центры, площади и исходные номера. В старых масках не все номера представлены."""
-    counts = np.bincount(lab.ravel())
+    ys, xs = np.nonzero(lab)
+    if not len(ys):
+        return np.zeros((0, 2), float), np.zeros(0, np.int64), np.zeros(0, np.int64)
+    vals = lab[ys, xs]
+    counts = np.bincount(vals)
     ids = np.flatnonzero(counts[1:]) + 1
     n = counts[ids]
-    y, x = np.indices(lab.shape)
-    return np.c_[np.bincount(lab.ravel(), x.ravel())[ids] / n, np.bincount(lab.ravel(), y.ravel())[ids] / n], n, ids
+    sx = np.bincount(vals, weights=xs.astype(np.float64))[ids]
+    sy = np.bincount(vals, weights=ys.astype(np.float64))[ids]
+    return np.c_[sx / n, sy / n], n, ids
 
 
 def match(lab: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float = 15.0) -> dict:

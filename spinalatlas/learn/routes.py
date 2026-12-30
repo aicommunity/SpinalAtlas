@@ -64,7 +64,7 @@ def make_router(app: FastAPI, root: Path, user: Callable, code: bool, env: Calla
     r = APIRouter(prefix="/learn")
     runner: dict[str, Practice] = {}
     training = app.state.sandboxes = Sandboxes(root)
-    http = httpx.AsyncClient(timeout=httpx.Timeout(300, connect=8))
+    http = app.state.learn_http = httpx.AsyncClient(timeout=httpx.Timeout(300, connect=8))
 
     def practice() -> Practice:
         if not code:
@@ -263,12 +263,13 @@ def make_router(app: FastAPI, root: Path, user: Callable, code: bool, env: Calla
     def run(uid: str, me: dict = Depends(user)):
         u = coding(uid)
         p = practice()
+        extra_env = None
         if u.get("copy"):  # команды этого урока работают в учебной копии: в настоящие проекты учебный срез не попадёт
             try:
-                p.env = {**p.env, "SPINALATLAS_URL": training.ensure(me["name"]).url, "SPINALATLAS_TOKEN": ""}
+                extra_env = {"SPINALATLAS_URL": training.ensure(me["name"]).url, "SPINALATLAS_TOKEN": ""}
             except SandboxError as e:
                 raise HTTPException(503, str(e)) from e
-        p.start(uid)
+        p.start(uid, extra_env=extra_env)
 
     @r.post("/code/{uid}/stop", status_code=204)
     def stop(uid: str, _: dict = Depends(user)):

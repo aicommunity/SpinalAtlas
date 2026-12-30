@@ -6,7 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ..access import admin, identify, observer
+from ..access import admin, client_ip, identify, observer
 from ..accounts import ROLES
 
 router = APIRouter()
@@ -36,14 +36,16 @@ class UserPatch(BaseModel):
 
 
 def _login(request: Request, body: Login) -> dict:
-    st, ip = request.app.state, request.client.host if request.client else "?"
-    if st.throttle.blocked(ip):
+    st, ip = request.app.state, client_ip(request)
+    user_key = f"{ip}|{body.name.strip().casefold()}"
+    if st.throttle.blocked(user_key) or st.ip_throttle.blocked(ip):
         raise HTTPException(429, "слишком много неудачных попыток, подождите 5 минут")
     user = st.accounts.login(body.name, body.password)
     if user is None:
-        st.throttle.fail(ip)
+        st.throttle.fail(user_key)
+        st.ip_throttle.fail(ip)
         raise HTTPException(401, "неверное имя или пароль")
-    st.throttle.ok(ip)
+    st.throttle.ok(user_key)
     return user
 
 
