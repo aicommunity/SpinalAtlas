@@ -16,6 +16,8 @@ from ..tasks.inputs import ATLAS, FILE, IMAGE, used_resources
 from .projects import AGES, Projects
 from .sections import SectionError, Sections, content
 
+_UNSET = object()
+
 
 @lru_cache(256)
 def _frozen(run: Path, stamp: float) -> tuple[dict, dict, dict]:
@@ -92,15 +94,15 @@ class Results:
         cat = (p.get("species") or "").strip().casefold() == about()["species"].casefold()
         return p["age_group"] if cat and p.get("age_group") in AGES else None
 
-    def exclusion(self, job_id: str, section: dict, level: str | None = None, edits: dict | None = None) -> str:
+    def exclusion(self, job_id: str, section: dict, level: str | None = None, edits: dict | None = None, *, stale=_UNSET) -> str:
         """Единый допуск в заключение, совместную оценку и аналитические выгрузки."""
         try:
             if not self.supported(section):
                 return "для этого вида нет проверенной модели переноса"
-            stale = self.stale(job_id, section, edits)
-            if stale is None:
+            stale_val = self.stale(job_id, section, edits) if stale is _UNSET else stale
+            if stale_val is None:
                 return "не подтверждены входы прежнего расчёта"
-            if stale:
+            if stale_val:
                 return "изменились входы расчёта, пересчитайте карту"
             task = self.frozen(job_id)[0]
             if task["type"] == "section.borders":

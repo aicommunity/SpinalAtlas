@@ -8,8 +8,11 @@ import { ALONE, draft, openAlone } from './windows';
 import { usePanel } from './Workspace';
 
 export interface Pointer { at: XY; k: number; event: RPointer<SVGSVGElement> }
+export type CanvasOverlay = (ctx: CanvasRenderingContext2D, view: View, size: { width: number; height: number }) => void;
 interface Props {
   width: number; height: number; image: string; children?: (view: View) => ReactNode; cursor?: string;
+  /** Слой 2D-canvas поверх SVG (для тысяч нейронов на 60 FPS без нагрузки на DOM). */
+  overlay?: CanvasOverlay;
   /** Возвращает true, если нажатие занято инструментом; иначе снимок двигается. */
   onDown?: (p: Pointer) => boolean; onMove?: (p: Pointer) => void; onUp?: (p: Pointer) => void; onCancel?: () => void;
   onClick?: (p: Pointer) => void; onDouble?: (p: Pointer) => void; focus?: { x: number; y: number; w: number; h: number };
@@ -18,10 +21,12 @@ interface Props {
 }
 
 /** Снимок с масштабом и перемещением; поверх него в тех же координатах рисуется разметка. */
-export function Canvas({ width, height, image, children, cursor, onDown, onMove, onUp, onCancel, onClick, onDouble, focus, photo = 1 }: Props) {
+export function Canvas({ width, height, image, children, overlay, cursor, onDown, onMove, onUp, onCancel, onClick, onDouble, focus, photo = 1 }: Props) {
   const t = useT();
   const ref = useRef<SVGSVGElement>(null);
+  const layerRef = useRef<HTMLCanvasElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
+  const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
   const [panKey, setPanKey] = useState(false);
   const now = useRef(view); now.current = view;
   const space = useRef(false);
@@ -35,6 +40,7 @@ export function Canvas({ width, height, image, children, cursor, onDown, onMove,
     const box = ref.current!.getBoundingClientRect();
     if (!box.width) return;
     seen.current = { width: box.width, height: box.height, whole: true };
+    setBoxSize({ width: box.width, height: box.height });
     if (focus) { const v = fit(focus.w, focus.h, box, 28); setView({ k: v.k, x: v.x - focus.x * v.k, y: v.y - focus.y * v.k }); } else setView(fit(width, height, box));
   };
   useLayoutEffect(show, [width, height, image, focus?.x, focus?.y, focus?.w]); // eslint-disable-line
@@ -43,6 +49,7 @@ export function Canvas({ width, height, image, children, cursor, onDown, onMove,
     const watch = new ResizeObserver(([e]) => {
       const { width: w, height: h } = e.contentRect, s = seen.current;
       if (!w || (Math.abs(w - s.width) < 1 && Math.abs(h - s.height) < 1)) return;
+      setBoxSize({ width: w, height: h });
       if (s.whole) { again.current(); return; }
       setView((v) => ({ ...v, x: v.x + (w - s.width) / 2, y: v.y + (h - s.height) / 2 })); // середина остаётся серединой
       seen.current = { ...s, width: w, height: h };
@@ -50,6 +57,21 @@ export function Canvas({ width, height, image, children, cursor, onDown, onMove,
     watch.observe(ref.current!);
     return () => watch.disconnect();
   }, []);
+  useLayoutEffect(() => {
+    const el = layerRef.current;
+    if (!el || !overlay) return;
+    const w = boxSize.width || ref.current?.getBoundingClientRect().width || 0;
+    const h = boxSize.height || ref.current?.getBoundingClientRect().height || 0;
+    if (!w || !h) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.max(1, Math.round(w * dpr)), ph = Math.max(1, Math.round(h * dpr));
+    if (el.width !== pw || el.height !== ph) { el.width = pw; el.height = ph; }
+    const ctx = el.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    overlay(ctx, view, { width: w, height: h });
+  }, [overlay, view, boxSize]);
   useEffect(() => {
     // React вешает wheel как passive, и страница прокручивалась бы вместе со снимком
     const el = ref.current!;
@@ -115,6 +137,7 @@ export function Canvas({ width, height, image, children, cursor, onDown, onMove,
         {children?.(view)}
       </g>
     </svg>
+    {overlay && <canvas ref={layerRef} className="canvas-overlay" aria-hidden="true" />}
     <div className="canvas-tools">
       <Button small onClick={() => by(1.4)} aria-label={t('tool.zoomIn')} title={t('tool.zoomIn')}>+</Button>
       <Button small onClick={() => by(1 / 1.4)} aria-label={t('tool.zoomOut')} title={t('tool.zoomOut')}>−</Button>

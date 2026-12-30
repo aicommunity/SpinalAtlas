@@ -175,6 +175,12 @@ def save_control(request: Request, sid: str, body: Points, user: dict = Depends(
     return request.app.state.sections.save_annotation(sid, "control", body.model_dump(exclude={"base"}), user["name"], body.base)
 
 
+@router.delete("/sections/{sid}/{kind}", status_code=204)
+def delete_annotation(request: Request, sid: str, kind: Literal["gray", "points", "control", "borders"], user: dict = Depends(researcher)):
+    """Сбрасывает ручную разметку, сохранив её копию в истории версий."""
+    request.app.state.sections.delete_annotation(sid, kind, user["name"])
+
+
 @router.get("/sections/{sid}/score", dependencies=[Depends(observer)])
 async def scored(request: Request, sid: str, job: Optional[str] = None, tol: float = Query(15.0, gt=0, le=200)):
     """Точность, полнота и F1 поиска нейронов на размеченных участках. Без job — по последнему поиску."""

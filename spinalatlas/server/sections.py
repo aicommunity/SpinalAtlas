@@ -23,6 +23,16 @@ from ..tasks.builtin import CONTOUR
 SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _RU = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя", "a b v g d e e zh z i y k l m n o p r s t u f h ts ch sh sch - y - e yu ya".split()))
+MAX_THUMBS_BYTES = 1 << 30  # 1 GiB LRU-лимит кэша уменьшенных копий
+DELETABLE_ANNOTATIONS = ("gray", "points", "control", "borders")
+
+
+def _stat_key(p: Path) -> tuple[int, int] | None:
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 class SectionError(ValueError):
@@ -95,6 +105,56 @@ class Sections:
         self.lock = threading.RLock()
         self.ws, self.root = workspace, workspace / "images"
         self.thumbs = workspace / "state" / "thumbs"
+        self._meta_lock = threading.Lock()
+        self._meta_cache: dict[str, dict] = {}
+        self._thumb_guard = threading.Lock()
+        self._thumb_locks: dict[str, threading.Lock] = {}
+        self.max_thumbs_bytes = MAX_THUMBS_BYTES
+
+    def _invalidate(self, sid: str) -> None:
+        with self._meta_lock:
+            self._meta_cache.pop(sid, None)
+
+    def _thumb_lock(self, key: str) -> threading.Lock:
+        with self._thumb_guard:
+            lock = self._thumb_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._thumb_locks[key] = lock
+            return lock
+
+    def _evict_thumbs(self, keep: Path | None = None) -> None:
+        """LRU-очистка кэша миниатюр по общему объёму в байтах."""
+        if not self.thumbs.exists():
+            return
+        with self._thumb_guard:
+            files: list[tuple[float, int, Path]] = []
+            total = 0
+            for root_dir, _, names in os.walk(self.thumbs):
+                for name in names:
+                    if not name.endswith(".jpg"):
+                        continue
+                    p = Path(root_dir) / name
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    total += st.st_size
+                    files.append((st.st_mtime, st.st_size, p))
+            if total <= self.max_thumbs_bytes:
+                return
+            target = int(self.max_thumbs_bytes * 0.85)
+            files.sort(key=lambda item: item[0])
+            for _, size, p in files:
+                if total <= target:
+                    break
+                if keep is not None and p == keep:
+                    continue
+                try:
+                    p.unlink(missing_ok=True)
+                    total -= size
+                except OSError:
+                    continue
 
     def folder(self, sid: str) -> Path:
         if not ID.match(sid):
@@ -104,15 +164,69 @@ class Sections:
             raise SectionError("нет такого среза", 404)
         return p
 
+    def _section_json(self, sid: str) -> dict:
+        p = self.folder(sid) / "section.json"
+        sec_key = _stat_key(p)
+        with self._meta_lock:
+            entry = self._meta_cache.get(sid)
+            if entry and entry.get("sec_key") == sec_key:
+                return entry["sec"]
+        sec = json.loads(p.read_text(encoding="utf-8"))
+        with self._meta_lock:
+            entry = self._meta_cache.setdefault(sid, {})
+            entry["sec_key"] = sec_key
+            entry["sec"] = sec
+        return sec
+
     def get(self, sid: str) -> dict:
-        d = json.loads((self.folder(sid) / "section.json").read_text(encoding="utf-8"))
+        d = self._section_json(sid)
         a = self.ws / "annotations" / sid
-        points, end = self._read(sid, "points"), self._read(sid, "conclusion") or {}
-        return {"project": "", **d, "uid": identity("section", sid, d), "id": sid, "image": f"images/{sid}/{d['file']}", "has_gray": (a / "gray.json").is_file(), "has_points": bool(points and not points.get("areas")),
-                "has_control": (a / "control.json").is_file() or bool(points and points.get("areas")), "conclusion": end if end.get("job") else None, "conclusion_revision": end.get("revision", 0)}
+        pts_path, end_path = a / "points.json", a / "conclusion.json"
+        pts_key, end_key = _stat_key(pts_path), _stat_key(end_path)
+        with self._meta_lock:
+            entry = self._meta_cache.get(sid) or {}
+            pts_hit = entry.get("pts_key") == pts_key and "pts_flags" in entry
+            end_hit = entry.get("end_key") == end_key and "end" in entry
+            pts_flags = entry.get("pts_flags") if pts_hit else None
+            end = entry.get("end") if end_hit else None
+        if not pts_hit:
+            points = json.loads(pts_path.read_text(encoding="utf-8")) if pts_key is not None else None
+            pts_flags = (bool(points and not points.get("areas")), bool(points and points.get("areas")))
+        if not end_hit:
+            end = (json.loads(end_path.read_text(encoding="utf-8")) if end_key is not None else None) or {}
+        if not pts_hit or not end_hit:
+            with self._meta_lock:
+                entry = self._meta_cache.setdefault(sid, {})
+                entry["pts_key"] = pts_key
+                entry["pts_flags"] = pts_flags
+                entry["end_key"] = end_key
+                entry["end"] = end
+        has_points, has_pts_areas = pts_flags
+        return {"project": "", **d, "uid": identity("section", sid, d), "id": sid, "image": f"images/{sid}/{d['file']}", "has_gray": (a / "gray.json").is_file(),
+                "has_points": has_points, "has_control": (a / "control.json").is_file() or has_pts_areas,
+                "conclusion": dict(end) if end.get("job") else None, "conclusion_revision": end.get("revision", 0)}
+
+    def _sids(self) -> list[str]:
+        if not self.root.is_dir():
+            return []
+        out = []
+        with os.scandir(self.root) as it:
+            for e in it:
+                if e.is_dir() and ID.match(e.name) and os.path.isfile(os.path.join(e.path, "section.json")):
+                    out.append(e.name)
+        return out
 
     def all(self) -> list[dict]:
-        found = [self.get(p.parent.name) for p in self.root.glob("*/section.json") if ID.match(p.parent.name)]
+        found = [self.get(sid) for sid in self._sids()]
+        return sorted(found, key=lambda d: d["created_at"], reverse=True)
+
+    def by_project(self, pid: str) -> list[dict]:
+        """Срезы одного проекта без чтения аннотаций и points.json чужих проектов."""
+        matched: list[str] = []
+        for sid in self._sids():
+            if self._section_json(sid).get("project", "") == pid:
+                matched.append(sid)
+        found = [self.get(sid) for sid in matched]
         return sorted(found, key=lambda d: d["created_at"], reverse=True)
 
     @synchronized
@@ -155,6 +269,7 @@ class Sections:
         (shutil.move if move else shutil.copyfile)(str(upload), str(folder / name))
         write_json(folder / "section.json", {**meta.model_dump(), "uid": uid, "file": name, "original_name": Path(filename).name[:200], "width": img.shape[1], "height": img.shape[0],
                                              "sha256": h.hexdigest(), **({"scale_from": "файл"} if read else {}), "created_by": author, "created_at": time.time()})
+        self._invalidate(sid)
         return self.get(sid)
 
     @synchronized
@@ -174,12 +289,14 @@ class Sections:
         if meta.um_per_px != old.get("um_per_px"):
             old.pop("scale_from", None)
         write_json(p, {**old, **meta.model_dump(), "project": meta.project or old.get("project", "")})
+        self._invalidate(sid)
         return self.get(sid)
 
     @synchronized
     def move(self, sid: str, project: str) -> None:
         p = self.folder(sid) / "section.json"
         write_json(p, {**json.loads(p.read_text(encoding="utf-8")), "project": project})
+        self._invalidate(sid)
 
     @synchronized
     def delete(self, sid: str) -> None:
@@ -195,6 +312,7 @@ class Sections:
             os.replace(trash / "image", folder)
             trash.rmdir()
             raise
+        self._invalidate(sid)
         shutil.rmtree(self.thumbs / sid, ignore_errors=True)
 
     @synchronized
@@ -203,18 +321,27 @@ class Sections:
                    for p in (self.ws / "state" / "trash").glob("*/annotations/conclusion.json"))
 
     def view(self, sid: str, width: int, turns: int = 0) -> Path:
-        """Уменьшенная копия снимка. Считается один раз и хранится."""
+        """Уменьшенная копия снимка. Считается один раз (single-flight) и хранится в LRU-кэше."""
         d = self.get(sid)
         width = min(max(32, width), d["width"] if turns % 2 == 0 else d["height"])
         out = self.thumbs / sid / f"{d['sha256'][:12]}-{width}-{turns % 4}.jpg"
-        if not out.exists():
-            img = np.rot90(io.imread(self.ws / d["image"]), turns % 4)
-            if width < img.shape[1]:
-                img = cv2.resize(img, (width, max(1, round(img.shape[0] * width / img.shape[1]))), interpolation=cv2.INTER_AREA)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            tmp = out.with_name(f"{uuid.uuid4().hex}.jpg")
-            io.imwrite(tmp, np.ascontiguousarray(img))
-            os.replace(tmp, out)
+        if out.exists():
+            try:
+                if time.time() - out.stat().st_mtime > 60:
+                    os.utime(out, None)
+            except OSError:
+                pass
+            return out
+        with self._thumb_lock(str(out)):
+            if not out.exists():
+                img = np.rot90(io.imread(self.ws / d["image"]), turns % 4)
+                if width < img.shape[1]:
+                    img = cv2.resize(img, (width, max(1, round(img.shape[0] * width / img.shape[1]))), interpolation=cv2.INTER_AREA)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                tmp = out.with_name(f"{uuid.uuid4().hex}.jpg")
+                io.imwrite(tmp, np.ascontiguousarray(img))
+                os.replace(tmp, out)
+                self._evict_thumbs(keep=out)
         return out
 
     def contour(self, sid: str, cells_job: str | None) -> dict:
@@ -256,7 +383,20 @@ class Sections:
         new = {**data, "author": author, "updated_at": time.time(), "revision": (base or 0) + 1}
         write_json(self.ws / "annotations" / sid / f"{kind}.json", new)
         self.freeze(sid, kind)
+        self._invalidate(sid)
         return new
+
+    @synchronized
+    def delete_annotation(self, sid: str, kind: str, author: str = "") -> None:
+        """Сбрасывает ручную разметку (возврат к автоопределению), сохраняя текущую версию в history/."""
+        if kind not in DELETABLE_ANNOTATIONS:
+            raise SectionError("этот вид разметки нельзя сбросить", 422)
+        self.folder(sid)
+        p = self.ws / "annotations" / sid / f"{kind}.json"
+        if p.is_file():
+            self.freeze(sid, kind)
+            p.unlink(missing_ok=True)
+            self._invalidate(sid)
 
     @synchronized
     def freeze(self, sid: str, kind: str) -> str | None:

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { get, put, type Project } from '../api';
 import { Plot } from '../chart';
@@ -7,6 +7,7 @@ import { percent, useT } from '../i18n';
 import { useSession } from '../session';
 import { Button, Loaded, Page, useLoad, useNotice } from '../ui';
 import { useAgainBatch } from './AgainAge';
+import { useLeaveGuard } from './AtlasEditor';
 import { MeasurementsDialog, type MeasuredSeries } from './Measurements';
 
 interface SeriesEstimate {
@@ -50,54 +51,93 @@ export function SeriesPage() {
   const project = useLoad((s) => get<Project>(`/projects/${pid}`, s), [pid]);
   const state = useLoad((s) => get<Series>(`/projects/${pid}/series`, s), [pid], (d) => (d.rows.some((r) => r.open) ? 2500 : 0));
   const [drag, setDrag] = useState<string>();
+  const [draftOrder, setDraftOrder] = useState<string[] | null>(null);
   const [saving, setBusy] = useState(false);
   const [measuring, setMeasuring] = useState<{ pid: string; data: Series }>();
   const batch = useAgainBatch(state.reload);
   const busy = saving || batch.busy;
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestRev = useRef(0);
+  latestRev.current = state.data?.revision ?? 0;
   useProject(project.data?.id, project.data?.name);
   const trail = useProjectTrail(project.data?.id, project.data?.name);
   const edit = can('researcher');
+  const clearTimer = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
+  useEffect(() => { clearTimer(); setDraftOrder(null); return clearTimer; }, [pid]);
+  const commitOrder = useCallback(async (next: string[], base: number) => {
+    clearTimer();
+    setBusy(true);
+    try {
+      await put(`/projects/${pid}/series`, { order: next, base });
+      setDraftOrder(null);
+      state.reload();
+    } catch (e) {
+      fail(e);
+      setDraftOrder(null);
+      state.reload();
+    } finally { setBusy(false); }
+  }, [pid, fail, state]);
+  useLeaveGuard(draftOrder !== null);
   return <Loaded state={state}>{(d) => {
-    const order = d.rows.map((r) => r.section);
-    const save = async (next: string[]) => { setBusy(true); try { await put(`/projects/${pid}/series`, { order: next, base: d.revision }); state.reload(); } catch (e) { fail(e); state.reload(); } finally { setBusy(false); } };
+    const savedOrder = d.rows.map((r) => r.section);
+    const order = draftOrder ?? savedOrder;
+    const dirty = draftOrder !== null && (draftOrder.length !== savedOrder.length || draftOrder.some((id, i) => id !== savedOrder[i]));
+    const rowById = new Map(d.rows.map((r) => [r.section, r]));
+    const outById = new Map(d.outside.map((r) => [r.section, r]));
+    const shownRows: Row[] = order.map((id) => rowById.get(id) ?? {
+      section: id, name: outById.get(id)?.name ?? id, job: null, accepted: outById.get(id)?.level ?? null,
+      stale: false, open: false, refused: false, limit: null, joint: null,
+    });
+    const inOrder = new Set(order);
+    const shownOutside = [...d.rows.map((r) => ({ section: r.section, name: r.name, level: r.accepted })), ...d.outside].filter((r) => !inOrder.has(r.section));
+    // Быстрые правки (↑/↓/перетаскивание) применяются мгновенно и сохраняются одним пакетом через 450 мс бездействия.
+    const queueDraft = (next: string[]) => {
+      clearTimer();
+      const same = next.length === savedOrder.length && next.every((id, i) => id === savedOrder[i]);
+      if (same) { setDraftOrder(null); return; }
+      setDraftOrder(next);
+      timer.current = setTimeout(() => { void commitOrder(next, latestRev.current); }, 450);
+    };
     const place = (id: string, at: number) => { const rest = order.filter((q) => q !== id); return [...rest.slice(0, at), id, ...rest.slice(at)]; };
     const names = Object.fromEntries([...d.rows, ...d.outside].map((r) => [r.section, r.name]));
-    const byName = [...order, ...d.outside.map((r) => r.section)].sort((a, b) => names[a].localeCompare(names[b], 'ru', { numeric: true }));
+    const byName = [...savedOrder, ...d.outside.map((r) => r.section)].sort((a, b) => names[a].localeCompare(names[b], 'ru', { numeric: true }));
     const other = d.rows.filter((r) => r.job && r.joint && r.moved && !r.open);
     const count = Object.keys(d.distance_mm ?? {}).length;
     const hasResearch = count > 0 || d.rows.some(available);
     const recount = (rows: Row[]) => batch.start(rows.map((r) => ({ job_id: r.job!, params: { level_from: r.joint, level_to: r.joint, note: t('series.note') } })));
-    return <Page title={t('nav.series')} trail={trail} wide actions={edit && other.length > 0 && <Button kind="main" disabled={busy} onClick={() => void recount(other)}>{t('series.recountAll', { n: other.length })}</Button>}>
+    return <Page title={t('nav.series')} trail={trail} wide actions={<>{edit && dirty && <><Button disabled={busy} onClick={() => { clearTimer(); setDraftOrder(null); }}>{t('series.discardOrder')}</Button><Button kind="main" disabled={busy} onClick={() => void commitOrder(order, d.revision)}>{t('series.saveOrder')}</Button></>}
+      {edit && !dirty && other.length > 0 && <Button kind="main" disabled={busy} onClick={() => void recount(other)}>{t('series.recountAll', { n: other.length })}</Button>}</>}>
       {batch.dialog}<p className="lead">{t('series.about')}</p>
+      {dirty && <p className="note">{t('series.unsaved')}</p>}
       {d.conflict && <p className="warning">{d.conflict}</p>}
-      {d.rows.length > 0 && d.rows.length < d.enough && <p className="warning">{t('series.short', { n: d.enough })}</p>}
+      {shownRows.length > 0 && shownRows.length < d.enough && <p className="warning">{t('series.short', { n: d.enough })}</p>}
       {edit && measuring?.pid === pid && <MeasurementsDialog project={pid} series={measuring.data} onConflict={state.reload}
         changed={measuring.data.revision !== d.revision} onClose={() => setMeasuring(undefined)}
         onSaved={() => { setMeasuring(undefined); ok(t('saved')); state.reload(); }} />}
-      {d.rows.some((r) => r.segments) && <Chart rows={d.rows} segments={d.segments} />}
+      {!dirty && d.rows.some((r) => r.segments) && <Chart rows={d.rows} segments={d.segments} />}
       <div className="series"><section>
         <div className="series-head"><h2>{t('series.order')}</h2>
           {d.rows.length > 0 && d.distance_mm != null && <>
             <span className="hint">{t('distance.count', { n: count, total: d.rows.length })}</span>
-            {edit && <Button small disabled={busy} onClick={() => setMeasuring({ pid, data: d })}>{t('distance.title')}</Button>}
+            {edit && <Button small disabled={busy || dirty} onClick={() => setMeasuring({ pid, data: d })}>{t('distance.title')}</Button>}
           </>}
         </div>
         {hasResearch ? <p className="hint">{t('series.explain')}</p> : d.rows.length > 0 && d.distance_mm != null && <p className="hint">{t('distance.about')}</p>}
-        {d.rows.length === 0 ? <p className="empty">{t('series.empty')}</p> :
+        {shownRows.length === 0 ? <p className="empty">{t('series.empty')}</p> :
         <div className="scroll"><table><thead><tr><th>{t('series.n')}</th><th>{t('series.section')}</th><th>{t('series.own')}</th><th>{t('series.joint')}</th>{hasResearch && <th>{t('series.research')}</th>}<th>{t('series.accepted')}</th>{edit && <th />}</tr></thead>
-          <tbody>{d.rows.map((r, i) => <tr key={r.section} draggable={edit} className={drag === r.section ? 'dragged' : r.moved ? 'changed' : ''} onDragStart={(e) => { setDrag(r.section); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => setDrag(undefined)}
-            onDragOver={(e) => { if (drag) e.preventDefault(); }} onDrop={(e) => { e.preventDefault(); if (drag && drag !== r.section) void save(place(drag, i)); setDrag(undefined); }}>
+          <tbody>{shownRows.map((r, i) => <tr key={r.section} draggable={edit} className={drag === r.section ? 'dragged' : r.moved ? 'changed' : ''} onDragStart={(e) => { setDrag(r.section); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => setDrag(undefined)}
+            onDragOver={(e) => { if (drag) e.preventDefault(); }} onDrop={(e) => { e.preventDefault(); if (drag && drag !== r.section) queueDraft(place(drag, i)); setDrag(undefined); }}>
             <td>{i + 1}</td><td><Link to={r.job ? `/jobs/${r.job}` : `/sections/${r.section}`}>{r.name}</Link>
               {typeof d.distance_mm?.[r.section] === 'number' && <span className="hint"> · {d.distance_mm[r.section].toLocaleString('ru-RU', { maximumFractionDigits: 4 })} мм</span>}
               {r.excluded && <p className="hint">{r.excluded}</p>}{r.open && <span className="mark mark-running">{t('work.open')}</span>}{r.stale && <span className="mark mark-waiting">{t('stale.mark')}</span>}</td>
             <td>{r.own ? <>{r.own}{r.refused && <span className="hint"> {t('series.unsure')}</span>}{r.limit && <span className="hint"> {t('series.limited')}</span>}</> : t('work.none')}</td>
             <td>{r.joint ? <><strong>{r.joint}</strong> <span className="hint">{percent(r.joint_probability ?? 0)}</span></> : '—'}</td>
             {hasResearch && <td className="measured"><SeriesResearch row={r} /></td>}<td>{r.accepted ?? '—'}</td>
-            {edit && <td className="row-tools"><Button small aria-label={t('series.up', { name: r.name })} disabled={busy || i === 0} onClick={() => void save(place(r.section, i - 1))}>↑</Button><Button small aria-label={t('series.down', { name: r.name })} disabled={busy || i === order.length - 1} onClick={() => void save(place(r.section, i + 1))}>↓</Button>
-              {!!r.moved && r.job && <Button small disabled={busy || r.open} onClick={() => void recount([r])}>{t('series.recount', { level: r.joint! })}</Button>}<Button small kind="quiet" aria-label={t('series.remove', { name: r.name })} disabled={busy} onClick={() => void save(order.filter((q) => q !== r.section))}>✕</Button></td>}</tr>)}</tbody></table></div>}
+            {edit && <td className="row-tools"><Button small aria-label={t('series.up', { name: r.name })} disabled={saving || i === 0} onClick={() => queueDraft(place(r.section, i - 1))}>↑</Button><Button small aria-label={t('series.down', { name: r.name })} disabled={saving || i === order.length - 1} onClick={() => queueDraft(place(r.section, i + 1))}>↓</Button>
+              {!dirty && !!r.moved && r.job && <Button small disabled={busy || r.open} onClick={() => void recount([r])}>{t('series.recount', { level: r.joint! })}</Button>}<Button small kind="quiet" aria-label={t('series.remove', { name: r.name })} disabled={saving} onClick={() => queueDraft(order.filter((q) => q !== r.section))}>✕</Button></td>}</tr>)}</tbody></table></div>}
         {edit && <p className="hint">{t('series.dragHint')}</p>}</section>
-        {d.outside.length > 0 && <section className="card"><h2>{t('series.outside')}</h2>{edit && <div className="actions"><Button disabled={busy} onClick={() => void save(byName)}>{t('series.addAll')}</Button></div>}
-          <ul className="plain">{d.outside.map((r) => <li key={r.section}>{r.name} <span className="hint">{r.level ?? ''}</span>{edit && <> <Button small disabled={busy} aria-label={t('series.addOne', { name: r.name })} onClick={() => void save([...order, r.section])}>{t('add')}</Button></>}</li>)}</ul></section>}</div>
+        {shownOutside.length > 0 && <section className="card"><h2>{t('series.outside')}</h2>{edit && <div className="actions"><Button disabled={busy} onClick={() => void commitOrder(byName, d.revision)}>{t('series.addAll')}</Button></div>}
+          <ul className="plain">{shownOutside.map((r) => <li key={r.section}>{r.name} <span className="hint">{r.level ?? ''}</span>{edit && <> <Button small disabled={saving} aria-label={t('series.addOne', { name: r.name })} onClick={() => queueDraft([...order, r.section])}>{t('add')}</Button></>}</li>)}</ul></section>}</div>
     </Page>;
   }}</Loaded>;
 }

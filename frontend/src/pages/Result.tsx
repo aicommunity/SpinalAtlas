@@ -1,9 +1,10 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { post, put, url, type Inputs, type Job, type ResultMap, type Section, type SectionMeta, type SectionResearch, type XY } from '../api';
-import { Canvas, type Pointer } from '../Canvas';
+import { Canvas, type CanvasOverlay, type Pointer } from '../Canvas';
 import { dist, path } from '../geometry';
 import { num, percent, useT, type Key, type T } from '../i18n';
+import { SpatialGrid } from '../spatial';
 import { Button, Dialog, errorText, Loaded, useLoad } from '../ui';
 import { Workspace } from '../Workspace';
 import { atlas, otherSpecies } from '../atlas';
@@ -51,19 +52,46 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
   const [line, setLine] = useState<XY[]>([]);
   const known = useKnown(job.id, section.conclusion_revision);
   const name = useMemo(() => Object.fromEntries(map.names.map((n) => [n.name, n])), [map]);
+  const neuronGrid = useMemo(() => new SpatialGrid(map.neurons.map((q) => q.at)), [map.neurons]);
   const regions = map.regions[variant] ?? [];
   const limit = Number(job.params.min_agreement ?? 0.7);
   const shapes = useMemo(() => regions.map((r) => ({ ...r, d: shapeOf(r.rings), label: r.at, side: sideOf(r.rings) })), [regions]);
+  const selectedCell = spot?.kind === 'cell' ? spot.i : -1;
+  const drawNeurons = useCallback<CanvasOverlay>((ctx, v, { width: cw, height: ch }) => {
+    if (!layers.cells || !map.neurons.length) return;
+    const pad = 12 / v.k;
+    const x0 = -v.x / v.k - pad, x1 = (cw - v.x) / v.k + pad;
+    const y0 = -v.y / v.k - pad, y1 = (ch - v.y) / v.k + pad;
+    ctx.lineWidth = 1.4;
+    for (let i = 0; i < map.neurons.length; i++) {
+      const q = map.neurons[i];
+      const [nx, ny] = q.at;
+      if (nx < x0 || nx > x1 || ny < y0 || ny > y1) continue;
+      const sx = nx * v.k + v.x, sy = ny * v.k + v.y;
+      const r = i === selectedCell ? 7 : 4;
+      const col = name[q.region]?.color ?? '#000';
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      if (q.sure) {
+        ctx.fillStyle = col;
+        ctx.strokeStyle = '#222';
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = col;
+        ctx.stroke();
+      }
+    }
+  }, [layers.cells, map.neurons, name, selectedCell]);
   const click = (p: Pointer) => {
     if (ruler) { setLine((l) => (l.length === 1 ? [...l, p.at] : [p.at])); return; }
-    let best = -1, d = 9 / p.k;
-    if (layers.cells) map.neurons.forEach((q, i) => { const e = dist(q.at, p.at); if (e < d) { d = e; best = i; } });
+    const best = layers.cells ? neuronGrid.nearest(p.at, 9 / p.k) : -1;
     setSpot(best >= 0 ? { kind: 'cell', i: best } : { kind: 'place', at: p.at });
   };
   const length = line.length === 2 ? dist(line[0], line[1]) : 0;
   const layer = (k: keyof typeof layers, key: Key, show = true) => show && <label className="check"><input type="checkbox" checked={layers[k]} onChange={(e) => { const v = e.target.checked; if (k === 'fill') writeMapFill(v); setLayers({ ...layers, [k]: v }); }} /> {t(key)}</label>;
   return <Workspace kind="result" canvas={
-    <Canvas width={map.width} height={map.height} image={url(`/sections/${section.id}/image?width=4000&turns=${map.quarter_turns}`)} photo={photo / 100} cursor={ruler ? 'crosshair' : 'default'} onClick={click}>{(v) => <>
+    <Canvas width={map.width} height={map.height} image={url(`/sections/${section.id}/image?width=4000&turns=${map.quarter_turns}`)} overlay={map.neurons.length > 0 ? drawNeurons : undefined} photo={photo / 100} cursor={ruler ? 'crosshair' : 'default'} onClick={click}>{(v) => <>
       {layers.fill && shapes.map((r, i) => <path key={i} d={r.d} fill={name[r.name]?.color} fillOpacity={known.pools ? 0.15 : 0.45} fillRule="evenodd" />)}
       {layers.doubt && map.doubt && <image href={url(`/jobs/${job.id}/doubt.png?limit=${limit}`)} width={map.width} height={map.height} preserveAspectRatio="none" />}
       {layers.lines && shapes.map((r, i) => <path key={i} d={r.d} className="border" />)}
@@ -71,7 +99,6 @@ export function ResultMapView({ job, map, section }: { job: Job; map: ResultMap;
       {layers.contour && <><path d={shapeOf(map.cord)} className="border border-cord" /><path d={shapeOf(map.gray)} className="border border-gray" />
         {map.canal && <circle cx={map.canal[0]} cy={map.canal[1]} r={5 / v.k} className="canal" />}</>}
       <KnownLayer known={known} variant={variant} k={v.k} />
-      {layers.cells && map.neurons.map((q, i) => <circle key={q.id} cx={q.at[0]} cy={q.at[1]} r={(spot?.kind === 'cell' && spot.i === i ? 7 : 4) / v.k} fill={q.sure ? name[q.region]?.color ?? '#000' : 'none'} stroke={q.sure ? '#222' : name[q.region]?.color ?? '#000'} className="neuron" />)}
       {layers.names && shapes.map((r, i) => r.side * v.k > 15 && <text key={i} x={r.label[0]} y={r.label[1]} fontSize={13 / v.k} className="region-name">{r.name}</text>)}
       {spot?.kind === 'place' && <circle cx={spot.at[0]} cy={spot.at[1]} r={5 / v.k} className="spot" />}
       {line.length > 0 && <g className="ruler"><path d={path(line)} />{line.map((q, i) => <circle key={i} cx={q[0]} cy={q[1]} r={4 / v.k} />)}</g>}</>}</Canvas>}>
