@@ -34,6 +34,12 @@ def _cost(pid: str):
     return lamina.cost_map(lamina.page_image(positions()[pid]))
 
 
+@lru_cache(128)
+def _plate_size(pid: str) -> tuple[int, int]:
+    h, w = lamina.page_image(positions()[pid]).shape[:2]
+    return int(w), int(h)
+
+
 @lru_cache(1)
 def _builtin_status() -> dict[str, str]:
     return {i: json.loads((RESOURCES / "atlas" / "edits" / f"{i}.json").read_text(encoding="utf-8"))["status"] for i in positions()}
@@ -103,9 +109,11 @@ class AtlasEdits:
 
     def get(self, pid: str) -> dict:
         pos = self._pos(pid)
+        pw, ph = _plate_size(pid)
         with use_workspace(self.ws):
             e, regs = lamina.load_edit(pid), regions.load(pid)
         return {"id": pid, "segment": pos["segment"], "part": pos["part"], "mm_per_px": pos["mm_per_px"], "mid_px": pos["mid_px"], "zero_px": pos["zero_px"],
+                "plate_width": pw, "plate_height": ph,
                 "outline": self._to_px(np.array(pos["gray_matter"].exterior.coords), pos), "lines": [self._to_px(q, pos) for q in e["lines"]],
                 "virtual": [self._to_px(q, pos) for q in e["virtual"]], "labels": [[n, *self._to_px([xy], pos)[0]] for n, xy in e["labels"]],
                 "regions": self._regions(regs, pos), "status": e["status"], "reviewed": e["status"] == REVIEWED, "author": e.get("author"),

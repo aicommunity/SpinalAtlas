@@ -56,6 +56,12 @@ class Api:
     def post(self, path: str, body=None):
         return self.call("POST", path, json=body if body is not None else {})
 
+    def put(self, path: str, body=None):
+        return self.call("PUT", path, json=body if body is not None else {})
+
+    def delete(self, path: str):
+        return self.call("DELETE", path)
+
     # --- частые действия ---
     def submit(self, type: str, title: str | None = None, priority: int = 0, **params) -> dict:
         return self.post("/jobs", {"items": [{"type": type, "title": title, "priority": priority, "params": params}]})[0]
@@ -106,8 +112,15 @@ class Api:
         with open(archive, "rb") as f:
             return self.call("POST", "/archive", params=params, data=data, files={"file": (Path(archive).name, f, "application/zip")}, timeout=None)
 
-    def process(self, section: str, pipeline: str, **params) -> list[dict]:
-        return self.post(f"/sections/{section}/process", {"pipeline": pipeline, "params": params})
+    def process(self, section: str, pipeline: str, *, cells: dict | None = None, cells_job: str | None = None, priority: int = 0, **params) -> list[dict]:
+        body: dict = {"pipeline": pipeline, "params": {k: v for k, v in params.items() if v is not None}}
+        if cells:
+            body["cells"] = cells
+        if cells_job:
+            body["cells_job"] = cells_job
+        if priority:
+            body["priority"] = priority
+        return self.post(f"/sections/{section}/process", body)
 
     def wait(self, job_id: str, progress=None, timeout: float | None = None) -> dict:
         end = None if timeout is None else time.monotonic() + timeout

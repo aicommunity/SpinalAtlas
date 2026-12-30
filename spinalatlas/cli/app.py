@@ -477,6 +477,27 @@ def project_import(archive: Path = typer.Argument(..., exists=True, dir_okay=Fal
             typer.echo(n, err=True)
 
 
+@project_app.command("summary")
+def project_summary(project: str = typer.Argument(..., help="Номер проекта."),
+                    csv_out: Optional[Path] = typer.Option(None, "--csv", "-o", help="Сохранить сводную таблицу в CSV."),
+                    server: Optional[str] = SERVER) -> None:
+    """Сводка принятых результатов проекта или выгрузка в CSV."""
+    with _api(server) as s:
+        if csv_out is not None:
+            data = s.get(f"/projects/{project}/summary.csv")
+            csv_out.write_bytes(data if isinstance(data, bytes) else str(data).encode("utf-8"))
+            typer.echo(f"{csv_out}: {csv_out.stat().st_size} Б")
+            return
+        d = s.get(f"/projects/{project}/summary")
+        rows = [(r["section"], r["name"], r["level"], r["stain"] or "?",
+                 f"{r['gray_mm2']:.2f}" if r.get("gray_mm2") is not None else "—",
+                 str(r["neurons"]) if r.get("neurons") is not None else "—")
+                for r in d["rows"]]
+        _table(rows, ("id", "название", "сегмент", "окраска", "серое, мм²", "нейронов"))
+        if d.get("excluded"):
+            typer.echo(f"исключено из сводки: {len(d['excluded'])}", err=True)
+
+
 section_app = typer.Typer(no_args_is_help=True, help="Срезы.")
 app.add_typer(section_app, name="section")
 
@@ -501,15 +522,190 @@ def section_add(file: Path = typer.Argument(..., exists=True, dir_okay=False), n
 
 
 @section_app.command("process")
-def section_process(section: str, pipeline: str = typer.Option(..., "--pipeline", "-p", help="myelin или neurons."),
+def section_process(section: str, pipeline: str = typer.Option(..., "--pipeline", "-p", help="myelin, neurons, neurons-from-cells или neurons-from-points."),
+                    level_from: Optional[str] = typer.Option(None, "--level-from", help="Нижняя граница сегмента по протоколу, например L3."),
+                    level_to: Optional[str] = typer.Option(None, "--level-to", help="Верхняя граница сегмента по протоколу, например L6."),
+                    position: Optional[str] = typer.Option(None, "--position", help="Явная позиция атласа, например L4_M."),
+                    age: Optional[str] = typer.Option(None, "--age", help="Возраст (adult или young), если не задан в проекте."),
+                    contour: Optional[str] = typer.Option(None, "--contour", help="Поиск контуров: checked, net или rules."),
+                    candidates: Optional[int] = typer.Option(None, "--candidates", min=1, max=9, help="Сколько вариантов уровня сравнивать."),
+                    min_agreement: Optional[float] = typer.Option(None, "--min-agreement", help="Порог уверенной метки (0.3..1.0)."),
+                    cells_job: Optional[str] = typer.Option(None, "--cells-job", help="Номер готового поиска нейронов для neurons-from-cells."),
+                    priority: int = typer.Option(0, "--priority", min=-10, max=10, help="Приоритет в очереди (-10..10)."),
                     wait: bool = typer.Option(False, "--wait", help="Дождаться конца."), server: Optional[str] = SERVER) -> None:
     """Поставить обработку среза в очередь."""
+    params = {k: v for k, v in (
+        ("level_from", level_from), ("level_to", level_to), ("position", position),
+        ("age_group", age), ("contour", contour), ("candidates", candidates), ("min_agreement", min_agreement),
+    ) if v is not None}
     with _api(server) as s:
-        jobs = s.process(section, pipeline)
+        jobs = s.process(section, pipeline, cells_job=cells_job, priority=priority, **params)
         if wait:
             raise typer.Exit(_follow(s, jobs))
         for j in jobs:
             typer.echo(f"{j['id']}  {j['title']}: {STATES[j['state']]}")
+
+
+@section_app.command("conclusion")
+def section_conclusion(section: str = typer.Argument(..., help="Номер среза."),
+                       job: str = typer.Option("", "--job", "-j", help="Номер принятого расчёта."),
+                       level: Optional[str] = typer.Option(None, "--level", "-l", help="Окончательный сегмент, например L4."),
+                       note: str = typer.Option("", "--note", help="Комментарий к заключению."),
+                       revoke: bool = typer.Option(False, "--revoke", help="Отозвать текущее заключение."),
+                       server: Optional[str] = SERVER) -> None:
+    """Принять или отозвать заключение по срезу."""
+    if revoke:
+        body = {"job": "", "level": None, "note": note}
+    else:
+        if not job or not level:
+            raise typer.BadParameter("укажите --job и --level (или --revoke для отзыва)")
+        body = {"job": job, "level": level, "note": note}
+    with _api(server) as s:
+        r = s.put(f"/sections/{section}/conclusion", body)
+        typer.echo("заключение отозвано" if revoke else f"принято: {r.get('level')} (расчёт {r.get('job')}, версия {r.get('revision')})")
+
+
+@section_app.command("revert")
+def section_revert(section: str = typer.Argument(..., help="Номер среза."),
+                   kind: str = typer.Argument(..., help="Тип разметки: gray, points, control или borders."),
+                   server: Optional[str] = SERVER) -> None:
+    """Сбросить ручную разметку среза (прежняя версия остаётся в истории)."""
+    if kind not in ("gray", "points", "control", "borders"):
+        raise typer.BadParameter("допустимые виды разметки: gray, points, control, borders")
+    with _api(server) as s:
+        s.delete(f"/sections/{section}/{kind}")
+        typer.echo(f"разметка {kind} среза {section} сброшена")
+
+
+series_app = typer.Typer(no_args_is_help=True, help="Серии срезов одного животного.")
+app.add_typer(series_app, name="series")
+
+
+@series_app.command("show")
+def series_show(project: str = typer.Argument(..., help="Номер проекта."), server: Optional[str] = SERVER) -> None:
+    """Показать серию срезов и совместную оценку уровней."""
+    with _api(server) as s:
+        d = s.get(f"/projects/{project}/series")
+        dist = d.get("distance_mm") or {}
+        rows = []
+        for idx, r in enumerate(d["rows"], 1):
+            seq = r.get("sequence") or {}
+            iv = r.get("interval") or seq.get("interval")
+            iv_s = f"{iv[0]}–{iv[1]}" if iv and len(iv) == 2 else "—"
+            rows.append((
+                str(idx), r["section"], r["name"],
+                f"{dist[r['section']]:.2f}" if r["section"] in dist else "—",
+                r.get("own") or "—", r.get("joint") or seq.get("segment") or "—",
+                iv_s, r.get("accepted") or "—",
+            ))
+        _table(rows, ("#", "id", "срез", "мм", "сам", "вместе", "90% CI", "принято"))
+        if d.get("conflict"):
+            typer.echo(f"противоречие: {d['conflict']}", err=True)
+
+
+@series_app.command("set")
+def series_set(project: str = typer.Argument(..., help="Номер проекта."),
+               sections: list[str] = typer.Argument(..., help="Номера срезов от ростральных к каудальным."),
+               distance: Optional[list[str]] = typer.Option(None, "--distance", "-d", help="Расстояние в мм в формате sid=число."),
+               server: Optional[str] = SERVER) -> None:
+    """Задать порядок срезов в серии (и при необходимости расстояния в мм)."""
+    distances: dict[str, float] | None = None
+    if distance:
+        distances = {}
+        for item in distance:
+            sid, eq, val = item.partition("=")
+            if not eq:
+                raise typer.BadParameter(f"нужно sid=мм: {item}")
+            try:
+                distances[sid] = float(val.replace(",", "."))
+            except ValueError as e:
+                raise typer.BadParameter(f"неверное расстояние: {item}") from e
+    with _api(server) as s:
+        body: dict = {"order": sections}
+        if distances is not None:
+            body["distance_mm"] = distances
+        r = s.put(f"/projects/{project}/series", body)
+        typer.echo(f"серия сохранена: срезов {len(r.get('order', sections))}, версия {r.get('revision', 0)}")
+
+
+@app.command("animals")
+def animals(project: Optional[list[str]] = typer.Option(None, "--project", "-p", help="Ограничить проектами."),
+            metric: str = typer.Option("density", "--metric", "-m", help="density, neurons, area_mm2 или share."),
+            stain: str = typer.Option("", "--stain", help="myelin, neun или пусто."),
+            grouped: bool = typer.Option(True, "--grouped/--all", help="Крупные области (A1) или все пластины."),
+            level_from: Optional[str] = typer.Option(None, "--level-from", help="Сегмент от."),
+            level_to: Optional[str] = typer.Option(None, "--level-to", help="Сегмент до."),
+            server: Optional[str] = SERVER) -> None:
+    """Сравнение животных по принятым срезам."""
+    with _api(server) as s:
+        d = s.get("/animals", project=project or [], metric=metric, grouped=grouped, level_from=level_from, level_to=level_to, stain=stain)
+        regs = d.get("regions") or []
+        head = ("проект", "животное", "группа", "срезов", *regs)
+        rows = []
+        for a in d.get("animals", []):
+            vals = [f"{a['values'][r]['value']:.2f}" if r in a["values"] else "—" for r in regs]
+            rows.append((a["project"], a["animal"] or a["name"], a["group"] or "—", str(a["used"]), *vals))
+        _table(rows, head)
+
+
+sources_app = typer.Typer(no_args_is_help=True, help="Источники знаний для наложения на карту.")
+app.add_typer(sources_app, name="sources")
+
+
+@sources_app.command("list")
+def sources_list(server: Optional[str] = SERVER) -> None:
+    """Показать загруженные источники знаний."""
+    with _api(server) as s:
+        rows = [(q["id"], q.get("title") or q["id"], q.get("species") or "—", "встроен" if q.get("builtin") else "свой") for q in s.get("/sources")]
+        _table(rows, ("id", "название", "вид", "тип"))
+
+
+trash_app = typer.Typer(no_args_is_help=True, help="Корзина: удалённые срезы и проекты.")
+app.add_typer(trash_app, name="trash")
+
+
+@trash_app.command("list")
+def trash_list(server: Optional[str] = SERVER) -> None:
+    """Показать содержимое корзины."""
+    with _api(server) as s:
+        rows = [(t["id"], "проект" if t["kind"] == "project" else "срез", t["name"], t.get("project") or "—") for t in s.get("/trash")]
+        _table(rows, ("id", "вид", "название", "проект"))
+
+
+@trash_app.command("restore")
+def trash_restore(item: str = typer.Argument(..., help="Номер записи из «trash list»."), server: Optional[str] = SERVER) -> None:
+    """Вернуть удалённый срез или проект из корзины."""
+    with _api(server) as s:
+        r = s.post(f"/trash/{item}/restore")
+        typer.echo(f"восстановлено ({r['kind']}): {r['id']}")
+
+
+worker_token_app = typer.Typer(no_args_is_help=True, help="Токены удалённых вычислителей.")
+app.add_typer(worker_token_app, name="worker-token")
+
+
+@worker_token_app.command("list")
+def worker_token_list(server: Optional[str] = SERVER) -> None:
+    """Показать выданные токены вычислителей."""
+    with _api(server) as s:
+        rows = [(t["id"], t["name"], t.get("created_by") or "—", "отозван" if t.get("revoked") else "действует") for t in s.get("/worker-tokens")]
+        _table(rows, ("id", "название", "выдал", "состояние"))
+
+
+@worker_token_app.command("add")
+def worker_token_add(name: str = typer.Argument(..., help="Название машины-вычислителя."), server: Optional[str] = SERVER) -> None:
+    """Выпустить новый токен вычислителя (показывается один раз)."""
+    with _api(server) as s:
+        r = s.post("/worker-tokens", {"name": name})
+        typer.echo(f"токен {r['id']} ({r['name']}): {r['token']}")
+
+
+@worker_token_app.command("revoke")
+def worker_token_revoke(token_id: str = typer.Argument(..., help="Номер токена из «worker-token list»."), server: Optional[str] = SERVER) -> None:
+    """Отозвать токен вычислителя."""
+    with _api(server) as s:
+        s.delete(f"/worker-tokens/{token_id}")
+        typer.echo(f"токен {token_id} отозван")
 
 
 job_app = typer.Typer(no_args_is_help=True, help="Очередь задач.")

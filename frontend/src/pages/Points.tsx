@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { del, get, put, url, type Job, type Section, type XY } from '../api';
+import { del, get, getText, put, type Job, type Section, type XY } from '../api';
 import { Canvas, type CanvasOverlay, type Pointer } from '../Canvas';
 import { guess, readTable, toPoints, type Table } from '../cellTable';
 import { useProject, useProjectTrail } from '../here';
@@ -8,7 +8,8 @@ import { useHistory } from '../history';
 import { num, percent, useT, type Key } from '../i18n';
 import { useSession } from '../session';
 import { rotateBox, rotatePoint, SpatialGrid, unrotateBox, unrotatePoint } from '../spatial';
-import { Button, Dialog, errorText, Field, Loaded, Page, useLoad, useNotice } from '../ui';
+import { overviewImageUrl } from '../tiles';
+import { Button, ConfirmDialog, Dialog, errorText, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 import { Versions } from '../Versions';
 import { Workspace } from '../Workspace';
 import { useLeaveGuard } from './AtlasEditor';
@@ -28,7 +29,7 @@ const fromCsv = (text: string): Point[] => text.replace(/^\uFEFF/, '').trim().sp
 
 async function foundCells(section: string, signal?: AbortSignal): Promise<Point[]> {
   const jobs = await get<Job[]>(`/jobs?section=${section}&type=cells.segment&state=done&limit=1`, signal);
-  return jobs.length ? fromCsv(await (await fetch(url(`/jobs/${jobs[0].id}/files/cells.csv`), { signal })).text()) : [];
+  return jobs.length ? fromCsv(await getText(`/jobs/${jobs[0].id}/files/cells.csv`, signal)) : [];
 }
 
 /** points — нейроны всего снимка: правка найденных программой. control — участки, где человек отметил всё сам: по ним программу оценивают. */
@@ -56,6 +57,8 @@ function Editor({ kind, section, saved, revision: first, found, onReverted }: { 
   const [box, setBox] = useState<Area>();
   const [table, setTable] = useState<Table>();
   const [busy, setBusy] = useState(false);
+  const [askRevert, setAskRevert] = useState(false);
+  const [pendingJobPoints, setPendingJobPoints] = useState<Point[] | null>(null);
   const begin = useRef<XY | null>(null);
   const boxRef = useRef<Area | undefined>(undefined);
   const back = useSearchParams()[0].get('result');
@@ -155,7 +158,8 @@ function Editor({ kind, section, saved, revision: first, found, onReverted }: { 
     try {
       const rows = await foundCells(section.id);
       if (!rows.length) { fail(new Error(t('process.noCells'))); return; }
-      if (!points.length || confirm(t('points.fromJobAsk', { n: rows.length }))) h.set((s) => ({ ...s, points: rows }));
+      if (!points.length) h.set((s) => ({ ...s, points: rows }));
+      else setPendingJobPoints(rows);
     } catch (e) { fail(e); }
   };
   const save = () => {
@@ -166,7 +170,8 @@ function Editor({ kind, section, saved, revision: first, found, onReverted }: { 
       .finally(() => setBusy(false));
   };
   const revert = () => {
-    if (busy || !confirm(t('annotation.revertAsk'))) return;
+    if (busy) return;
+    setAskRevert(false);
     setBusy(true);
     return del(`/sections/${section.id}/${kind}`)
       .then(() => { h.reset({ points: [], areas: [] }); ok(t('annotation.reverted')); onReverted(); }, fail)
@@ -181,7 +186,10 @@ function Editor({ kind, section, saved, revision: first, found, onReverted }: { 
   const trail = [...useProjectTrail(section.project, section.project_name), [section.name, `/sections/${section.id}`] as [string, string]];
   return <Page work title={t(control ? 'control.title' : 'points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>{edit && <Button kind="main" disabled={busy || !h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <Workspace canvas={
-      <Canvas width={size.width} height={size.height} image={url(`/sections/${section.id}/image?width=6000&turns=${turns}`)} overlay={drawPoints} cursor={edit ? 'crosshair' : 'default'} onDown={down} onMove={move} onUp={up} onCancel={cancelDrag} onClick={click} focus={near && { x: near.x, y: near.y, w: near.width, h: near.height }}>
+      <Canvas width={size.width} height={size.height}
+        image={overviewImageUrl(section.id, size.width, size.height, turns, 6000)}
+        tiles={{ sectionId: section.id, turns }}
+        overlay={drawPoints} cursor={edit ? 'crosshair' : 'default'} onDown={down} onMove={move} onUp={up} onCancel={cancelDrag} onClick={click} focus={near && { x: near.x, y: near.y, w: near.width, h: near.height }}>
         {(v) => <>{[...dispAreas, ...(box ? [box] : [])].map((a) => <g key={a.name} className="area"><rect x={a.x} y={a.y} width={a.width} height={a.height} /><text x={a.x} y={a.y - 6 / v.k} fontSize={14 / v.k}>{a.name}</text></g>)}
           {!h.dirty && got && <>{dispMissed.map((q, i) => <circle key={`m${i}`} cx={q[0]} cy={q[1]} r={11 / v.k} className="missed" />)}{dispExtra.map((q, i) => <path key={`e${i}`} d={`M${q[0] - 8 / v.k},${q[1] - 8 / v.k}l${16 / v.k},${16 / v.k}m0,${-16 / v.k}l${-16 / v.k},${16 / v.k}`} className="extra" />)}</>}</>}</Canvas>}>
       <p><strong>{section.name}</strong></p><p>{t('points.count', { sure: n, doubt: points.length - n })}</p>
@@ -192,10 +200,12 @@ function Editor({ kind, section, saved, revision: first, found, onReverted }: { 
           <div className="actions"><Button small disabled={!h.canUndo} onClick={h.undo}>{t('tool.undo')}</Button><Button small disabled={!h.canRedo} onClick={h.redo}>{t('tool.redo')}</Button>
             {nearRaw && <Button small kind="danger" onClick={() => { h.set((s) => ({ points: s.points.filter((p) => !(p.x >= nearRaw.x && p.x < nearRaw.x + nearRaw.width && p.y >= nearRaw.y && p.y < nearRaw.y + nearRaw.height)), areas: s.areas.filter((a) => a !== nearRaw) })); setArea(''); }}>{t('control.deleteArea')}</Button>}</div>
           <div className="actions">{!control && <Button small onClick={() => void take()}>{t('points.fromJob')}</Button>}<label className="btn btn-plain btn-small file-button">{t('points.fromFile')}<input className="visually-hidden" type="file" accept=".csv,.tsv,.txt" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void f.text().then((x) => setTable(readTable(x))); }} /></label>
-            {revision > 0 && <Button small kind="danger" disabled={busy} onClick={() => void revert()}>{t('annotation.revert')}</Button>}</div></>}
+            {revision > 0 && <Button small kind="danger" disabled={busy} onClick={() => setAskRevert(true)}>{t('annotation.revert')}</Button>}</div></>}
         {control && !h.dirty && score.data && (got ? <ScoreCard score={got} /> : <p className="hint">{score.data as string}</p>)}
         <Versions<Saved> section={section.id} kind={kind} current={revision} onPick={(v) => h.set(() => ({ points: v.points, areas: control ? v.areas ?? [] : [] }))} />
     </Workspace>
+    {askRevert && <ConfirmDialog title={t('annotation.revert')} message={t('annotation.revertAsk')} confirmLabel={t('annotation.revert')} danger busy={busy} onCancel={() => setAskRevert(false)} onConfirm={() => void revert()} />}
+    {pendingJobPoints && <ConfirmDialog title={t('points.fromJob')} message={t('points.fromJobAsk', { n: pendingJobPoints.length })} confirmLabel={t('yes')} onCancel={() => setPendingJobPoints(null)} onConfirm={() => { h.set((s) => ({ ...s, points: pendingJobPoints })); setPendingJobPoints(null); }} />}
     {table && <Import table={table} section={section} onClose={() => setTable(undefined)} onTake={(p) => { h.set((s) => ({ ...s, points: p })); setTable(undefined); }} />}
   </Page>;
 }

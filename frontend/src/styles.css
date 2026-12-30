@@ -94,7 +94,6 @@ input:not([type=checkbox], [type=radio]), select, textarea { font: inherit; widt
 @media (max-height: 860px) {
   .estimate { margin-block: .3rem; padding: .25rem .6rem; }
   .estimate-line { gap: .15rem .65rem; }
-  .estimate details:not([open]) .estimate-message { display: none; }
   .page-work > .estimate ~ .note { margin-block: .3rem; padding: .15rem .6rem; font-size: .9rem; }
   .page-work > .estimate ~ .work-place .result { --head: calc(172px + 2.5rem); }
   .page-work > .estimate ~ .note ~ .work-place .result { --head: calc(172px + 6rem); }
@@ -152,3 +151,19 @@ input:not([type=checkbox], [type=radio]), select, textarea { font: inherit; widt
 .archive-conflict .choice span { min-width: 0; }
 .archive-conflict p { margin: .2rem 0 .55rem; }
 .archive-conflict pre { max-height: 15rem; overflow: auto; font-size: .85rem; padding: .5rem; background: var(--mute); }
+
+.poll-offline { margin: 0 0 .8rem; font-size: .9rem; }
+.estimate-table { margin: .5rem 0; width: auto; min-width: min(100%, 420px); font-size: .9rem; }
+.estimate-table th, .estimate-table td { padding: .35rem .7rem; }
+.series-ci { stroke: var(--accent); stroke-width: 2.2; opacity: .75; }
+.series-gap-line { stroke: var(--warn); stroke-width: 1.4; stroke-dasharray: 4 3; }
+.series-gap-label { fill: var(--warn); font-size: 10.5px; font-weight: 600; }
+.tile-wrap { position: relative; }
+.tile-wrap.tile-selected .tile { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.tile-check { position: absolute; top: .55rem; left: .55rem; z-index: 2; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .2rem .4rem; display: flex; align-items: center; gap: .3rem; cursor: pointer; }
+.batch-bar { display: flex; flex-wrap: wrap; gap: .6rem .9rem; align-items: end; background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; padding: .7rem 1rem; margin: 0 0 1rem; }
+.batch-bar .field { margin: 0; min-width: 150px; }
+.review-head { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin-bottom: .7rem; }
+.review-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .6rem 1rem; align-items: start; margin-top: .8rem; }
+.review-form .field { margin: 0; }
+.review-nav { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }

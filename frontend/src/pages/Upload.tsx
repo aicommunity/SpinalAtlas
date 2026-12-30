@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { call, get, TRAINING, url, type ProjectMeta, type Section, type SectionMeta, type Stain } from '../api';
+import { call, get, getBlob, TRAINING, type ProjectMeta, type Section, type SectionMeta, type Stain } from '../api';
 import { useT, type Key } from '../i18n';
 import { NumberInput, scaleProblem } from '../SchemaForm';
 import type { Stage } from '../training';
@@ -28,7 +28,7 @@ function Samples({ taken, onPick }: { taken: string[]; onPick: (f: File) => void
   const t = useT();
   const { fail } = useNotice();
   const stage = useLoad((s) => get<Stage>('/learn/training', s), []);
-  const take = async (name: string) => { try { const r = await fetch(url(`/learn/samples/${name}`)); if (!r.ok) throw new Error(r.statusText); onPick(new File([await r.blob()], name, { type: 'image/png' })); } catch (e) { fail(e); } };
+  const take = async (name: string) => { try { onPick(new File([await getBlob(`/learn/samples/${name}`)], name, { type: 'image/png' })); } catch (e) { fail(e); } };
   if (!stage.data?.files?.length) return null;
   return <div className="samples"><strong>{t('training.files')}</strong> {stage.data.files.map((f) => <Button key={f} small disabled={taken.includes(f)} onClick={() => void take(f)}>{f}</Button>)}</div>;
 }

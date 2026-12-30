@@ -34,7 +34,7 @@ export const ru = {
   'access.elsewhere': 'Менять доступ можно только на том компьютере, где работает SpinalAtlas.', 'access.others': 'Другие серверы в этой сети', 'access.othersAbout': 'Их можно открыть в браузере. Нужны имя и пароль на том сервере.', 'access.need': 'Чтобы подключить другую машину, сначала откройте доступ из сети.',
 
   'error': 'Ошибка', 'app.broken': 'Страница не открылась из-за ошибки в программе. Обновите её; если не поможет, пришлите этот текст разработчику.', 'app.reload': 'Обновить страницу',
-  'app.loading': 'Загрузка…', 'app.offline': 'Нет связи с SpinalAtlas. Проверьте, что программа запущена.', 'app.tagline': 'атлас спинного мозга кошки',
+  'app.loading': 'Загрузка…', 'app.offline': 'Нет связи с SpinalAtlas. Проверьте, что программа запущена.', 'app.pollOffline': 'Обновление данных временно прервано ({error}). Показана последняя загруженная версия.', 'app.tagline': 'атлас спинного мозга кошки',
   'app.client': 'Сервер: {name}', 'app.noServer': 'Сервер не выбран', 'app.notFound': 'Такой страницы нет.', 'app.build': 'сборка {build}', 'app.theme': 'Светлая или тёмная тема',
 
   'copyFailed': 'Скопировать не удалось: выделите текст и нажмите Ctrl+C.', 'save': 'Сохранить', 'cancel': 'Отмена', 'delete': 'Удалить', 'close': 'Закрыть', 'add': 'Добавить', 'open': 'Открыть', 'back': 'Назад', 'backResult': 'Назад к карте', 'copy': 'Скопировать', 'copied': 'Скопировано',
@@ -237,4 +237,24 @@ export const ru = {
   'learn.exitOk': 'Программа завершилась успешно.', 'learn.exitBad': 'Программа завершилась с кодом {n}.', 'learn.folder': 'Файлы лежат в папке {path}: их можно открыть и в своём редакторе.',
 
   'form.default': 'По умолчанию {v}', 'form.empty': 'не задано', 'form.number': 'Введите число', 'form.min': 'не меньше {v}', 'form.max': 'не больше {v}', 'form.more': 'больше {v}', 'form.less': 'меньше {v}', 'form.required': 'Заполните поле',
+
+  'research.v4Title': 'Вероятностная оценка v4', 'research.refusedPrimary': 'Основной метод отказался от оценки',
+  'research.interval': '90 % интервал', 'research.mass1': 'Вес в пределах ±1', 'research.primaryCol': 'Основная оценка', 'research.v4Col': 'Оценка v4', 'research.altCol': 'Альтернатива',
+  'research.v4Weights': 'Вероятности отделов (калиброванная модель v4):',
+
+  'series.axisOrder': 'По номеру', 'series.axisMm': 'По расстоянию, мм', 'series.axisDistance': 'расстояние вдоль спинного мозга, мм',
+  'series.gap': 'разрыв > 8 мм', 'series.ci': '90 % интервал', 'series.seqExplain': 'Единая байесовская модель серии учитывает порядок, форму и измеренные расстояния в мм (90 % доверительный интервал).',
+
+  'conclusion.acceptLevel': 'Принять карту ({level})', 'conclusion.recountNow': 'Пересчитать для {level}',
+
+  'batch.select': 'Выбрать несколько', 'batch.done': 'Завершить выбор', 'batch.all': 'Выбрать все', 'batch.none': 'Снять выбор',
+  'batch.picked': 'Выбрано: {n}', 'batch.apply': 'Применить к выбранным', 'batch.run': 'Запустить расчёт ({n})',
+  'batch.updated': 'Обновлено срезов: {n}', 'batch.keep': '— не менять —',
+
+  'review.nav': 'Быстрое ревью', 'review.title': 'Быстрое ревью проекта', 'review.progress': 'Срез {n} из {of}',
+  'review.prev': 'Предыдущий (←)', 'review.next': 'Следующий (→)', 'review.keys': 'Клавиши: ← / → срез, 1 цвет, 2 границы, 3 контур, 4 подписи.',
+  'review.verdict': 'Оценка эксперта', 'review.contour': 'Контур', 'review.borders': 'Границы пластин', 'review.segment': 'Сегмент (эксперт)',
+  'review.ok': 'верно', 'review.fix': 'нужна правка', 'review.comment': 'Комментарий',
+  'review.exportJson': 'Скачать протокол (JSON)', 'review.exportCsv': 'Скачать протокол (CSV)', 'review.reviewed': 'Проверено: {n} из {of}',
+  'review.quickAccept': 'Принять заключение ({level})', 'review.openFull': 'Открыть карту полностью', 'review.noJob': 'Карта ещё не построена. Настройте параметры или запустите расчёт на странице среза.',
 };
