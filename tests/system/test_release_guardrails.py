@@ -184,3 +184,18 @@ def test_legacy_001_002_archive_import_and_exact_repeat(live, ws, tmp_path, labe
     assert inp["recorded"]["params"]["research_version"] == research_version
     assert inp["repeat"]["numbers"] is True
     assert inp["repeat"]["same"] is True
+
+
+def test_compare_numbers_matches_legacy_002_without_labels_scale(tmp_path):
+    """Сборки 0.0.1/0.0.2 не писали labels_scale в result.json; повтор в 0.0.3 должен подтверждать совпадение чисел."""
+    from spinalatlas.core import compare
+
+    a, b = tmp_path / "run_002", tmp_path / "run_003"
+    a.mkdir()
+    b.mkdir()
+    base = {"id": "s1", "fraction": 0.22, "level": {"best_segment": "L4", "refused": False, "mass_within_1": 0.98}, "regions": []}
+    (a / "result.json").write_text(json.dumps(base), encoding="utf-8")
+    (b / "result.json").write_text(json.dumps({**base, "labels_scale": 0.59}), encoding="utf-8")
+    res = compare.compare(a, b)
+    assert res["numbers"] is True
+    assert res["same"] is False
