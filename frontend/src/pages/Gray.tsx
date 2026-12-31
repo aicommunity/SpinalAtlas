@@ -304,7 +304,7 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
         </fieldset>
         {!h.now.gray.closed && h.now.gray.ring.length > 0 && <p className="warning">{t('gray.open')}</p>}{bad && <p className="problem">{t('gray.cross')}</p>}
         {why ? <p className="warning">{why}</p> : <p className="hint">{t(h.now.own[target] ? 'gray.mine' : 'gray.found')}</p>}
-        {edit && <p className="hint">{t(target === 'canal' ? 'gray.canalHelp' : tool === 'pan' ? 'gray.panHelp' : tool === 'pencil' ? 'gray.pencilHelp' : 'gray.help')}</p>}
+        {edit && <details className="tools-help"><summary>{t('tool.help')}</summary><p className="hint">{t(target === 'canal' ? 'gray.canalHelp' : tool === 'pan' ? 'gray.panHelp' : tool === 'pencil' ? 'gray.pencilHelp' : 'gray.help')}</p></details>}
         <Versions<Saved> section={section.id} kind="gray" current={revision} onPick={(v) => { setPick(null); cancelStroke(); if (v.quarter_turns !== section.quarter_turns) fail(new Error(t('gray.otherTurn'))); else h.set(() => start(v, found, section.quarter_turns)); }} />
     </Workspace>
     {askRevert && <ConfirmDialog title={t('annotation.revert')} message={t('annotation.revertAsk')} confirmLabel={t('annotation.revert')} danger busy={busy} onCancel={() => setAskRevert(false)} onConfirm={() => void revert()} />}
