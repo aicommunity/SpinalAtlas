@@ -163,7 +163,14 @@ def inspect(folder: Path, variants: list[str], commit: str, docs: Path | None = 
     manifests = {}
     offline = {}
     for variant in variants:
-        exe = folder / f"SpinalAtlasSetup-{number}-x64-{variant}.exe"
+        if variant in make_payload.UPDATES:
+            profile_name = make_payload.UPDATE_VARIANTS[variant][0]
+            matches = sorted(folder.glob(f"SpinalAtlasUpdate-{number}-from-*-x64-{profile_name}.exe"))
+            if len(matches) != 1:
+                raise ValueError(f"ожидался один пакет обновления для {variant}, найдено: {[m.name for m in matches]}")
+            exe = matches[0]
+        else:
+            exe = folder / f"SpinalAtlasSetup-{number}-x64-{variant}.exe"
         wanted.add(exe.name)
         raw = read_payload(exe)
         manifest = json.loads(raw)
@@ -171,6 +178,15 @@ def inspect(folder: Path, variants: list[str], commit: str, docs: Path | None = 
             raise ValueError(f"неверная версия или тип {exe.name}")
         if set(manifest["profiles"]) != set(make_payload.VARIANTS[variant]):
             raise ValueError(f"неверные профили {exe.name}")
+        if variant in make_payload.UPDATES:
+            update_base = manifest.get("update_base")
+            if not isinstance(update_base, dict) or not update_base.get("from_versions"):
+                raise ValueError(f"в {exe.name} отсутствует update_base")
+            expected_exe = make_payload.exe_name(variant, number, update_base["from_versions"])
+            if exe.name != expected_exe:
+                raise ValueError(f"имя {exe.name} не соответствует update_base ({expected_exe})")
+            if update_base.get("python_version") != manifest["python"]["version"]:
+                raise ValueError(f"неверная версия Python в update_base {exe.name}")
         if variant != "lite":
             offline[variant] = offline_files(exe, manifest)
         manifests[variant] = hashlib.sha256(raw).hexdigest()
@@ -179,15 +195,34 @@ def inspect(folder: Path, variants: list[str], commit: str, docs: Path | None = 
             if spec["lock"]["sha256"] != sha256(locks.lock_path(profile)) or rows[wheel.name]["sha256"] != wheel_hash:
                 raise ValueError(f"подмена пакета или списка {profile}")
             wheels = {n: row["sha256"] for n, row in rows.items() if row["kind"] == "wheel" and n != wheel.name}
-            if {"==".join(locks.identity(Path(n))): h for n, h in wheels.items()} != dependencies[profile] or len(wheels) != spec["wheel_count"]:
-                raise ValueError(f"в {variant} изменились пакеты {profile}")
+            wheel_map = {"==".join(locks.identity(Path(n))): h for n, h in wheels.items()}
+            if variant in make_payload.UPDATES:
+                if len(wheels) != spec["wheel_count"] or not all(dependencies[profile].get(k) == h for k, h in wheel_map.items()):
+                    raise ValueError(f"в {variant} некорректный дельта-набор пакетов {profile}")
+                base_profile = manifest["update_base"]["profiles"].get(profile, {})
+                if sorted(wheels) != sorted(base_profile.get("changed_wheels", [])):
+                    raise ValueError(f"в {variant} список changed_wheels расходится с артефактами")
+                if any(r["kind"] == "python" for r in rows.values()):
+                    raise ValueError(f"в {variant} не должно быть архива Python")
+            else:
+                if wheel_map != dependencies[profile] or len(wheels) != spec["wheel_count"]:
+                    raise ValueError(f"в {variant} изменились пакеты {profile}")
             if docs is not None:
                 check_notices(docs / "licenses", list(wheels))
                 for archive in (docs.parent / "docs.zip", docs.parent / variant / "runtime-validation.zip"):
                     if rows[archive.name]["sha256"] != sha256(archive):
                         raise ValueError(f"{archive.name} в манифесте не совпадает с проверенным комплектом")
+            reused_by_file = {r["file"]: r for r in manifest.get("update_base", {}).get("reused_artifacts", [])}
             for item in external:
-                if ("common" in item["profiles"] or profile in item["profiles"]) and rows[item["file"]]["sha256"] != item["sha256"]:
+                if not ("common" in item["profiles"] or profile in item["profiles"]):
+                    continue
+                if variant in make_payload.UPDATES:
+                    if item["kind"] == "python":
+                        continue
+                    source_row = rows.get(item["file"]) or reused_by_file.get(item["file"])
+                    if source_row is None or source_row["sha256"] != item["sha256"]:
+                        raise ValueError(f"в {variant} не совпадает {item['file']}")
+                elif rows[item["file"]]["sha256"] != item["sha256"]:
                     raise ValueError(f"не совпадает {item['file']}")
         for row in manifest["artifacts"]:
             joined = hashlib.sha256()
@@ -216,7 +251,7 @@ def main() -> None:
     parser.add_argument("folder", type=Path)
     folder = parser.parse_args().folder
     data = verify_files(folder)
-    if set(data["variants"]) != set(make_payload.VARIANTS):
+    if set(data["variants"]) != set(make_payload.ALL_INSTALLERS):
         raise ValueError("частичная сборка не является полным кандидатом")
     data.pop("files")
     if inspect(folder, data["variants"], data["commit"]) != data:

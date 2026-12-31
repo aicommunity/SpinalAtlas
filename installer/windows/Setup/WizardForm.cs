@@ -291,7 +291,8 @@ namespace SpinalAtlas.Setup
 
         void PageWelcome()
         {
-            string actionTitle = s.Options.Action == "repair" ? "Восстановление установки SpinalAtlas"
+            string actionTitle = s.Payload.IsUpdate ? "Обновление SpinalAtlas"
+                : s.Options.Action == "repair" ? "Восстановление установки SpinalAtlas"
                 : s.Options.Action == "modify" ? "Изменение установки SpinalAtlas"
                 : "Установка SpinalAtlas";
             SetHeader(actionTitle + " " + BuildVersion.Title, "Атлас спинного мозга кошки и разметка гистологических срезов");
@@ -300,7 +301,10 @@ namespace SpinalAtlas.Setup
                + "Это исследовательская программа: границы атласа оцифрованы автоматически и пока не просмотрены гистологом. "
                + "Поиск нейронов предназначен для некоммерческой научной работы.\n\n"
                + "Ваши данные хранятся отдельно от программы и остаются при обновлении и удалении.", 0);
-            var net = Para(s.IsClient ? "Этот установщик ставит интерфейс и курс. Расчёты выполняет сервер, к которому вы подключитесь. Интернет для установки не нужен."
+            string baseLabel = s.Payload.UpdateBase != null ? s.Payload.UpdateBase.FromLabel : "предыдущей версии";
+            var net = Para(s.Payload.IsUpdateCpu ? "Автономное обновление для процессора (" + baseLabel + " → " + s.Payload.Version + "). Обновляет только изменившиеся файлы существующей установки. Интернет не нужен."
+                : s.Payload.IsUpdateCuda ? "Автономное обновление для видеокарты NVIDIA (" + baseLabel + " → " + s.Payload.Version + "). Обновляет только изменившиеся файлы существующей установки. Интернет не нужен."
+                : s.IsClient ? "Этот установщик ставит интерфейс и курс. Расчёты выполняет сервер, к которому вы подключитесь. Интернет для установки не нужен."
                 : s.IsLite ? "Нужные файлы скачаются во время установки. Сколько именно, показано на странице выбора."
                 : s.Payload.IsFullCpu ? "Full CPU устанавливает всю систему для процессора. Файлы .bin должны лежать рядом с установщиком. Интернет не нужен."
                 : "Всё необходимое лежит рядом с установщиком, интернет не нужен.", 0, 0, Color.DimGray);
@@ -405,6 +409,7 @@ namespace SpinalAtlas.Setup
                 details.Height = body.ClientSize.Height - body.Padding.Bottom - details.Top;
                 details.Text = s.Report.Describe(s.IsLite).Replace("\n", "\r\n");
                 more.Visible = true;
+                next.Enabled = CanProceedAfterAnalysis(s.Report);
             };
             if (s.Report != null) { fill(); return; }
             next.Enabled = back.Enabled = false;
@@ -423,28 +428,40 @@ namespace SpinalAtlas.Setup
                     return;
                 }
                 fill();
-                next.Enabled = true;
             }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        bool CanProceedAfterAnalysis(SystemReport r)
+        {
+            if (r == null) return false;
+            if (!s.Payload.IsUpdate) return true;
+            if (r.Existing == null) return false;
+            if (!s.Payload.HasProfile(r.Existing.ComputeProfile)) return false;
+            if (s.Payload.IsUpdateCuda && !r.CudaSupported) return false;
+            return true;
         }
 
         void PageAction()
         {
             bool found = s.Report != null && s.Report.Existing != null;
+            bool isUpdate = s.Payload.IsUpdate;
             SetHeader("Действие", found
                 ? "SpinalAtlas уже установлен"
                 : "На этом компьютере SpinalAtlas ещё не установлен");
             int top = 0;
             rbActionInstall = AddActionOption(found ? "Обновить SpinalAtlas" : "Установить SpinalAtlas",
-                found ? "Поставить эту версию вместо прежней. Если проверка не пройдёт, останется прежняя."
+                found ? "Поставить эту версию вместо прежней с переиспользованием неизменных пакетов и весов. Если проверка не пройдёт, останется прежняя."
                     : "Поставить программу, курс и документацию.",
-                top, true, s.Options.Action == "install", out top);
+                top, !isUpdate || found, s.Options.Action == "install", out top);
             rbActionRepair = AddActionOption("Восстановить текущую установку",
-                "Переустановить программу с теми же параметрами.",
-                top, found, s.Options.Action == "repair", out top);
+                isUpdate ? "Доступно только в полном (Full) или сетевом (Lite) установщике."
+                    : "Переустановить программу с теми же параметрами.",
+                top, found && !isUpdate, s.Options.Action == "repair" && !isUpdate, out top);
             rbActionModify = AddActionOption("Изменить параметры установки",
-                s.Payload.IsFullCpu ? "Перейти на процессор или изменить настройки Python и ярлыков."
+                isUpdate ? "Доступно только в полном (Full) или сетевом (Lite) установщике."
+                    : s.Payload.IsFullCpu ? "Перейти на процессор или изменить настройки Python и ярлыков."
                     : "Выбрать другой состав: клиент, вся система для процессора или для видеокарты.",
-                top, found, s.Options.Action == "modify", out top);
+                top, found && !isUpdate, s.Options.Action == "modify" && !isUpdate, out top);
             rbActionUninstall = AddActionOption("Удалить SpinalAtlas",
                 "Удалить программу и ярлыки. Срезы, разметка, результаты и успехи в курсе останутся.",
                 top, found, s.Options.Action == "uninstall", out top);
@@ -467,6 +484,28 @@ namespace SpinalAtlas.Setup
         string Summary(SystemReport r)
         {
             var lines = new List<string>();
+            if (s.Payload.IsUpdate)
+            {
+                string baseLabel = s.Payload.UpdateBase != null ? s.Payload.UpdateBase.FromLabel : "предыдущей версии";
+                if (r.Existing == null)
+                {
+                    lines.Add("• На этом компьютере не найдена установленная версия SpinalAtlas.");
+                    lines.Add("• Этот пакет предназначен только для обновления с " + baseLabel + " до " + s.Payload.Version + ".");
+                    lines.Add("• Для новой установки используйте полный (Full) или сетевой (Lite) установщик.");
+                    return string.Join("\n", lines);
+                }
+                if (!s.Payload.HasProfile(r.Existing.ComputeProfile))
+                {
+                    lines.Add("• Найдена версия " + r.Existing.Version + " с профилем «" + r.Existing.ComputeProfile + "».");
+                    lines.Add("• Этот пакет обновления собран только для профиля «" + (s.Payload.IsUpdateCuda ? "cuda" : "cpu") + "».");
+                    return string.Join("\n", lines);
+                }
+                lines.Add("• Найдена версия SpinalAtlas " + r.Existing.Version + " (" + r.ExistingDir + ") — будет обновлена до " + s.Payload.Version + ", данные сохранятся.");
+                if (s.Payload.IsUpdateCuda) lines.Add("• Видеокарта: " + r.GpuSummary + ". " + r.CudaReason);
+                lines.Add("");
+                lines.Add(CanProceedAfterAnalysis(r) ? "Всё готово к обновлению." : "Обновление на этом компьютере невозможно.");
+                return string.Join("\n", lines);
+            }
             if (r.Existing != null)
                 lines.Add("• Уже установлен SpinalAtlas " + r.Existing.Version + " — он будет обновлён, ваши данные сохранятся.");
             var good = r.SuitablePythons.ToList();
@@ -482,7 +521,9 @@ namespace SpinalAtlas.Setup
 
         void PageMode()
         {
-            SetHeader("Что установить", s.Payload.IsFullCpu ? "Автономная установка Full CPU"
+            SetHeader(s.Payload.IsUpdate ? "Параметры обновления" : "Что установить",
+                s.Payload.IsUpdate ? "Пакет обновления сохраняет профиль и настройки Python существующей установки"
+                : s.Payload.IsFullCpu ? "Автономная установка Full CPU"
                 : "Состав можно будет изменить, запустив установщик ещё раз");
             var computeChoices = Place(new Panel { Name = "computeProfileChoices", BackColor = Color.Transparent, TabStop = false }, 0, 0);
             computeChoices.Width = BodyWidth;
@@ -543,7 +584,7 @@ namespace SpinalAtlas.Setup
                 }
             }
 
-            if (s.Options.Action == "repair")
+            if (s.Options.Action == "repair" || s.Payload.IsUpdate)
             {
                 rbOwn.Enabled = rbExisting.Enabled = cbPython.Enabled = false;
                 rbClient.Enabled = selectedCompute == "client";
@@ -595,13 +636,16 @@ namespace SpinalAtlas.Setup
             Action showRoom = () =>
             {
                 string profile = rbCuda.Checked ? "cuda" : rbCpu.Checked ? "cpu" : "client";
-                long need = s.RequiredBytes(profile, s.Payload.ArtifactsFor(profile)
-                    .Where(a => rbOwn.Checked || a.Kind != "python").Sum(a => a.Size));
+                long need = s.Payload.IsUpdate
+                    ? s.RequiredIncrementalBytes(s.Payload.ArtifactsFor(profile).Sum(a => a.Size))
+                    : s.RequiredBytes(profile, s.Payload.ArtifactsFor(profile)
+                        .Where(a => rbOwn.Checked || a.Kind != "python").Sum(a => a.Size));
                 long free = FreeSpace(tbDir.Text);
                 room.ForeColor = free >= 0 && free < need ? Color.Firebrick : Color.DimGray;
                 SetText(room, "С временными файлами на этом диске потребуется около " + SizeText(need) + "."
                     + (free < 0 ? "" : " Свободно " + SizeText(free) + "."));
             };
+            if (s.Payload.IsUpdate) { tbDir.ReadOnly = true; bDir.Enabled = false; }
             tbDir.TextChanged += (o, e) => showRoom();
             showRoom();
             var l2 = Below(Para("Папка с данными: срезы, результаты и курс. При удалении программы она сохраняется:", 0), room, 10);
@@ -626,11 +670,13 @@ namespace SpinalAtlas.Setup
                 tbUser.Text = chkAllUsers.Checked ? everyUser : InstallRecord.DefaultUserDir();
             };
             if (allUsers) { tbUser.Enabled = bUser.Enabled = false; tbUser.Text = everyUser; }
+            if (s.Payload.IsUpdate) { chkAllUsers.Enabled = false; }
             var menuText = Below(Para("В меню «Пуск» появятся ярлыки интерфейса, курса, консоли, документации и удаления.", 0, 0, Color.DimGray), chkDesktopLearn, 12);
             if (s.Report.Existing != null)
                 Below(Para("Найдена версия " + s.Report.Existing.Version + ". Она будет заменена, только если оставить ту же папку программы; ваши работы останутся.",
                      0, 0, Color.DarkGreen), menuText, 8);
-            next.Text = s.Options.Action == "repair" ? "Восстановить"
+            next.Text = s.Payload.IsUpdate ? "Обновить"
+                : s.Options.Action == "repair" ? "Восстановить"
                 : s.Options.Action == "modify" ? "Изменить" : "Установить";
         }
 
@@ -838,6 +884,7 @@ namespace SpinalAtlas.Setup
                 plan = null;
                 Show(PageInstallIndex);
             };
+            cpu.Enabled = s.Payload.HasProfile("cpu");
             cpu.Click += (sender, args) =>
             {
                 s.Options.Compute = "cpu";
@@ -886,7 +933,7 @@ namespace SpinalAtlas.Setup
 
         void PageDone()
         {
-            SetHeader("SpinalAtlas установлен", "Всё готово");
+            SetHeader(s.Payload.IsUpdate ? "SpinalAtlas обновлён" : "SpinalAtlas установлен", "Всё готово");
             string user = s.Installed != null ? s.Installed.ResolveUserDir() : "";
             string profile = s.Installed == null ? s.Options.Compute : s.Installed.ComputeProfile;
             var done = Para("SpinalAtlas " + BuildVersion.Text + " установлен.\n\n"

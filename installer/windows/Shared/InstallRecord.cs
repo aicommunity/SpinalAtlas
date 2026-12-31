@@ -27,6 +27,8 @@ namespace SpinalAtlas.Setup
         public string BasePython = "";
         public string ComputeProfile = "cpu";    // client | cpu | cuda
         public string LockSha256 = "";
+        public string PythonVersion = "";
+        public Dictionary<string, string> ArtifactHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public string UserDir = "";              // blank means Documents\SpinalAtlas for each launching user
         public string WorkspacePath = "";
         public string LearnPath = "";
@@ -55,6 +57,7 @@ namespace SpinalAtlas.Setup
         {
             var copy = (InstallRecord)MemberwiseClone();
             copy.Shortcuts = new List<string>(Shortcuts ?? new List<string>());
+            copy.ArtifactHashes = new Dictionary<string, string>(ArtifactHashes ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
             return copy;
         }
 
@@ -69,7 +72,9 @@ namespace SpinalAtlas.Setup
                 { "runtime_dir", RuntimeDir }, { "python_mode", Mode }, { "python_exe", Python },
                 { "docs_dir", DocsPath },
                 { "base_python", BasePython }, { "compute_profile", ComputeProfile },
-                { "lock_sha256", LockSha256 }, { "user_data_policy", UserDataPolicy },
+                { "lock_sha256", LockSha256 }, { "python_version", PythonVersion },
+                { "artifact_hashes", ArtifactHashes ?? new Dictionary<string, string>() },
+                { "user_data_policy", UserDataPolicy },
                 { "user_dir", UserDir }, { "workspace", WorkspacePath }, { "learn_root", LearnPath }, { "all_users", AllUsers },
                 { "registered_arp", RegisteredArp }, { "arp_key", ArpKeyName },
                 { "start_menu_dir", StartMenuDir }, { "desktop_main", DesktopMain },
@@ -123,6 +128,7 @@ namespace SpinalAtlas.Setup
                     BasePython = Json.Str(d, "base_python"),
                     ComputeProfile = Json.Str(d, "compute_profile", "cpu"),
                     LockSha256 = Json.Str(d, "lock_sha256"),
+                    PythonVersion = Json.Str(d, "python_version"),
                     UserDir = Json.Str(d, "user_dir"),
                     WorkspacePath = Json.Str(d, "workspace"),
                     LearnPath = Json.Str(d, "learn_root"),
@@ -137,6 +143,11 @@ namespace SpinalAtlas.Setup
                     LastValidation = Json.Str(d, "last_validation"),
                 };
                 r.Shortcuts = Json.Strings(d, "shortcuts");
+                var hashes = Json.Obj(d, "artifact_hashes");
+                if (hashes != null)
+                    foreach (var kv in hashes)
+                        if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
+                            r.ArtifactHashes[kv.Key] = Convert.ToString(kv.Value);
                 return r;
             }
             catch (Exception) { return null; }

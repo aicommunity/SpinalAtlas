@@ -141,6 +141,7 @@ namespace SpinalAtlas.Setup
 
         public const string Help =
             "SpinalAtlasSetup-<версия>-x64-lite.exe | -x64-client.exe | -x64-full.exe | -x64-full-cpu.exe\n" +
+            "SpinalAtlasUpdate-<версия>-from-<база>-x64-cpu.exe | -x64-cuda.exe\n" +
             "  [/quiet | /passive] [/action=install|repair|modify|uninstall|cleanup]\n" +
             "  /action=cleanup /dir=<path> [/legacycache]  Очистить неудавшуюся установку\n" +
             "  [/mode=own|existing] [/python=<python.exe>] [/profile=auto|client|cpu|cuda]\n" +

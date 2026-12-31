@@ -4,7 +4,7 @@
     Реестр и меню «Пуск» не меняются. -Old и -New могут быть одной и той же версии: сборки различаются датой и коммитом.
 #>
 param([Parameter(Mandatory)][string]$Old, [Parameter(Mandatory)][string]$New, [Parameter(Mandatory)][ValidateSet('cpu','cuda')][string]$Profile,
-      [string]$Scratch = "$env:TEMP\sa_setup", [switch]$Keep)
+      [string]$Scratch = "$env:TEMP\sa_setup", [switch]$Keep, [switch]$ExpectIncremental)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $root = Join-Path $Scratch ('u' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
@@ -101,6 +101,21 @@ try {
     Setup $New 'новая сборка поверх'
     $newRecord = Record
     Check ($newRecord.install_id -eq $oldRecord.install_id -and $newRecord.runtime_dir -ne $oldRecord.runtime_dir) 'заменена среда той же установки'
+    Check (-not (Test-Path -LiteralPath $oldRecord.runtime_dir)) 'старый каталог runtime удалён после переключения'
+    $upgradeLog = Get-Content (Join-Path $root 'новая сборка поверх.log') -Raw -Encoding UTF8
+    if ($ExpectIncremental) {
+        Check ($upgradeLog -match 'Стратегия установки: (AppOnly|LockDelta)') 'сработал инкрементальный путь обновления'
+        Check ($upgradeLog -match 'Клонирование среды завершено:') 'среда клонирована без переустановки неизменных пакетов'
+    }
+    $valReport = Get-Content $newRecord.last_validation -Raw -Encoding UTF8 | ConvertFrom-Json
+    $valNames = @($valReport.checks | Where-Object { $_.ok } | ForEach-Object { $_.name })
+    Check ($valReport.ok) 'отчёт runtime-validation.json успешен'
+    Check ($valNames -contains 'команда spinalatlas') 'проверка команды spinalatlas.exe в runtime-validation'
+    Check ($valNames -contains 'загрузка Cellpose' -and $valNames -contains 'расчёт Cellpose') 'полный инференс Cellpose выполнен при обновлении'
+    $cliExe = Join-Path (Split-Path $newRecord.python_exe -Parent) 'Scripts\spinalatlas.exe'
+    if (-not (Test-Path -LiteralPath $cliExe)) { $cliExe = Join-Path (Split-Path $newRecord.python_exe -Parent) 'spinalatlas.exe' }
+    $cliProc = Start-Process -FilePath $cliExe -ArgumentList '--help' -NoNewWindow -PassThru -Wait
+    Check ($cliProc.ExitCode -eq 0) 'консольная команда spinalatlas.exe запускается после удаления старого runtime'
     $a = Launch
     try {
         $h = Get-Json "$($a.url)/health"

@@ -113,10 +113,12 @@ namespace SpinalAtlas.Setup
                 r.Pythons.Add(p);
             }
             cancel.ThrowIfCancellationRequested();
-            if (payload.IsFullCpu)
+            if (payload.IsFullCpu || payload.IsUpdateCpu)
             {
                 r.GpuSummary = "проверка не требуется";
-                r.CudaReason = "Full CPU содержит только версию для процессора. Для CUDA нужен Full или Lite.";
+                r.CudaReason = payload.IsUpdateCpu
+                    ? "Пакет обновления CPU предназначен только для версии на процессоре."
+                    : "Full CPU содержит только версию для процессора. Для CUDA нужен Full или Lite.";
                 return r;
             }
             try
