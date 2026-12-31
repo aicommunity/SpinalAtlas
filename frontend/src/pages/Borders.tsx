@@ -50,7 +50,7 @@ function Editor({ id, start, section }: { id: string; start: Start; section: Sec
       if (r.job) go(`/jobs/${r.job.id}`); else setBusy(false);
     } catch (e) { fail(e); setBusy(false); }
   };
-  return <Page work title={t('borders.title')} trail={trail} actions={<><Link className="btn btn-plain" to={`/jobs/${id}`}>{t('backResult')}</Link>
+  return <Page work fit title={t('borders.title')} trail={trail} actions={<><Link className="btn btn-plain" to={`/jobs/${id}`}>{t('backResult')}</Link>
     {edit && <><Button disabled={!h.dirty || busy} onClick={() => void save(false)}>{t('atlas.saveDraft')}</Button><Button kind="main" disabled={busy || state.checking || !!state.problems?.length || !changed} onClick={() => void save(true)}>{t('fix.start')}</Button></>}</>}>
     {offer && start.other && <p className="note">{t('borders.other', { who: start.other.author, when: day(start.other.updated_at) })} <Button small onClick={() => { h.set(() => full(start.other!)); setOffer(false); }}>{t('borders.carry')}</Button> <Button small kind="quiet" onClick={() => setOffer(false)}>{t('borders.fresh')}</Button></p>}
     <BorderEditor width={start.width} height={start.height} image={url(`/sections/${section.id}/image?width=4000&turns=${start.quarter_turns}`)} outline={start.outline} names={start.names} history={h} edit={edit} joined photo readonly={t('borders.readonly')}

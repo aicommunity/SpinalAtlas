@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { XY } from './api';
-import { fit, inside, isClosed, moveVertex, nearest, polygonArea, selfCrossing, simplify, strokeLength, trimClosingLoop, zoomAt } from './geometry';
+import { appendOpenStroke, fit, inside, isClosed, moveVertex, nearest, polygonArea, selfCrossing, simplify, spliceClosedContour, strokeLength, trimClosingLoop, zoomAt } from './geometry';
 
 const square: XY[] = [[0, 0], [10, 0], [10, 10], [0, 10]];
 describe('geometry', () => {
@@ -42,5 +42,43 @@ describe('geometry', () => {
     // Симметричная восьмёрка не должна молча урезаться вдвое
     const bowtie: XY[] = [[0, 0], [100, 100], [100, 0], [0, 100]];
     expect(selfCrossing(trimClosingLoop(bowtie))).toBe(true);
+  });
+
+  it('локально заменяет только исправленный участок замкнутого контура (в обе стороны)', () => {
+    const box: XY[] = [[0, 0], [100, 0], [100, 100], [0, 100]];
+    // Вперёд по верхнему краю: выгибаем середину вверх
+    const bumpFwd = spliceClosedContour(box, [[20, 2], [50, -25], [80, 1]], 10);
+    expect(bumpFwd).not.toBeNull();
+    expect(selfCrossing(bumpFwd!)).toBe(false);
+    expect(polygonArea(bumpFwd!)).toBeGreaterThan(10500);
+    // Нижняя сторона должна остаться нетронутой
+    expect(bumpFwd!.some((p) => p[0] === 100 && p[1] === 100)).toBe(true);
+    expect(bumpFwd!.some((p) => p[0] === 0 && p[1] === 100)).toBe(true);
+
+    // Обратно по верхнему краю (справа налево) — тот же результат
+    const bumpRev = spliceClosedContour(box, [[80, 1], [50, -25], [20, 2]], 10);
+    expect(bumpRev).not.toBeNull();
+    expect(selfCrossing(bumpRev!)).toBe(false);
+    expect(polygonArea(bumpRev!)).toBeCloseTo(polygonArea(bumpFwd!), 0);
+
+    // Штрих вдалеке от контура не должен применяться как локальная вставка
+    expect(spliceClosedContour(box, [[40, 40], [60, 60]], 10)).toBeNull();
+  });
+
+  it('позволяет рисовать контур по частям и автоматически замыкает при возврате к началу', () => {
+    const s1 = appendOpenStroke([], [[0, 0], [50, 0], [100, 0]], 12);
+    expect(s1.closed).toBe(false);
+    expect(s1.ring[0]).toEqual([0, 0]);
+
+    // Продолжаем с небольшим перекрытием хвоста предыдущего штриха
+    const s2 = appendOpenStroke(s1.ring, [[95, 2], [100, 50], [100, 100]], 12);
+    expect(s2.closed).toBe(false);
+    expect(s2.ring[s2.ring.length - 1]).toEqual([100, 100]);
+
+    // Третий штрих ведём обратно к начальной точке [0, 0] -> автоматическое замыкание
+    const s3 = appendOpenStroke(s2.ring, [[100, 100], [0, 100], [3, 4]], 12);
+    expect(s3.closed).toBe(true);
+    expect(selfCrossing(s3.ring)).toBe(false);
+    expect(polygonArea(s3.ring)).toBeGreaterThan(8500);
   });
 });

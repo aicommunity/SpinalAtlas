@@ -11,12 +11,13 @@ export function Button({ kind = 'plain', small, className = '', type = 'button',
   return <button type={type} className={`btn btn-${kind}${small ? ' btn-small' : ''} ${className}`} {...rest} />;
 }
 
-/** trail — путь до страницы: проекты, проект, срез. Название страницы попадает и во вкладку браузера. work — страница со снимком: заголовок меньше, места снимку больше. */
-export function Page({ title, mark, actions, children, wide, work, trail }: { title: string; mark?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean; work?: boolean; trail?: Trail }) {
+/** trail — путь до страницы: проекты, проект, срез. Название страницы попадает и во вкладку браузера. work — страница со снимком; fit — строго в высоту окна браузера без внешней прокрутки. */
+export function Page({ title, mark, actions, children, wide, work, fit, trail }: { title: string; mark?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean; work?: boolean; fit?: boolean; trail?: Trail }) {
   const t = useT();
   const topic = topicOf(useLocation().pathname);
   useEffect(() => { document.title = `${title} — SpinalAtlas`; return () => { document.title = 'SpinalAtlas'; }; }, [title]);
-  return <div className={work ? 'page page-work' : wide ? 'page page-wide' : 'page'}>
+  const cls = work ? (fit ? 'page page-work page-fit' : 'page page-work') : wide ? 'page page-wide' : 'page';
+  return <div className={cls}>
     {trail && trail.length > 0 && <nav className="trail" aria-label={t('nav.trail')}>{trail.map(([text, to]) => <span key={to}><Link to={to}>{text}</Link> / </span>)}</nav>}
     <header className="page-head"><h1>{title}{mark && <> {mark}</>}</h1><div className="actions">{actions}{topic && <Link className="btn btn-quiet help-link" to={`/help/${topic}`} title={t('nav.help')} aria-label={t('help.page')}>?</Link>}</div></header>
     {children}
