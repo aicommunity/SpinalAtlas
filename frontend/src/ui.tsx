@@ -61,6 +61,7 @@ export const useNotice = () => useContext(Notices);
 
 export function NoticeProvider({ children }: { children: ReactNode }) {
   const [list, setList] = useState<Notice[]>([]);
+  const ref = useRef<HTMLDivElement>(null);
   const t = useT();
   const n = useRef(0);
   const push = useCallback((text: string, bad: boolean) => {
@@ -70,8 +71,20 @@ export function NoticeProvider({ children }: { children: ReactNode }) {
   }, []);
   const ok = useCallback((s: string) => push(s, false), [push]);
   const fail = useCallback((e: unknown) => push(errorText(e, t('app.offline')), true), [push, t]);
+  useEffect(() => {
+    const el = ref.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
+    if (!el || typeof el.showPopover !== 'function') return;
+    if (!el.hasAttribute('popover')) el.setAttribute('popover', 'manual');
+    try {
+      if (list.length > 0) {
+        if (!el.matches(':popover-open')) el.showPopover();
+      } else if (el.matches(':popover-open')) {
+        el.hidePopover();
+      }
+    } catch { /* fallback to fixed z-index */ }
+  }, [list.length]);
   return <Notices.Provider value={{ ok, fail }}>{children}
-    <div className="notices" aria-live="polite">{list.map((q) => <div key={q.id} className={q.bad ? 'notice notice-bad' : 'notice'} role={q.bad ? 'alert' : 'status'}>{q.text}</div>)}</div>
+    <div ref={ref} className="notices" aria-live="polite">{list.map((q) => <div key={q.id} className={q.bad ? 'notice notice-bad' : 'notice'} role={q.bad ? 'alert' : 'status'}>{q.text}</div>)}</div>
   </Notices.Provider>;
 }
 

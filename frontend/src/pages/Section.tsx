@@ -117,7 +117,8 @@ export function SectionPage() {
   const hasRegions = !!shownMap && !shownMap.level.refused && shownMap.candidates.length > 0;
   return <Loaded state={section}>{(s) => <Page work title={s.name} trail={trail} actions={<>{last && <Link className="btn btn-main" to={`/jobs/${last.id}`}>{t('section.openMap')}</Link>}{can('researcher') && <>
       <Button onClick={() => { setDraft(meta(s)); setOpen('edit'); }}>{t('section.edit')}</Button>
-      <Button kind={last ? 'plain' : 'main'} onClick={() => setOpen('process')}>{t('section.process')}</Button></>}</>}>
+      <Button kind={last ? 'plain' : 'main'} onClick={() => setOpen('process')}>{t('section.process')}</Button>
+      <Button kind="danger" onClick={() => setAskDelete(true)}>{t('section.deleteBtn')}</Button></>}</>}>
     <Steps s={s} jobs={jobs.data} last={last} />
     {s.questions && s.questions.total > 0 && <div className={s.questions.pending ? 'questions-banner questions-banner-compact' : 'questions-banner questions-banner-compact questions-banner-done'}>
       <div className="questions-banner-body">
@@ -148,7 +149,7 @@ export function SectionPage() {
         </ul></>}
     </Workspace>
     <h2>{t('section.jobs')}</h2><p className="hint">{t('section.jobsHint')}</p>
-    <Loaded state={jobs}>{(all) => all.length ? <JobTable jobs={all} bare /> : <p className="empty">{t('section.noJobs')}</p>}</Loaded>
+    <Loaded state={jobs}>{(all) => all.length ? <JobTable jobs={all} bare onReload={jobs.reload} /> : <p className="empty">{t('section.noJobs')}</p>}</Loaded>
     {open === 'process' && <Process section={s} jobs={jobs.data ?? []} onClose={() => setOpen('')} onDone={() => { setOpen(''); jobs.reload(); }} />}
     {open === 'edit' && draft && <Dialog title={t('section.edit')} onClose={() => setOpen('')} actions={<>
       <Button kind="danger" onClick={() => setAskDelete(true)}>{t('delete')}</Button><span className="grow" />

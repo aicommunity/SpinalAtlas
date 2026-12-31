@@ -447,9 +447,21 @@ def project_export(projects: list[str] = typer.Argument(None, help="Номера
         typer.echo(f"{out}: {out.stat().st_size / 1e6:.1f} МБ")
 
 
+@project_app.command("delete")
+def project_delete(project: str = typer.Argument(..., help="Номер проекта из «project list»."),
+                   cascade: bool = typer.Option(False, "--cascade", help="Перенести проект в корзину вместе со всеми его срезами."),
+                   server: Optional[str] = SERVER) -> None:
+    """Удалить проект в корзину (с --cascade — вместе со срезами)."""
+    with _api(server) as s:
+        s.delete(f"/projects/{project}?cascade={'true' if cascade else 'false'}")
+        typer.echo(f"проект {project} перенесён в корзину")
+
+
 @project_app.command("import")
 def project_import(archive: Path = typer.Argument(..., exists=True, dir_okay=False), server: Optional[str] = SERVER,
                    preview: bool = typer.Option(False, "--preview", help="Проверить и вывести JSON без загрузки в коллекцию."),
+                   as_new: bool = typer.Option(False, "--as-new", help="Загрузить как новый отдельный проект, даже если такой уже есть."),
+                   name: Optional[str] = typer.Option(None, "--name", help="Новое название проекта для режима --as-new."),
                    inspect: Optional[str] = typer.Option(None, "--inspect", help="Сравнить две правки по ключу из предварительной проверки."),
                    resolutions: Optional[Path] = typer.Option(None, "--resolutions", exists=True, dir_okay=False, help="JSON с выбором current или incoming для каждого ключа.")) -> None:
     """Проверить архив или загрузить его с явным выбором параллельных правок."""
@@ -464,11 +476,12 @@ def project_import(archive: Path = typer.Argument(..., exists=True, dir_okay=Fal
             raise typer.BadParameter("не удалось прочесть JSON решений") from e
         if not isinstance(choices, dict) or not choices or any(v not in ("current", "incoming") for v in choices.values()):
             raise typer.BadParameter("в JSON укажите для каждого ключа current или incoming")
+    mode = "copy" if as_new else "merge"
     with _api(server) as s:
         if preview or inspect:
-            typer.echo(json.dumps(s.load(archive, preview=True, inspect=inspect), ensure_ascii=False, indent=2))
+            typer.echo(json.dumps(s.load(archive, preview=True, inspect=inspect, mode=mode, copy_name=name), ensure_ascii=False, indent=2))
             return
-        r = s.load(archive, resolutions=choices)
+        r = s.load(archive, resolutions=choices, mode=mode, copy_name=name)
         for p in r["projects"]:
             typer.echo(f"проект {p['id']}: {p['name']}{'' if p['state'] == 'new' else ' (уже был)'}")
         new = sum(q["state"] == "new" for q in r["sections"])
@@ -750,6 +763,18 @@ def trash_restore(item: str = typer.Argument(..., help="Номер записи 
     with _api(server) as s:
         r = s.post(f"/trash/{item}/restore")
         typer.echo(f"восстановлено ({r['kind']}): {r['id']}")
+
+
+@trash_app.command("purge")
+def trash_purge(item: Optional[str] = typer.Argument(None, help="Номер записи из «trash list»."),
+                all_items: bool = typer.Option(False, "--all", help="Очистить всю корзину безвозвратно."),
+                server: Optional[str] = SERVER) -> None:
+    """Окончательно удалить запись из корзины или очистить корзину целиком."""
+    if not item and not all_items:
+        raise typer.BadParameter("укажите номер записи или флаг --all")
+    with _api(server) as s:
+        r = s.delete("/trash") if all_items else s.delete(f"/trash/{item}")
+        typer.echo(f"удалено из корзины: {r.get('deleted', 0)}")
 
 
 worker_token_app = typer.Typer(no_args_is_help=True, help="Токены удалённых вычислителей.")

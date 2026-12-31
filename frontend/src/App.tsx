@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider, useLocation, useRouteError } from 'react-router-dom';
 import { TRAINING } from './api';
+import { ArchiveBackgroundBar } from './Archive';
 import { HereProvider, useHere } from './here';
 import { I18n, useT, type Key } from './i18n';
 import { LessonDock } from './LessonDock';
@@ -95,7 +96,7 @@ function Shell() {
         </div>
       </footer>
     </aside>}
-    <main>{!client && !TRAINING && me?.auth_required && me.user && can('admin') && <PairingNotice />}<Outlet /></main>
+    <main>{online && <ArchiveBackgroundBar />}{!client && !TRAINING && me?.auth_required && me.user && can('admin') && <PairingNotice />}<Outlet /></main>
   </div>{TRAINING && !ALONE && <LessonDock />}</>;
 }
 

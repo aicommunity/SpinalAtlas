@@ -91,7 +91,7 @@ class Api:
                 temp.replace(out)
         return Path(out)
 
-    def load(self, archive: str | Path, *, preview: bool = False, resolutions: dict[str, str] | None = None, inspect: str | None = None) -> dict:
+    def load(self, archive: str | Path, *, preview: bool = False, resolutions: dict[str, str] | None = None, inspect: str | None = None, mode: str = "merge", copy_name: str | None = None) -> dict:
         """Preview or import. Each resolution refers to one pair of revisions in the preview."""
         if inspect and not preview:
             raise ValueError("сравнение доступно только при предварительной проверке")
@@ -99,7 +99,7 @@ class Api:
             raise ValueError("для каждой пары укажите current или incoming при загрузке")
         if not preview:
             # Older servers silently ignore unknown form fields. Never send a choice to one.
-            report = self.load(archive, preview=True)
+            report = self.load(archive, preview=True, mode=mode, copy_name=copy_name)
             if "conflicts" not in report and (resolutions or any(s["state"] == "known" and s["marks"] for s in report["sections"])
                                               or any(a["state"] == "taken" for a in report["atlas"])):
                 raise ApiError("обновите сервер перед объединением разметки", 409)
@@ -108,7 +108,13 @@ class Api:
         params = {"preview": True} if preview else {}
         if inspect:
             params["inspect"] = inspect
-        data = {"resolutions": json.dumps(resolutions)} if resolutions else {}
+        data: dict[str, str] = {}
+        if resolutions:
+            data["resolutions"] = json.dumps(resolutions)
+        if mode != "merge":
+            data["mode"] = mode
+        if copy_name:
+            data["copy_name"] = copy_name
         with open(archive, "rb") as f:
             return self.call("POST", "/archive", params=params, data=data, files={"file": (Path(archive).name, f, "application/zip")}, timeout=None)
 
