@@ -102,6 +102,7 @@ function SectionList({ sections, filter, onFilter, text, onText, showControls, b
   const [turns, setTurns] = useState<'__keep__' | '0' | '1' | '2' | '3'>('__keep__');
   const [scale, setScale] = useState<number | undefined>();
   const [busy, setBusy] = useState(false);
+  const [askDeleteBatch, setAskDeleteBatch] = useState(false);
 
   const rows = sections.filter(FILTERS[filter]).filter((s) => `${s.name} ${s.note} ${s.original_name}`.toLowerCase().includes(text.trim().toLowerCase()));
   const selectedRows = sections.filter((s) => picked.has(s.id));
@@ -147,6 +148,22 @@ function SectionList({ sections, filter, onFilter, text, onText, showControls, b
     } catch (e) { fail(e); } finally { setBusy(false); }
   };
 
+  const deleteSelected = async () => {
+    if (!selectedRows.length || busy) return;
+    setBusy(true);
+    let n = 0;
+    try {
+      for (const s of selectedRows) {
+        await del(`/sections/${s.id}`);
+        n++;
+      }
+      if (n) ok(t('batch.deleted', { n }));
+      setAskDeleteBatch(false);
+      setPicked(new Set());
+      onReload?.();
+    } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+
   const runnableCount = selectedRows.filter((s) => s.stain === 'myelin' || s.stain === 'neun').length;
   return <>
     {showControls && <div className="filters"><input type="search" value={text} aria-label={t('list.search')} placeholder={t('list.search')} onChange={(e) => onText(e.target.value)} />
@@ -171,8 +188,10 @@ function SectionList({ sections, filter, onFilter, text, onText, showControls, b
       <div className="actions">
         <Button small kind="main" disabled={busy || !selectedRows.length || !!scaleErr || (stain === '__keep__' && turns === '__keep__' && scale === undefined)} onClick={() => void applyMeta()}>{t('batch.apply')}</Button>
         <Button small disabled={busy || !runnableCount} onClick={() => void runSelected()}>{t('batch.run', { n: runnableCount })}</Button>
+        <Button small kind="danger" disabled={busy || !selectedRows.length} onClick={() => setAskDeleteBatch(true)}>{t('batch.delete', { n: selectedRows.length })}</Button>
       </div>
     </div>}
+    {askDeleteBatch && <ConfirmDialog title={t('delete')} message={t('batch.deleteAsk', { n: selectedRows.length })} confirmLabel={t('delete')} danger busy={busy} onCancel={() => setAskDeleteBatch(false)} onConfirm={() => void deleteSelected()} />}
     {rows.length ? <Tiles rows={rows} selected={selecting ? picked : undefined} onToggle={selecting ? toggle : undefined} /> : <p className="empty">{t('list.nothing')}</p>}
   </>;
 }
@@ -200,7 +219,7 @@ export function ProjectPage() {
     const q = p.questions;
     const hasPendingQ = !!q?.has_questions && q.pending_questions > 0;
     const qPct = q && q.total_questions > 0 ? Math.round((100 * q.answered_questions) / q.total_questions) : 0;
-    return <Page wide title={p.name} trail={trail} actions={<>{can('researcher') && p.sections.length > 0 && <Button kind={hasPendingQ ? 'plain' : 'main'} onClick={() => setAdding(true)}>{t('section.upload')}</Button>}{p.sections.length > 0 && <Link className={hasPendingQ ? 'btn btn-main' : 'btn btn-plain'} to={`/projects/${p.id}/review`}>{hasPendingQ ? t('questions.openCount', { n: q.pending_questions }) : t('review.nav')}</Link>}<Button onClick={() => setSaving(true)}>{t('archive.exportShort')}</Button>{can('researcher') && <Button onClick={() => setDraft(meta(p))}>{t('project.edit')}</Button>}</>}>
+    return <Page wide title={p.name} trail={trail} actions={<>{can('researcher') && p.sections.length > 0 && <Button kind={hasPendingQ ? 'plain' : 'main'} onClick={() => setAdding(true)}>{t('section.upload')}</Button>}{p.sections.length > 0 && <Link className={hasPendingQ ? 'btn btn-main' : 'btn btn-plain'} to={`/projects/${p.id}/review`}>{hasPendingQ ? t('questions.openCount', { n: q.pending_questions }) : t('review.nav')}</Link>}<Button onClick={() => setSaving(true)}>{t('archive.exportShort')}</Button>{can('researcher') && <><Button onClick={() => setDraft(meta(p))}>{t('project.edit')}</Button><Button kind="danger" onClick={() => setAskDelete(true)}>{t('project.deleteBtn')}</Button></>}</>}>
       {saving && <ExportDialog project={p.id} name={p.name} onClose={() => setSaving(false)} />}
       {adding && <Upload project={p} onClose={() => setAdding(false)} onDone={state.reload} />}
       {q?.has_questions && <section className={hasPendingQ ? 'questions-banner' : 'questions-banner questions-banner-done'} aria-label={t('questions.title')}>
@@ -226,9 +245,9 @@ export function ProjectPage() {
         <Button onClick={() => setDraft(undefined)}>{t('cancel')}</Button>
         <Button kind="main" disabled={!draft.name.trim() || !!scaleProblem(draft.um_per_px, t)} onClick={() => put(`/projects/${p.id}`, draft).then(() => { ok(t('saved')); setDraft(undefined); state.reload(); }, fail)}>{t('save')}</Button></>}>
         <ProjectFields value={draft} onChange={setDraft} /></Dialog>}
-      {askDelete && <ConfirmDialog title={t('delete')} message={t('project.deleteAsk', { name: p.name })} confirmLabel={t('delete')} danger
+      {askDelete && <ConfirmDialog title={t('project.deleteBtn')} message={p.sections.length ? t('project.deleteAskCascade', { name: p.name, n: p.sections.length }) : t('project.deleteAsk', { name: p.name })} confirmLabel={t('delete')} danger
         onCancel={() => setAskDelete(false)}
-        onConfirm={() => { setAskDelete(false); void del(`/projects/${p.id}`).then(() => go('/projects'), fail); }} />}
+        onConfirm={() => { setAskDelete(false); void del(`/projects/${p.id}?cascade=true`).then(() => go('/projects'), fail); }} />}
     </Page>;
   }}</Loaded>;
 }

@@ -230,7 +230,7 @@ class Sections:
         return sorted(found, key=lambda d: d["created_at"], reverse=True)
 
     @synchronized
-    def add(self, upload: Path, filename: str, meta: Meta, author: str, move: bool = True, *, uid: str | None = None, resolve_project=None) -> dict:
+    def add(self, upload: Path, filename: str, meta: Meta, author: str, move: bool = True, *, uid: str | None = None, resolve_project=None, allow_duplicate_sha: bool = False) -> dict:
         suffix = Path(filename).suffix.lower()
         if suffix not in SUFFIXES:
             raise SectionError(f"формат {suffix or 'без расширения'} не поддерживается: нужен JPEG, PNG, TIFF или BMP")
@@ -242,9 +242,10 @@ class Sections:
         with open(upload, "rb") as f:
             while block := f.read(1 << 20):
                 h.update(block)
-        same = next((s for s in self.all() if s["sha256"] == h.hexdigest()), None)
-        if same:
-            raise SectionError(f"этот снимок уже загружен: «{same['name']}»", 409)
+        if not allow_duplicate_sha:
+            same = next((s for s in self.all() if s["sha256"] == h.hexdigest()), None)
+            if same:
+                raise SectionError(f"этот снимок уже загружен: «{same['name']}»", 409)
         read = io.tiff_scale(upload) if suffix in (".tif", ".tiff") and meta.um_per_px is None else None
         if read:
             meta = meta.model_copy(update={"um_per_px": round(read, 6)})
@@ -255,6 +256,11 @@ class Sections:
             reserved.add(key)
             if identity("section", key, json.loads(f.read_text(encoding="utf-8"))) == uid:
                 raise SectionError("срез в корзине: сначала восстановите его", 409)
+        for f in (self.ws / "state" / "trash").glob("*-project-*/sections/*/image/section.json"):
+            key = f.parents[1].name
+            reserved.add(key)
+            if identity("section", key, json.loads(f.read_text(encoding="utf-8"))) == uid:
+                raise SectionError("срез в корзине вместе с проектом: восстановите проект или очистите корзину", 409)
         if any(s["uid"] == uid for s in self.all()):
             raise SectionError("этот срез уже есть", 409)
         if resolve_project is not None:

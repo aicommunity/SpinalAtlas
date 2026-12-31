@@ -1,8 +1,10 @@
-"""Выгрузка проектов и правок атласа одним архивом и их загрузка."""
+"""Выгрузка проектов и правок атласа одним архивом, а также обычная и возобновляемая фоновая загрузка."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import shutil
 import tempfile
 import time
 import uuid
@@ -12,16 +14,36 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from ...core import summary
 from .. import archive
 from ..access import observer, researcher
 from ..archive_choices import MAX_CHOICES
+from ..atlas_edit import EditError
+from ..sections import SectionError
 from .series import _accepted
 
 router = APIRouter()
-STAGING_TTL_S = 1800  # временная копия архива после preview хранится 30 минут
+STAGING_TTL_S = 1800  # временная копия архива после preview / чанков хранится 30 минут
+UPLOAD_CHUNK_SIZE = 8 << 20  # 8 МиБ
+MAX_CHUNK_SIZE = 16 << 20  # 16 МиБ
+TASK_TTL_S = 1800
+
+
+class UploadStart(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=260)
+    size: int = Field(..., ge=1)
+    fingerprint: str = Field("", max_length=200)
+
+
+class RunUploadBody(BaseModel):
+    preview: bool = True
+    mode: Literal["merge", "copy"] = "merge"
+    copy_name: Optional[str] = Field(None, max_length=120)
+    resolutions: dict[str, Literal["current", "incoming"]] = Field(default_factory=dict)
+    inspect: Optional[str] = Field(None, pattern=r"^[a-f0-9]{64}$")
 
 
 def _staged_dir(ws: Path, *, create: bool = False) -> Path:
@@ -39,13 +61,17 @@ def _cleanup_staged(ws: Path, now: float | None = None) -> None:
     for meta in root.glob("*.json"):
         try:
             info = json.loads(meta.read_text(encoding="utf-8"))
-            expired = now - float(info.get("created_at") or 0) > STAGING_TTL_S
+            stamp = float(info.get("updated_at") or info.get("created_at") or 0)
+            expired = now - stamp > STAGING_TTL_S
         except (OSError, ValueError, TypeError):
             expired = True
         if expired:
+            stem = meta.stem
             meta.unlink(missing_ok=True)
-            meta.with_suffix(".zip").unlink(missing_ok=True)
-    for z in root.glob("*.zip"):
+            (root / f"{stem}.zip").unlink(missing_ok=True)
+            (root / f"{stem}.part").unlink(missing_ok=True)
+            shutil.rmtree(root / f"{stem}.unpacked", ignore_errors=True)
+    for z in (*root.glob("*.zip"), *root.glob("*.part")):
         if not z.with_suffix(".json").is_file():
             try:
                 if now - z.stat().st_mtime > STAGING_TTL_S:
@@ -60,6 +86,8 @@ def _resolve_staged(ws: Path, staging_id: str, username: str) -> tuple[Path, Pat
     _cleanup_staged(ws)
     root = _staged_dir(ws)
     z, meta = root / f"{staging_id}.zip", root / f"{staging_id}.json"
+    if not z.is_file():
+        z = root / f"{staging_id}.part"
     if not z.is_file() or not meta.is_file():
         raise HTTPException(404, "временная копия архива устарела, выберите файл заново")
     try:
@@ -69,6 +97,25 @@ def _resolve_staged(ws: Path, staging_id: str, username: str) -> tuple[Path, Pat
     if info.get("user") != username:
         raise HTTPException(403, "эта временная копия архива принадлежит другому пользователю")
     return z, meta
+
+
+def _tasks(st) -> dict[str, dict]:
+    if not hasattr(st, "archive_tasks"):
+        st.archive_tasks = {}
+    now = time.time()
+    stale = [k for k, v in st.archive_tasks.items() if v["state"] in ("done", "failed") and now - v["updated_at"] > TASK_TTL_S]
+    for k in stale:
+        st.archive_tasks.pop(k, None)
+    return st.archive_tasks
+
+
+def _task_view(t: dict) -> dict:
+    return {k: v for k, v in t.items() if k != "user"}
+
+
+def _validate_choices(choices: dict) -> None:
+    if not isinstance(choices, dict) or len(choices) > MAX_CHOICES or any(not re.fullmatch(r"[a-f0-9]{64}", k) or v not in ("current", "incoming") for k, v in choices.items()):
+        raise HTTPException(422, "укажите для каждой развилки current или incoming")
 
 
 async def _history(st, section: dict, all_runs: bool) -> list[dict]:
@@ -117,6 +164,8 @@ async def export(request: Request, project: list[str] = Query([], max_length=500
 @router.post("/archive", status_code=201)
 async def load(request: Request, file: Optional[UploadFile] = File(None), staging_id: Optional[str] = Form(None),
                preview: bool = False, resolutions: str = Form("{}", max_length=1 << 20),
+               mode: Literal["merge", "copy"] = Form("merge"),
+               copy_name: Optional[str] = Form(None, max_length=120),
                inspect: str | None = Query(None, pattern=r"^[a-f0-9]{64}$"),
                user: dict = Depends(researcher)):
     """Загружает архив. При preview возвращает staging_id, чтобы не передавать большой ZIP повторно."""
@@ -124,8 +173,7 @@ async def load(request: Request, file: Optional[UploadFile] = File(None), stagin
         choices = json.loads(resolutions)
     except (ValueError, RecursionError) as exc:
         raise HTTPException(422, "решения о версиях должны быть объектом JSON") from exc
-    if not isinstance(choices, dict) or len(choices) > MAX_CHOICES or any(not re.fullmatch(r"[a-f0-9]{64}", k) or v not in ("current", "incoming") for k, v in choices.items()):
-        raise HTTPException(422, "укажите для каждой развилки current или incoming")
+    _validate_choices(choices)
     if inspect and not preview:
         raise HTTPException(422, "сравнение версий доступно только при предварительном просмотре")
     if file is None and not staging_id:
@@ -135,12 +183,20 @@ async def load(request: Request, file: Optional[UploadFile] = File(None), stagin
     folder.mkdir(parents=True, exist_ok=True)
     if file is None and staging_id:
         staged_zip, staged_meta = _resolve_staged(st.workspace, staging_id, user["name"])
-        with tempfile.TemporaryDirectory(dir=folder) as work:
-            data = await run_in_threadpool(archive.unpack, staged_zip, Path(work))
-            out = await st.transfer.apply(data, user["name"], preview, choices, inspect)
+        unpacked_dir = _staged_dir(st.workspace) / f"{staging_id}.unpacked"
+        if (unpacked_dir / "index.json").is_file():
+            data = await run_in_threadpool(archive.Unpacked.from_staged, unpacked_dir)
+            out = await st.transfer.apply(data, user["name"], preview, choices, inspect, mode=mode, copy_name=copy_name)
+        else:
+            with tempfile.TemporaryDirectory(dir=folder) as work:
+                data = await run_in_threadpool(archive.unpack, staged_zip, Path(work))
+                out = await st.transfer.apply(data, user["name"], preview, choices, inspect, mode=mode, copy_name=copy_name)
         if not preview:
             staged_zip.unlink(missing_ok=True)
             staged_meta.unlink(missing_ok=True)
+            shutil.rmtree(unpacked_dir, ignore_errors=True)
+        elif isinstance(out, dict):
+            return {**out, "staging_id": staging_id}
         return out
     _cleanup_staged(st.workspace)
     tmp, size = folder / f"{uuid.uuid4().hex}.zip", 0
@@ -153,17 +209,224 @@ async def load(request: Request, file: Optional[UploadFile] = File(None), stagin
                 if size > limit:
                     raise HTTPException(413, f"архив больше {st.settings.max_archive_mb} МБ")
                 await run_in_threadpool(f.write, block)
-        with tempfile.TemporaryDirectory(dir=folder) as work:
-            data = await run_in_threadpool(archive.unpack, tmp, Path(work))
-            out = await st.transfer.apply(data, user["name"], preview, choices, inspect)
-        if preview and not inspect and isinstance(out, dict):
+        if preview and not inspect:
             sid = uuid.uuid4().hex
             sdir = _staged_dir(st.workspace, create=True)
+            unpacked_dir = sdir / f"{sid}.unpacked"
+            unpacked_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                data = await run_in_threadpool(archive.unpack, tmp, unpacked_dir)
+                await run_in_threadpool(data.save_index)
+                out = await st.transfer.apply(data, user["name"], True, choices, None, mode=mode, copy_name=copy_name)
+            except BaseException:
+                shutil.rmtree(unpacked_dir, ignore_errors=True)
+                raise
             tmp.replace(sdir / f"{sid}.zip")
-            (sdir / f"{sid}.json").write_text(json.dumps({"user": user["name"], "created_at": time.time()}), encoding="utf-8")
+            (sdir / f"{sid}.json").write_text(json.dumps({"user": user["name"], "created_at": time.time(), "updated_at": time.time()}), encoding="utf-8")
             staged_kept = True
             return {**out, "staging_id": sid}
+        with tempfile.TemporaryDirectory(dir=folder) as work:
+            data = await run_in_threadpool(archive.unpack, tmp, Path(work))
+            out = await st.transfer.apply(data, user["name"], preview, choices, inspect, mode=mode, copy_name=copy_name)
         return out
     finally:
         if not staged_kept:
             tmp.unlink(missing_ok=True)
+
+
+# --- Возобновляемая чанковая загрузка и фоновые задачи импорта ---
+
+@router.post("/archive/uploads", status_code=201)
+def start_upload(request: Request, body: UploadStart, user: dict = Depends(researcher)):
+    """Открывает или возобновляет сессию чанковой загрузки большого ZIP-архива."""
+    st = request.app.state
+    limit = st.settings.max_archive_mb << 20
+    if body.size > limit:
+        raise HTTPException(413, f"архив больше {st.settings.max_archive_mb} МБ")
+    _cleanup_staged(st.workspace)
+    sdir = _staged_dir(st.workspace, create=True)
+    if body.fingerprint:
+        for meta in sdir.glob("*.json"):
+            try:
+                info = json.loads(meta.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if info.get("user") == user["name"] and info.get("fingerprint") == body.fingerprint and info.get("size") == body.size:
+                part = sdir / f"{meta.stem}.part"
+                if part.is_file():
+                    offset = part.stat().st_size
+                    if 0 <= offset <= body.size:
+                        info["updated_at"] = time.time()
+                        meta.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+                        return {"upload_id": meta.stem, "offset": offset, "size": body.size, "chunk_size": UPLOAD_CHUNK_SIZE, "resumed": offset > 0, "complete": offset == body.size}
+    uid = uuid.uuid4().hex
+    (sdir / f"{uid}.part").touch()
+    meta_data = {"user": user["name"], "filename": body.filename, "size": body.size, "fingerprint": body.fingerprint,
+                 "created_at": time.time(), "updated_at": time.time()}
+    (sdir / f"{uid}.json").write_text(json.dumps(meta_data, ensure_ascii=False), encoding="utf-8")
+    return {"upload_id": uid, "offset": 0, "size": body.size, "chunk_size": UPLOAD_CHUNK_SIZE, "resumed": False, "complete": False}
+
+
+@router.patch("/archive/uploads/{upload_id}")
+async def append_upload(request: Request, upload_id: str, offset: int = Query(..., ge=0), user: dict = Depends(researcher)):
+    """Дописывает очередной чанк архива строго по смещению offset."""
+    st = request.app.state
+    part, meta = _resolve_staged(st.workspace, upload_id, user["name"])
+    info = json.loads(meta.read_text(encoding="utf-8"))
+    total = int(info.get("size") or 0)
+    chunk = await request.body()
+    if len(chunk) > MAX_CHUNK_SIZE:
+        raise HTTPException(413, "размер фрагмента превышает допустимый предел")
+
+    def write_chunk() -> int:
+        cur = part.stat().st_size
+        if offset != cur:
+            raise HTTPException(409, f"ожидалось смещение {cur}, получено {offset}")
+        if cur + len(chunk) > total:
+            raise HTTPException(413, "передано больше байт, чем указано в размере файла")
+        with open(part, "ab") as f:
+            f.write(chunk)
+        new_off = cur + len(chunk)
+        info["updated_at"] = time.time()
+        meta.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        return new_off
+
+    new_offset = await run_in_threadpool(write_chunk)
+    return {"upload_id": upload_id, "offset": new_offset, "size": total, "complete": new_offset == total}
+
+
+@router.delete("/archive/uploads/{upload_id}", status_code=204)
+def cancel_upload(request: Request, upload_id: str, user: dict = Depends(researcher)):
+    """Отменяет незавершённую загрузку и удаляет временные файлы."""
+    st = request.app.state
+    part, meta = _resolve_staged(st.workspace, upload_id, user["name"])
+    part.unlink(missing_ok=True)
+    meta.unlink(missing_ok=True)
+    shutil.rmtree(_staged_dir(st.workspace) / f"{upload_id}.unpacked", ignore_errors=True)
+
+
+@router.post("/archive/uploads/{upload_id}/run", status_code=202)
+async def run_upload(request: Request, upload_id: str, body: RunUploadBody, user: dict = Depends(researcher)):
+    """Запускает фоновую проверку (preview) или применение уже загруженного архива без повторной распаковки."""
+    st = request.app.state
+    _validate_choices(body.resolutions)
+    if body.inspect and not body.preview:
+        raise HTTPException(422, "сравнение версий доступно только при предварительном просмотре")
+    part, meta = _resolve_staged(st.workspace, upload_id, user["name"])
+    info = json.loads(meta.read_text(encoding="utf-8"))
+    total = int(info.get("size") or 0)
+    if part.stat().st_size != total:
+        raise HTTPException(409, f"файл загружен не полностью ({part.stat().st_size} из {total} байт)")
+
+    task_id = uuid.uuid4().hex
+    now = time.time()
+    task = {
+        "task_id": task_id,
+        "upload_id": upload_id,
+        "user": user["name"],
+        "filename": info.get("filename") or "archive.zip",
+        "preview": body.preview,
+        "mode": body.mode,
+        "copy_name": body.copy_name or "",
+        "state": "running",
+        "stage": "unpacking",
+        "files_done": 0,
+        "files_total": 0,
+        "bytes_done": 0,
+        "bytes_total": total,
+        "result": None,
+        "error": None,
+        "status_code": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    _tasks(st)[task_id] = task
+    sdir = _staged_dir(st.workspace, create=True)
+    unpacked_dir = sdir / f"{upload_id}.unpacked"
+
+    def on_progress(fd: int, ft: int, bd: int, bt: int) -> None:
+        task["files_done"] = fd
+        task["files_total"] = ft
+        task["bytes_done"] = bd
+        task["bytes_total"] = bt
+        task["updated_at"] = time.time()
+
+    async def worker() -> None:
+        try:
+            if (unpacked_dir / "index.json").is_file():
+                data = await run_in_threadpool(archive.Unpacked.from_staged, unpacked_dir)
+                task["files_done"] = task["files_total"] = len(data.files)
+            else:
+                shutil.rmtree(unpacked_dir, ignore_errors=True)
+                unpacked_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    data = await run_in_threadpool(archive.unpack, part, unpacked_dir, on_progress=on_progress)
+                    await run_in_threadpool(data.save_index)
+                except BaseException:
+                    shutil.rmtree(unpacked_dir, ignore_errors=True)
+                    raise
+            task["stage"] = "previewing" if body.preview else "applying"
+            task["updated_at"] = time.time()
+            out = await st.transfer.apply(data, user["name"], body.preview, body.resolutions, body.inspect, mode=body.mode, copy_name=body.copy_name)
+            if not body.preview:
+                part.unlink(missing_ok=True)
+                meta.unlink(missing_ok=True)
+                shutil.rmtree(unpacked_dir, ignore_errors=True)
+            else:
+                info["updated_at"] = time.time()
+                meta.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+                if isinstance(out, dict):
+                    out = {**out, "staging_id": upload_id, "upload_id": upload_id}
+            task["result"] = out
+            task["state"] = "done"
+            task["stage"] = "done"
+            task["updated_at"] = time.time()
+        except (SectionError, EditError) as exc:
+            task["state"] = "failed"
+            task["stage"] = "failed"
+            task["status_code"] = exc.status
+            task["error"] = exc.message
+            task["updated_at"] = time.time()
+        except HTTPException as exc:
+            task["state"] = "failed"
+            task["stage"] = "failed"
+            task["status_code"] = exc.status_code
+            task["error"] = str(exc.detail)
+            task["updated_at"] = time.time()
+        except Exception as exc:
+            task["state"] = "failed"
+            task["stage"] = "failed"
+            task["status_code"] = 500
+            task["error"] = str(exc)[:300]
+            task["updated_at"] = time.time()
+
+    asyncio.create_task(worker())
+    return _task_view(task)
+
+
+@router.get("/archive/tasks")
+def list_archive_tasks(request: Request, user: dict = Depends(researcher)):
+    """Список активных и недавних фоновых задач импорта текущего пользователя."""
+    mine = [_task_view(t) for t in _tasks(request.app.state).values() if t["user"] == user["name"]]
+    return sorted(mine, key=lambda x: x["created_at"], reverse=True)
+
+
+@router.get("/archive/tasks/{task_id}")
+def get_archive_task(request: Request, task_id: str, user: dict = Depends(researcher)):
+    t = _tasks(request.app.state).get(task_id)
+    if t is None:
+        raise HTTPException(404, "задача импорта не найдена")
+    if t["user"] != user["name"]:
+        raise HTTPException(403, "эта задача импорта принадлежит другому пользователю")
+    return _task_view(t)
+
+
+@router.delete("/archive/tasks/{task_id}", status_code=204)
+def dismiss_archive_task(request: Request, task_id: str, user: dict = Depends(researcher)):
+    tasks_map = _tasks(request.app.state)
+    t = tasks_map.get(task_id)
+    if t is None:
+        return
+    if t["user"] != user["name"]:
+        raise HTTPException(403, "эта задача импорта принадлежит другому пользователю")
+    tasks_map.pop(task_id, None)

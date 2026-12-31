@@ -25,12 +25,13 @@ from .projects import Projects
 from .sections import SectionError, Sections, write_json
 
 
-def _stage(st, data: archive.Unpacked, author: str, root: Path, preview: bool, resolutions: dict | None, inspect: str | None) -> tuple[dict, list[dict], dict]:
+def _stage(st, data: archive.Unpacked, author: str, root: Path, preview: bool, resolutions: dict | None, inspect: str | None, *, mode: str = "merge", copy_name: str | None = None) -> tuple[dict, list[dict], dict]:
     """Копируем только описания и правки. Исходные изображения и старые runs не дублируем."""
     ws = st.workspace
     root.mkdir(parents=True)
-    patterns = ["projects/*/project.json", "projects/*/series.json", "images/*/section.json",
-                "state/trash/*/project.json", "state/trash/*/image/section.json"]
+    patterns = ["projects/*/project.json", "projects/*/series.json", "projects/*/questions.json", "projects/*/history/questions-*.json",
+                "images/*/section.json", "state/trash/*/project.json", "state/trash/*/image/section.json",
+                "state/trash/*-project-*/sections/*/image/section.json"]
     if data.m["atlas"]:
         patterns += ["atlas_edits/*.json", "atlas_edits/regions/*.geojson", "atlas_edits/history/*.json"]
     for folder in (ws / "annotations").glob("*"):
@@ -49,7 +50,7 @@ def _stage(st, data: archive.Unpacked, author: str, root: Path, preview: bool, r
     sections = Sections(root)
     stage = SimpleNamespace(workspace=root, sections=sections, projects=Projects(root, sections),
                             atlas=AtlasEdits(root), existing=ws, known={})
-    report, rows = archive.place(stage, data, author, preview=preview, resolutions=resolutions, inspect=inspect)
+    report, rows = archive.place(stage, data, author, preview=preview, resolutions=resolutions, inspect=inspect, mode=mode, copy_name=copy_name)
     for src, dst in copied:
         if dst.read_bytes() == src.read_bytes():
             dst.unlink()
@@ -84,6 +85,8 @@ class Transfer:
         path = request.url.path.rstrip("/")
         if (not path.startswith("/api/v1/") or path == "/api/v1/health"
                 or path.startswith("/api/v1/remote/worker/")
+                or path.startswith("/api/v1/archive/uploads")
+                or path.startswith("/api/v1/archive/tasks")
                 or (request.method == "POST" and path == "/api/v1/archive")):
             return await call_next(request)
         try:
@@ -146,14 +149,14 @@ class Transfer:
                 if missing:
                     query["before"] = page[-1]["seq"]
 
-    async def apply(self, data: archive.Unpacked, author: str, preview: bool, resolutions: dict | None = None, inspect: str | None = None) -> dict:
+    async def apply(self, data: archive.Unpacked, author: str, preview: bool, resolutions: dict | None = None, inspect: str | None = None, *, mode: str = "merge", copy_name: str | None = None) -> dict:
         if preview:
             async with self._read():
                 token = uuid.uuid4().hex
                 root = self.folder / token
                 try:
                     try:
-                        report, _, known = await run_in_threadpool(_stage, self.st, data, author, root, True, resolutions, inspect)
+                        report, _, known = await run_in_threadpool(_stage, self.st, data, author, root, True, resolutions, inspect, mode=mode, copy_name=copy_name)
                         await self._check_known(known)
                     except (SectionError, EditError):
                         raise
@@ -170,7 +173,7 @@ class Transfer:
             root = self.folder / token
             try:
                 try:
-                    report, rows, known = await run_in_threadpool(_stage, self.st, data, author, root, False, resolutions, inspect)
+                    report, rows, known = await run_in_threadpool(_stage, self.st, data, author, root, False, resolutions, inspect, mode=mode, copy_name=copy_name)
                     await self._check_known(known)
                 except (SectionError, EditError):
                     raise

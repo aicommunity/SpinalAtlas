@@ -56,6 +56,34 @@ export const patch = <T,>(path: string, body: unknown) => call<T>('PATCH', path,
 export const del = <T = void,>(path: string) => call<T>('DELETE', path);
 export const url = (path: string) => `${base(path)}${path}`;
 
+export async function sendChunk<T>(path: string, chunk: Blob, signal?: AbortSignal): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${base(path)}${path}`, {
+      method: 'PATCH', signal, credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: chunk,
+    });
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e;
+    throw new ApiError(0, 'offline');
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 410 && TRAINING) onUnauthorized.forEach((f) => f());
+    if (res.status === 401 && !path.startsWith('/auth/')) onUnauthorized.forEach((f) => f());
+    throw new ApiError(res.status, explain((data as { detail?: unknown }).detail, res.statusText));
+  }
+  return (await res.json()) as T;
+}
+
+export interface ArchiveTask {
+  task_id: string; upload_id: string; filename: string; preview: boolean; mode: 'merge' | 'copy'; copy_name: string;
+  state: 'running' | 'done' | 'failed'; stage: string; files_done: number; files_total: number;
+  bytes_done: number; bytes_total: number; result: unknown; error: string | null; status_code: number | null;
+  created_at: number; updated_at: number;
+}
+
 export type Role = 'observer' | 'researcher' | 'admin';
 export interface User { name: string; role: Role; must_change: boolean }
 export interface Me { auth_required: boolean; user: User | null; roles: Record<Role, string> }

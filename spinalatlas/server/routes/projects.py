@@ -147,5 +147,5 @@ def update(request: Request, pid: str, meta: ProjectMeta):
 
 
 @router.delete("/projects/{pid}", dependencies=[Depends(researcher)], status_code=204)
-def delete(request: Request, pid: str):
-    request.app.state.projects.delete(pid)
+def delete(request: Request, pid: str, cascade: bool = Query(False)):
+    request.app.state.projects.delete(pid, cascade=cascade)

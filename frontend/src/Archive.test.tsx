@@ -99,3 +99,29 @@ it('использует staging_id из preview для inspect и финаль�
   expect(commitForm.get('staging_id')).toBe(sid);
   expect(commitForm.get('file')).toBeNull();
 });
+
+it('показывает точную причину 409 прямо в диалоге, ссылку в корзину и кнопку «Загрузить как новый проект»', async () => {
+  const request = vi.mocked(call);
+  request
+    .mockRejectedValueOnce(new ApiError(409, 'проект в корзине: сначала восстановите его'))
+    .mockResolvedValueOnce({ ...blank, mode: 'copy', projects: [{ id: 'p2', name: 'Тест (2)', state: 'new' }] });
+  openArchive();
+  await screen.findByText('проект в корзине: сначала восстановите его');
+  expect(screen.getByRole('link', { name: 'Открыть корзину' }).getAttribute('href')).toBe('/trash');
+  fireEvent.click(screen.getByRole('button', { name: 'Загрузить как новый проект' }));
+  await screen.findByText('Тест (2)');
+  expect((request.mock.calls[1][2] as FormData).get('mode')).toBe('copy');
+});
+
+it('при совпадении существующего проекта предлагает обновить его или загрузить как новый', async () => {
+  const request = vi.mocked(call);
+  request
+    .mockResolvedValueOnce({ ...blank, projects: [{ id: 'p1', name: 'Кошка 1', state: 'known' }] })
+    .mockResolvedValueOnce({ ...blank, mode: 'copy', projects: [{ id: 'p2', name: 'Кошка 1 (2)', state: 'new' }] });
+  openArchive();
+  await screen.findByText(/Как загрузить проект/);
+  expect(screen.getByRole('radio', { name: /Обновить существующий проект/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole('radio', { name: /Загрузить как новый отдельный проект/ }));
+  await screen.findByText('Кошка 1 (2)');
+  expect((request.mock.calls[1][2] as FormData).get('mode')).toBe('copy');
+});
