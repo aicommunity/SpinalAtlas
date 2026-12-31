@@ -42,6 +42,8 @@
     <Compile Include="Downloader.cs" />
     <Compile Include="Analysis.cs" />
     <Compile Include="GpuProbe.cs" />
+    <Compile Include="RuntimeCloner.cs" />
+    <Compile Include="IncrementalPlanner.cs" />
     <Compile Include="Engine.cs" />
     <Compile Include="WindowsShortcut.cs" />
     <Compile Include="InstallAttempt.cs" />

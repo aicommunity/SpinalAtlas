@@ -74,11 +74,18 @@ namespace SpinalAtlas.Setup
             Options = options;
             Log = new Log(options.LogFile);
             Payload = new Payload();
-            Log.Write("SpinalAtlas " + BuildVersion.Text + (Payload.IsFullCpu ? ", автономный установщик для процессора" : Payload.IsFull ? ", полный установщик" : Payload.ClientOnly ? ", установщик клиента" : ", сетевой установщик"));
+            string kindLabel = Payload.IsUpdateCpu ? ", автономное обновление для процессора"
+                : Payload.IsUpdateCuda ? ", автономное обновление для NVIDIA GPU (CUDA)"
+                : Payload.IsFullCpu ? ", автономный установщик для процессора"
+                : Payload.IsFull ? ", полный установщик"
+                : Payload.ClientOnly ? ", установщик клиента"
+                : ", сетевой установщик";
+            Log.Write("SpinalAtlas " + BuildVersion.Text + kindLabel);
         }
 
-        public bool IsLite { get { return !Payload.IsFull; } }
+        public bool IsLite { get { return !Payload.IsFull && !Payload.IsUpdate; } }
         public bool IsClient { get { return Payload.ClientOnly; } }
+        public bool IsUpdate { get { return Payload.IsUpdate; } }
 
         public SystemReport Analyze(CancellationToken cancel = default(CancellationToken))
         {
@@ -92,7 +99,8 @@ namespace SpinalAtlas.Setup
         {
             if (Options.Compute != "auto") return Options.Compute;
             if (Payload.ClientOnly) return "client";
-            if (Payload.IsFullCpu) return "cpu";
+            if (Payload.IsFullCpu || Payload.IsUpdateCpu) return "cpu";
+            if (Payload.IsUpdateCuda) return "cuda";
             return !string.IsNullOrEmpty(existing) && Payload.HasProfile(existing) ? existing : Report.RecommendedCompute;
         }
 
@@ -121,7 +129,13 @@ namespace SpinalAtlas.Setup
                 Quiet = Options.Quiet,
             };
             if (!Payload.HasProfile(plan.ComputeProfile))
-            { error = Payload.IsFullCpu ? "Комплект Full CPU содержит только версию для процессора." : "Этот установщик содержит только клиент и курс. Для всей системы нужен установщик lite или full."; return null; }
+            {
+                error = Payload.IsUpdateCpu ? "Пакет обновления CPU подходит только для установки с профилем процессора (cpu)."
+                    : Payload.IsUpdateCuda ? "Пакет обновления CUDA подходит только для установки с профилем видеокарты NVIDIA (cuda)."
+                    : Payload.IsFullCpu ? "Комплект Full CPU содержит только версию для процессора."
+                    : "Этот установщик содержит только клиент и курс. Для всей системы нужен установщик lite или full.";
+                return null;
+            }
             if (plan.ComputeProfile == "cuda" && !Report.CudaSupported)
             { error = Report.CudaReason; return null; }
             if (requestedMode == "existing")
@@ -144,6 +158,29 @@ namespace SpinalAtlas.Setup
         {
             if (!Payload.HasProfile(plan.ComputeProfile))
                 return "В этом комплекте нет профиля " + plan.ComputeProfile + ". Выберите другой установщик.";
+            if (Payload.IsUpdate)
+            {
+                if (Options.Action == "uninstall") return null;
+                if (Options.Action == "repair")
+                    return "Пакет обновления не поддерживает полную переустановку (repair). Используйте полный (Full) или сетевой (Lite) установщик.";
+                if (Options.Action == "modify")
+                    return "Пакет обновления сохраняет текущий профиль и режим Python. Для изменения параметров используйте полный (Full) или сетевой (Lite) установщик.";
+                if (Options.Action != "install")
+                    return "Неизвестное действие установщика: " + Options.Action;
+                if (Report == null || Report.Existing == null)
+                    return "Не найдена установленная версия SpinalAtlas. Этот пакет предназначен только для обновления существующей установки ("
+                        + (Payload.UpdateBase != null ? "с " + Payload.UpdateBase.FromLabel + " " : "") + "до " + Payload.Version
+                        + "). Для новой установки используйте полный (Full) или сетевой (Lite) установщик.";
+                if (!Engine.SameDirectory(plan.ProgramDir, Report.ExistingDir))
+                    return "Пакет обновления можно применить только к существующей папке установки: " + Report.ExistingDir;
+                if (!string.Equals(plan.ComputeProfile, Report.Existing.ComputeProfile, StringComparison.OrdinalIgnoreCase))
+                    return "Этот пакет обновления собран для профиля " + (Payload.IsUpdateCuda ? "cuda" : "cpu")
+                        + ", а установлена версия с профилем " + Report.Existing.ComputeProfile + ".";
+                bool existingOwnPython = string.Equals(Report.Existing.Mode, "own", StringComparison.OrdinalIgnoreCase);
+                if (plan.OwnPython != existingOwnPython)
+                    return "Пакет обновления сохраняет текущий режим Python (" + Report.Existing.Mode + ").";
+                return null;
+            }
             if (Options.Action == "install" || Options.Action == "uninstall") return null;
             if (Options.Action != "repair" && Options.Action != "modify")
                 return "Неизвестное действие установщика: " + Options.Action;
@@ -217,10 +254,17 @@ namespace SpinalAtlas.Setup
                     (existing != null && (existing.RuntimeId != expected.RuntimeId || existing.AllUsers != expected.AllUsers)))
                     throw new IOException("Состояние установки изменилось. Запустите мастер повторно, чтобы проверить параметры.");
                 bool needsRedist = !Engine.HasVCRedist(Log.Write);
-                var selected = Payload.ArtifactsFor(plan.ComputeProfile)
+                var incremental = IncrementalPlanner.Evaluate(Payload, plan, existing, Options.Action, needsRedist, Log.Write, cancel);
+                Log.Write("Стратегия установки: " + incremental.Strategy + " — " + incremental.Reason);
+                if (Payload.IsUpdate && !incremental.IsIncremental)
+                    throw new InvalidOperationException(incremental.Reason);
+                var fullSelected = Payload.ArtifactsFor(plan.ComputeProfile)
                     .Where(a => plan.OwnPython || a.Kind != "python")
                     .Where(a => needsRedist || a.Kind != "prerequisite").ToList();
-                long required = RequiredBytes(plan.ComputeProfile, selected.Sum(a => a.Size));
+                var selected = incremental.IsIncremental ? incremental.NeededArtifacts : fullSelected;
+                long required = incremental.IsIncremental
+                    ? RequiredIncrementalBytes(incremental.DeltaBytes)
+                    : RequiredBytes(plan.ComputeProfile, fullSelected.Sum(a => a.Size));
                 long available = AvailableBytes(dir);
                 if (available < required)
                     throw new InsufficientSpaceException("Недостаточно места на " + Path.GetPathRoot(dir)
@@ -235,7 +279,8 @@ namespace SpinalAtlas.Setup
                     Report.LongPaths = LongPathPolicy.Probe(attempt.Work);
                     Log.Write("Длинные пути Windows: " + Report.LongPaths.Detail);
                     LongPathPolicy.EnsureSupportedForInstall(dir, Payload.MaxWheelMemberPathChars(plan.ComputeProfile), Report.LongPaths);
-                    var source = new ArtifactSource(Payload, Options.Mirror, Options.Source, Log.Write, attempt.Cache);
+                    var source = new ArtifactSource(Payload, Options.Mirror, Options.Source, Log.Write, attempt.Cache,
+                        existing == null ? null : existing.RuntimeDir);
                     int percent = 0;
                     source.Status = text => progress?.Invoke(percent, text);
                     Log.Write("Проверяю " + selected.Count + " файлов до переключения установки (" + plan.ComputeProfile + ").");
@@ -251,7 +296,39 @@ namespace SpinalAtlas.Setup
                         percent = 20 + value * 80 / 100;
                         progress?.Invoke(percent, text);
                     };
-                    Installed = engine.Run(plan, existing, attempt, cancel);
+                    if (!Payload.IsUpdate && incremental.IsIncremental)
+                    {
+                        try
+                        {
+                            Installed = engine.Run(plan, existing, attempt, incremental, cancel);
+                        }
+                        catch (Exception incErr) when (!(incErr is OperationCanceledException) && !(incErr is InsufficientSpaceException))
+                        {
+                            Log.Write("Инкрементальное обновление не завершилось (" + incErr.Message + "). Переключаюсь на полную чистую установку.");
+                            InstallSwitch.Recover(dir, plan.StartMenuOverride, plan.ArpKeyName);
+                            string stagedRuntime = Path.Combine(dir, "r", attempt.Id);
+                            if (Directory.Exists(stagedRuntime)) Engine.DeleteTreeWithoutFollowingLinks(stagedRuntime, cancel);
+                            string stagedDocs = Path.Combine(dir, ".docs-" + attempt.Id);
+                            if (Directory.Exists(stagedDocs)) Engine.DeleteTreeWithoutFollowingLinks(stagedDocs, cancel);
+                            long fullRequired = RequiredBytes(plan.ComputeProfile, fullSelected.Sum(a => a.Size));
+                            long fullAvailable = AvailableBytes(dir);
+                            if (fullAvailable < fullRequired)
+                                throw new InsufficientSpaceException("Инкрементальное обновление не удалось, а для полной установки недостаточно места на "
+                                    + Path.GetPathRoot(dir) + " (нужно " + FormatBytes(fullRequired) + ", свободно " + FormatBytes(fullAvailable) + ").");
+                            Log.Write("Проверяю полный комплект (" + fullSelected.Count + " файлов) для чистой установки.");
+                            source.Preflight(fullSelected, MapProgress((value, title) =>
+                            {
+                                percent = value;
+                                progress?.Invoke(value, title);
+                            }, 0, 20, "Получение комплекта"), cancel);
+                            cancel.ThrowIfCancellationRequested();
+                            Installed = engine.Run(plan, existing, attempt, new IncrementalPlan(), cancel);
+                        }
+                    }
+                    else
+                    {
+                        Installed = engine.Run(plan, existing, attempt, incremental, cancel);
+                    }
                     attempt.Finish(Installed, CancellationToken.None);
                     Log.CopyTo(Path.Combine(dir, "install.log"));
                     return Installed;
@@ -281,6 +358,11 @@ namespace SpinalAtlas.Setup
         public long RequiredBytes(string profile, long downloadBytes)
         {
             return 2 * downloadBytes + Json.Long(Payload.Profile(profile), "installed_bytes_estimate") + 512L * 1024 * 1024;
+        }
+
+        public long RequiredIncrementalBytes(long deltaBytes)
+        {
+            return 2 * deltaBytes + 512L * 1024 * 1024;
         }
 
         static long AvailableBytes(string path)

@@ -1,7 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.IO.Compression;
 using System.IO;
+using System.IO.Compression;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -86,6 +87,47 @@ namespace SpinalAtlas.Setup
         }
     }
 
+    internal sealed class UpdateBaseInfo
+    {
+        public readonly List<string> FromVersions = new List<string>();
+        public string PythonVersion = "";
+        public readonly Dictionary<string, List<string>> BaseLocks = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        public readonly List<Artifact> ReusedArtifacts = new List<Artifact>();
+
+        public string FromLabel { get { return FromVersions.Count > 0 ? string.Join(", ", FromVersions) : "предыдущей версии"; } }
+
+        public bool AllowsBaseLock(string profile, string sha256)
+        {
+            List<string> list;
+            return BaseLocks.TryGetValue(profile, out list) &&
+                list.Any(h => string.Equals(h, sha256, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static UpdateBaseInfo From(IDictionary<string, object> value)
+        {
+            if (value == null) return null;
+            var info = new UpdateBaseInfo { PythonVersion = Json.Str(value, "python_version") };
+            info.FromVersions.AddRange(Json.Strings(value, "from_versions"));
+            var profiles = Json.Obj(value, "profiles");
+            if (profiles != null)
+            {
+                foreach (var kv in profiles)
+                {
+                    var spec = kv.Value as IDictionary<string, object>;
+                    if (spec == null) continue;
+                    var hashes = Json.Strings(spec, "base_lock_sha256s");
+                    string single = Json.Str(spec, "base_lock_sha256");
+                    if (!string.IsNullOrWhiteSpace(single) && !hashes.Contains(single, StringComparer.OrdinalIgnoreCase))
+                        hashes.Add(single);
+                    info.BaseLocks[kv.Key] = hashes;
+                }
+            }
+            foreach (var item in Json.List(value, "reused_artifacts"))
+                info.ReusedArtifacts.Add(Artifact.From(item));
+            return info;
+        }
+    }
+
     /// <summary>Embedded manifest and small Lite fallback payload; large files remain network or Full parts.</summary>
     internal sealed class Payload : IDisposable
     {
@@ -100,9 +142,13 @@ namespace SpinalAtlas.Setup
         public readonly string ReleasePage;
         public readonly string MirrorBase;
         public readonly string SetupDirectory;
+        public readonly UpdateBaseInfo UpdateBase;
 
         public bool IsFullCpu { get { return DistributionType == "full-cpu"; } }
         public bool IsFull { get { return DistributionType == "full" || IsFullCpu; } }
+        public bool IsUpdateCpu { get { return DistributionType == "update-cpu"; } }
+        public bool IsUpdateCuda { get { return DistributionType == "update-cuda"; } }
+        public bool IsUpdate { get { return IsUpdateCpu || IsUpdateCuda; } }
 
         public Payload()
         {
@@ -126,10 +172,15 @@ namespace SpinalAtlas.Setup
             var release = Json.Obj(manifest, "release");
             ReleasePage = Json.Str(release, "page");
             MirrorBase = Json.Str(release, "mirror_base");
-            if (!IsFull && DistributionType != "lite" && DistributionType != "client")
+            UpdateBase = UpdateBaseInfo.From(Json.Obj(manifest, "update_base"));
+            if (!IsFull && !IsUpdate && DistributionType != "lite" && DistributionType != "client")
                 throw new InvalidDataException("В манифесте указана неизвестная разновидность установщика.");
             if (IsFullCpu && (!HasProfile("cpu") || Json.Obj(manifest, "profiles").Count != 1))
                 throw new InvalidDataException("Комплект Full CPU должен содержать только профиль cpu.");
+            if (IsUpdateCpu && (!HasProfile("cpu") || Json.Obj(manifest, "profiles").Count != 1 || UpdateBase == null))
+                throw new InvalidDataException("Комплект обновления CPU должен содержать профиль cpu и описание базовой версии.");
+            if (IsUpdateCuda && (!HasProfile("cuda") || Json.Obj(manifest, "profiles").Count != 1 || UpdateBase == null))
+                throw new InvalidDataException("Комплект обновления CUDA должен содержать профиль cuda и описание базовой версии.");
             if (string.IsNullOrWhiteSpace(Version) || PythonAbi != "cp313" || Architecture != "win-x64")
                 throw new InvalidDataException("Манифест не соответствует Windows x64 CPython 3.13.");
             foreach (var item in Json.List(manifest, "artifacts"))

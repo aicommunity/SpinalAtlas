@@ -21,7 +21,9 @@ spinalatlas section add срез.png --name "Опыт 12" --project koshka-12 --
 spinalatlas section list --project koshka-12
 spinalatlas project export koshka-12 --out koshka.zip   # для другой установки
 spinalatlas project import koshka.zip --preview
-spinalatlas project import koshka.zip
+spinalatlas project import koshka.zip                   # обновить существующий или создать
+spinalatlas project import koshka.zip --as-new          # импортировать как отдельный новый проект
+spinalatlas project delete koshka-12 --cascade          # перенести проект со срезами и расчётами в корзину
 spinalatlas section process opyt-12 --pipeline myelin --level-from L3 --level-to L6 --age adult --contour checked --wait
 spinalatlas section conclusion opyt-12 --job НОМЕР --level L4 --note "проверено"
 spinalatlas section conclusion opyt-12 --revoke
@@ -37,6 +39,7 @@ spinalatlas animals --metric density --stain myelin
 spinalatlas sources list
 spinalatlas trash list
 spinalatlas trash restore НОМЕР_В_КОРЗИНЕ
+spinalatlas trash purge --yes                           # безвозвратно очистить корзину (или указать НОМЕР_В_КОРЗИНЕ)
 spinalatlas worker-token list
 spinalatlas worker-token add gpu-lab
 spinalatlas worker-token revoke НОМЕР_ТОКЕНА
