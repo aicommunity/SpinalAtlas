@@ -30,7 +30,7 @@ function Editor({ section }: { section: Section }) {
   const height = section.quarter_turns % 2 ? section.width : section.height;
   const click = (p: Pointer) => setEnds((e) => (e.length === 1 ? [e[0], p.at] : [p.at]));
   const save = () => { const { name, project, stain, segment, quarter_turns, note } = section; return put(`/sections/${section.id}`, { name, project, stain, segment, quarter_turns, note, um_per_px: Number(scale.toPrecision(5)) } satisfies SectionMeta).then(() => { ok(t('saved')); go(`/sections/${section.id}`); }, fail); };
-  return <Page work title={t('scale.title')} trail={trail} actions={<Button kind="main" disabled={!scale} onClick={() => void save()}>{t('save')}</Button>}>
+  return <Page work fit title={t('scale.title')} trail={trail} actions={<Button kind="main" disabled={!scale} onClick={() => void save()}>{t('save')}</Button>}>
     <Workspace canvas={<Canvas width={width} height={height}
       image={overviewImageUrl(section.id, width, height, section.quarter_turns, 6000)}
       tiles={{ sectionId: section.id, turns: section.quarter_turns }}

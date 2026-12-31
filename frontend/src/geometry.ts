@@ -104,11 +104,114 @@ function segCross(a: XY, b: XY, c: XY, d: XY): XY | null {
   return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
 }
 
-function dedupeRing(ring: XY[]): XY[] {
+export function dedupeRing(ring: XY[]): XY[] {
   const out: XY[] = [];
   for (const p of ring) if (!out.length || dist(out[out.length - 1], p) > 1e-4) out.push(p);
   while (out.length > 1 && dist(out[0], out[out.length - 1]) <= 1e-4) out.pop();
   return out;
+}
+
+function dedupeOpen(points: XY[]): XY[] {
+  const out: XY[] = [];
+  for (const p of points) if (!out.length || dist(out[out.length - 1], p) > 1e-4) out.push(p);
+  return out;
+}
+
+/** Заменяет участок замкнутого контура между началом и концом штриха, если оба конца легли рядом с контуром. */
+export function spliceClosedContour(ring: XY[], stroke: XY[], maxSnapDist: number): XY[] | null {
+  if (ring.length < 3 || stroke.length < 2) return null;
+  const n = ring.length;
+  const cum: number[] = [0];
+  for (let i = 0; i < n; i++) cum.push(cum[i] + dist(ring[i], ring[(i + 1) % n]));
+  const perim = cum[n];
+  if (perim <= 1e-4) return null;
+
+  const closedPts = [...ring, ring[0]];
+  const a = nearest(closedPts, stroke[0]);
+  const b = nearest(closedPts, stroke[stroke.length - 1]);
+  if (a.d > maxSnapDist || b.d > maxSnapDist) return null;
+
+  const sA = Math.min(perim, cum[a.i] + dist(ring[a.i], a.at));
+  const sB = Math.min(perim, cum[b.i] + dist(ring[b.i], b.at));
+  const diff = Math.abs(sA - sB);
+  const minArc = Math.min(diff, perim - diff);
+  if (minArc < Math.max(4, maxSnapDist * 0.4)) return null;
+
+  const forward = sA <= sB;
+  const i1 = forward ? a.i : b.i;
+  const i2 = forward ? b.i : a.i;
+  const at1 = forward ? a.at : b.at;
+  const at2 = forward ? b.at : a.at;
+  const s1 = forward ? sA : sB;
+  const s2 = forward ? sB : sA;
+  const oriented = forward ? stroke.slice() : stroke.slice().reverse();
+  const patch = dedupeOpen([at1, ...oriented, at2]);
+
+  const fwdLen = s2 - s1;
+  const wrapLen = perim - fwdLen;
+  const keptWrap = [...ring.slice(i2 + 1), ...ring.slice(0, i1 + 1)];
+  const keptFwd = i1 < i2 ? ring.slice(i1 + 1, i2 + 1) : [];
+  const candWrap = [...patch, ...keptWrap];
+  const candFwd = [...patch.slice().reverse(), ...keptFwd];
+
+  let replaceFwd = fwdLen <= wrapLen;
+  if (Math.abs(fwdLen - wrapLen) < perim * 0.15) {
+    const mid = patch[Math.floor(patch.length / 2)];
+    const fwdPoly = dedupeOpen([at1, ...keptFwd, at2]);
+    const wrapPoly = dedupeOpen([at2, ...keptWrap, at1]);
+    const dFwd = fwdPoly.length >= 2 ? nearest(fwdPoly, mid).d : Infinity;
+    const dWrap = wrapPoly.length >= 2 ? nearest(wrapPoly, mid).d : Infinity;
+    replaceFwd = dFwd <= dWrap;
+  }
+
+  const clean = trimClosingLoop(dedupeRing(replaceFwd ? candWrap : candFwd));
+  return clean.length >= 3 ? clean : null;
+}
+
+/** Дописывает свободный штрих к незамкнутому контуру по частям и автоматически замыкает его при возврате к началу. */
+export function appendOpenStroke(existing: XY[], stroke: XY[], snapDist: number): { ring: XY[]; closed: boolean } {
+  const clean = dedupeOpen(stroke);
+  if (!clean.length) return { ring: existing.slice(), closed: false };
+  if (!existing.length) {
+    if (clean.length >= 3 && dist(clean[0], clean[clean.length - 1]) <= snapDist && strokeLength(clean) > snapDist * 2.5) {
+      const closedRing = trimClosingLoop(clean);
+      if (closedRing.length >= 3) return { ring: closedRing, closed: true };
+    }
+    return { ring: clean, closed: false };
+  }
+
+  const head = existing[0];
+  const tail = existing[existing.length - 1];
+  const s0 = clean[0];
+  const s1 = clean[clean.length - 1];
+
+  if (dist(s0, head) <= snapDist && dist(s0, head) < dist(s0, tail)) {
+    const merged = dedupeOpen([...clean.slice().reverse(), ...existing]);
+    if (merged.length >= 3 && dist(s1, tail) <= snapDist && strokeLength(merged) > snapDist * 2.5) {
+      const closedRing = trimClosingLoop(merged);
+      if (closedRing.length >= 3) return { ring: closedRing, closed: true };
+    }
+    return { ring: merged, closed: false };
+  }
+
+  let base = existing;
+  if (existing.length >= 2) {
+    const cum: number[] = [0];
+    for (let i = 0; i + 1 < existing.length; i++) cum.push(cum[i] + dist(existing[i], existing[i + 1]));
+    const total = cum[cum.length - 1];
+    const near = nearest(existing, s0);
+    if (total > 0 && near.d <= snapDist) {
+      const pos = cum[near.i] + dist(existing[near.i], near.at);
+      if (pos >= total * 0.7) base = [...existing.slice(0, near.i + 1), near.at];
+    }
+  }
+
+  const merged = dedupeOpen([...base, ...clean]);
+  if (merged.length >= 3 && dist(s1, head) <= snapDist && strokeLength(merged) > snapDist * 2.5) {
+    const closedRing = trimClosingLoop(merged);
+    if (closedRing.length >= 3) return { ring: closedRing, closed: true };
+  }
+  return { ring: merged, closed: false };
 }
 
 /** Срезает мелкий перехлёст («хвостик» или петлю < 15 % площади), часто возникающий при замыкании свободной обводки. */

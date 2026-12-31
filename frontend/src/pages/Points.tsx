@@ -184,7 +184,7 @@ function Editor({ kind, section, saved, revision: first, found, onReverted }: { 
   const n = points.filter((p) => p.sure).length;
   useProject(section.project, section.project_name);
   const trail = [...useProjectTrail(section.project, section.project_name), [section.name, `/sections/${section.id}`] as [string, string]];
-  return <Page work title={t(control ? 'control.title' : 'points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>{edit && <Button kind="main" disabled={busy || !h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
+  return <Page work fit title={t(control ? 'control.title' : 'points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>{edit && <Button kind="main" disabled={busy || !h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <Workspace canvas={
       <Canvas width={size.width} height={size.height}
         image={overviewImageUrl(section.id, size.width, size.height, turns, 6000)}

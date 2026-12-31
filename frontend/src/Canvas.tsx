@@ -21,10 +21,16 @@ interface Props {
   onClick?: (p: Pointer) => void; onDouble?: (p: Pointer) => void; focus?: { x: number; y: number; w: number; h: number };
   /** Насколько виден сам снимок: 1 — полностью, 0 — только разметка. */
   photo?: number;
+  /** Яркость и контраст снимка в процентах (по умолчанию 100). */
+  brightness?: number;
+  contrast?: number;
+  /** Режим «руки» (перемещение снимка левой кнопкой мыши вместо инструмента). */
+  pan?: boolean;
+  onPanChange?: (next: boolean) => void;
 }
 
 /** Снимок с масштабом и перемещением; поверх него в тех же координатах рисуется разметка. */
-export function Canvas({ width, height, image, tiles, children, overlay, cursor, onDown, onMove, onUp, onCancel, onClick, onDouble, focus, photo = 1 }: Props) {
+export function Canvas({ width, height, image, tiles, children, overlay, cursor, onDown, onMove, onUp, onCancel, onClick, onDouble, focus, photo = 1, brightness = 100, contrast = 100, pan, onPanChange }: Props) {
   const t = useT();
   const ref = useRef<SVGSVGElement>(null);
   const layerRef = useRef<HTMLCanvasElement>(null);
@@ -32,6 +38,11 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
   const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
   const [tileInfo, setTileInfo] = useState<TileInfo | null>(null);
   const [panKey, setPanKey] = useState(false);
+  const [panToggle, setPanToggle] = useState(false);
+  const [panning, setPanning] = useState(false);
+  const interactive = !!(onDown || onClick);
+  const panMode = pan ?? panToggle;
+  const setPanMode = (next: boolean) => { if (onPanChange) onPanChange(next); else setPanToggle(next); };
   const now = useRef(view); now.current = view;
   const space = useRef(false);
   const { fail } = useNotice();
@@ -90,14 +101,20 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || e.repeat || (e.target as HTMLElement)?.closest('input,select,textarea,button,a,dialog')) return;
-      e.preventDefault(); space.current = true; setPanKey(true);
+      if ((e.target as HTMLElement)?.closest('input,select,textarea,button,a,dialog')) return;
+      if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault(); space.current = true; setPanKey(true);
+      } else if (interactive && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyH') {
+        e.preventDefault();
+        if (onPanChange) onPanChange(!(pan ?? false));
+        else setPanToggle((v) => !v);
+      }
     };
     const up = (e: KeyboardEvent) => { if (e.code === 'Space') { space.current = false; setPanKey(false); } };
-    const blur = () => { space.current = false; setPanKey(false); };
+    const blur = () => { space.current = false; setPanKey(false); setPanning(false); };
     addEventListener('keydown', down); addEventListener('keyup', up); addEventListener('blur', blur);
     return () => { removeEventListener('keydown', down); removeEventListener('keyup', up); removeEventListener('blur', blur); };
-  }, []);
+  }, [interactive, pan, onPanChange]);
 
   useEffect(() => {
     setTileInfo(null);
@@ -129,15 +146,21 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
     }
   };
 
+  const imgFilter = brightness !== 100 || contrast !== 100 ? `brightness(${brightness}%) contrast(${contrast}%)` : undefined;
+  const activeCursor = panning ? 'grabbing' : (panKey || panMode) ? 'grab' : cursor ?? 'grab';
+
   return <div className="canvas">
-    <svg ref={ref} style={{ cursor: panKey ? 'grab' : cursor ?? 'grab' }} tabIndex={0} role="application" onKeyDown={onKeyDown}
+    <svg ref={ref} style={{ cursor: activeCursor }} tabIndex={0} role="application" onKeyDown={onKeyDown}
+      onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
-        if (e.button === 2 || e.isPrimary === false) return;
-        if (e.button === 1) e.preventDefault();
+        if (e.isPrimary === false) return;
+        if (e.button === 1 || e.button === 2) e.preventDefault();
+        if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
         ref.current!.setPointerCapture?.(e.pointerId); ref.current!.focus({ preventScroll: true });
-        const panLock = space.current || e.button === 1;
+        const panLock = space.current || panMode || e.button === 1 || e.button === 2;
         const tool = !panLock && e.button === 0 && (onDown?.(pointer(e)) ?? false);
         press.current = { start: local(e), view: now.current, mode: tool ? 'tool' : 'pan', moved: false, pointerId: e.pointerId, panLock };
+        if (!tool) setPanning(true);
       }}
       onPointerMove={(e) => {
         const p = press.current, at = local(e);
@@ -152,6 +175,7 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
         const p = press.current;
         if (!p || p.pointerId !== e.pointerId) return;
         press.current = null;
+        setPanning(false);
         if (p.mode === 'tool') onUp?.(pointer(e));
         if (!p.moved && !p.panLock && e.button === 0) onClick?.(pointer(e));
       }}
@@ -159,16 +183,17 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
         const p = press.current;
         if (!p || p.pointerId !== e.pointerId) return;
         press.current = null;
+        setPanning(false);
         if (p.mode === 'tool') { if (onCancel) onCancel(); else onUp?.(pointer(e)); }
       }}
-      onDoubleClick={(e) => onDouble?.(pointer(e as unknown as RPointer<SVGSVGElement>))}>
+      onDoubleClick={(e) => { if (!panMode) onDouble?.(pointer(e as unknown as RPointer<SVGSVGElement>)); }}>
       <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
-        <image href={image} width={width} height={height} preserveAspectRatio="none" opacity={photo} style={{ imageRendering: view.k > 3 ? 'pixelated' : 'auto' }} />
+        <image href={image} width={width} height={height} preserveAspectRatio="none" opacity={photo} style={{ imageRendering: view.k > 3 ? 'pixelated' : 'auto', filter: imgFilter }} />
         {tiles && tileInfo && shownTiles.map((q) => (
           <image key={`${q.z}/${q.x}/${q.y}`}
             href={url(`/sections/${tiles.sectionId}/tiles/${q.z}/${q.x}/${q.y}.jpg?turns=${tiles.turns}&v=${tileInfo.sha}`)}
             x={q.dx} y={q.dy} width={q.dw} height={q.dh} preserveAspectRatio="none" opacity={photo}
-            style={{ imageRendering: view.k > 3 ? 'pixelated' : 'auto' }} />
+            style={{ imageRendering: view.k > 3 ? 'pixelated' : 'auto', filter: imgFilter }} />
         ))}
         {children?.(view)}
       </g>
@@ -178,6 +203,7 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
       <Button small onClick={() => by(1.4)} aria-label={t('tool.zoomIn')} title={t('tool.zoomIn')}>+</Button>
       <Button small onClick={() => by(1 / 1.4)} aria-label={t('tool.zoomOut')} title={t('tool.zoomOut')}>−</Button>
       <Button small onClick={show}>{t('tool.fit')}</Button>
+      {interactive && <Button small kind={panMode ? 'main' : 'plain'} aria-pressed={panMode} title={t('tool.panHint')} onClick={() => setPanMode(!panMode)}>{t('tool.pan')}</Button>}
       {panel && <Button small aria-expanded={panel.open} onClick={panel.toggle}>{t(panel.open ? 'panel.hide' : 'panel.show')}</Button>}
       {!ALONE && <Button small title={t('window.hint')} onClick={() => { if (draft.dirty) fail(new Error(t('window.save'))); else if (!openAlone(href)) fail(new Error(t('window.blocked'))); }}>{t('window.open')}</Button>}
     </div>

@@ -556,7 +556,7 @@ export function ReviewPage() {
           </div>
         </div>
 
-        <SliceStage key={currentSection.id} section={currentSection} onAccepted={project.reload} />
+        <div className="review-stage"><SliceStage key={currentSection.id} section={currentSection} onAccepted={project.reload} /></div>
 
         {hasQuestions ? <section className="card" aria-label={t('questions.title')}>
           <div className="review-head">
