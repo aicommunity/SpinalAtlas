@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { get, post, put, url, type Job, type RegionName, type Section, type XY } from '../api';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { get, post, put, type Job, type RegionName, type Section, type XY } from '../api';
 import { BorderEditor, type Checked, type Drawing, type EditorState } from '../BorderEditor';
 import { useProject, useProjectTrail } from '../here';
 import { useHistory } from '../history';
 import { day, percent, useT } from '../i18n';
 import { useSession } from '../session';
+import { overviewImageUrl } from '../tiles';
 import { Button, Loaded, Page, useLoad, useNotice } from '../ui';
 import { Versions } from '../Versions';
 import { useLeaveGuard } from './AtlasEditor';
@@ -38,6 +39,7 @@ function Editor({ id, start, section }: { id: string; start: Start; section: Sec
   const [offer, setOffer] = useState(!!start.other);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const reviewPid = useSearchParams()[0].get('review');
   const known = useMemo(() => new Set(start.start.lines.map((l) => JSON.stringify(l))), [start]);
   useLeaveGuard(h.dirty && !busy);
   useProject(section.project, section.project_name);
@@ -50,12 +52,13 @@ function Editor({ id, start, section }: { id: string; start: Start; section: Sec
       if (r.job) go(`/jobs/${r.job.id}`); else setBusy(false);
     } catch (e) { fail(e); setBusy(false); }
   };
-  return <Page work title={t('borders.title')} trail={trail} actions={<><Link className="btn btn-plain" to={`/jobs/${id}`}>{t('backResult')}</Link>
+  return <Page work fit title={t('borders.title')} trail={trail} actions={<><Link className="btn btn-plain" to={reviewPid ? `/projects/${reviewPid}/review?at=${section.id}` : `/jobs/${id}`}>{t(reviewPid ? 'questions.backToQuestions' : 'backResult')}</Link>
     {edit && <><Button disabled={!h.dirty || busy} onClick={() => void save(false)}>{t('atlas.saveDraft')}</Button><Button kind="main" disabled={busy || state.checking || !!state.problems?.length || !changed} onClick={() => void save(true)}>{t('fix.start')}</Button></>}</>}>
     {offer && start.other && <p className="note">{t('borders.other', { who: start.other.author, when: day(start.other.updated_at) })} <Button small onClick={() => { h.set(() => full(start.other!)); setOffer(false); }}>{t('borders.carry')}</Button> <Button small kind="quiet" onClick={() => setOffer(false)}>{t('borders.fresh')}</Button></p>}
-    <BorderEditor width={start.width} height={start.height} image={url(`/sections/${section.id}/image?width=4000&turns=${start.quarter_turns}`)} outline={start.outline} names={start.names} history={h} edit={edit} joined photo readonly={t('borders.readonly')}
+    <BorderEditor width={start.width} height={start.height} image={overviewImageUrl(section.id, start.width, start.height, start.quarter_turns, 4000)} tiles={{ sectionId: section.id, turns: start.quarter_turns }} outline={start.outline} names={start.names} history={h} edit={edit} joined photo readonly={t('borders.readonly')}
+      onSave={() => { if (h.dirty && !busy) void save(false); }}
       own={(l) => !known.has(JSON.stringify(l))} start={start} onState={setState}
-      check={(d) => post<Checked>(`/jobs/${id}/borders/check`, { lines: d.lines, labels: d.labels })}
+      check={(d, signal) => post<Checked>(`/jobs/${id}/borders/check`, { lines: d.lines, labels: d.labels }, signal)}
       top={<p><strong>{section.name}</strong><br /><span className="hint">{t('borders.about')}</span></p>}
       bottom={<><p>{t('borders.share', { p: percent(share) })}</p>
         {edit && <><label className="field"><span className="field-label">{t('borders.note')}</span><input value={note} maxLength={1000} onChange={(e) => setNote(e.target.value)} /></label>

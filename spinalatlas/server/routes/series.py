@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from ...core import series, series_research, summary
+from ...core import sequence, series, series_research, summary
 from ...core.regions import A1, ORDER
 from ...core.segments import SEGMENTS
 from ...tasks.builtin import Segment
@@ -34,34 +34,60 @@ def _result(st, job: str) -> dict | None:
         return None
 
 
+def _is_v2_result(result: dict | None) -> bool:
+    if not isinstance(result, dict):
+        return False
+    ev = result.get("series_evidence")
+    note = (result.get("level") or {}).get("research")
+    return (isinstance(ev, dict) and ev.get("version") == 2) or (isinstance(note, dict) and note.get("version") == 4)
+
+
 def _observation(row: dict, result: dict | None, distance_mm: dict, project: dict, scale: float | None) -> tuple | None:
-    """A missing or rejected measurement leaves a physical gap in the sequence."""
+    """Извлекает наблюдение для расчёта по расстояниям (поддерживает v2/v4, NeuN, котят и legacy v1)."""
     reason = ""
     note = (result or {}).get("level", {}).get("research")
+    ev = (result or {}).get("series_evidence")
+    has_v2_ev = isinstance(ev, dict) and ev.get("version") == 2 and bool(ev.get("profile"))
+    has_v4 = isinstance(note, dict) and note.get("version") == 4 and bool(note.get("segment"))
+    is_v2 = _is_v2_result(result) or row["stain"] == "neun" or project.get("age_group") == "young"
     if row["section"] not in distance_mm:
         reason = "Не указано расстояние."
-    elif row.get("excluded") or row["refused"] or row["stale"]:
+    elif row.get("stale"):
+        reason = "Нет пригодного расчёта."
+    elif row.get("excluded") and not (is_v2 and row["refused"] and (has_v4 or has_v2_ev)):
         reason = row.get("excluded") or "Нет пригодного расчёта."
-    elif project.get("age_group") == "young" or row["stain"] != "myelin":
-        reason = "Метод рассчитан на миелин у взрослых кошек."
+    elif row["refused"] and not (is_v2 and (has_v4 or has_v2_ev)):
+        reason = "Нет пригодного расчёта."
     elif project["name"] == NO_ANIMAL and not project.get("animal"):
         reason = "Объедините срезы одного животного в отдельном проекте."
-    elif not scale:
-        reason = "Неизвестен масштаб снимка."
     elif isinstance(note, dict) and "ambiguous_orientation" in (note.get("reasons") or []):
         reason = "Направление неоднозначно. Проверьте дорсальную сторону."
     elif isinstance(note, dict) and note.get("status") in ("refused", "unavailable"):
         reason = note.get("message") or "Исследовательская оценка среза недоступна."
-    elif not result or not result.get("series_evidence"):
-        reason = "Нет измерений для серии. Проверьте срез и пересчитайте карту."
-    elif not isinstance(note, dict) or note.get("status") not in ("research_only", "review"):
-        reason = "Исследовательская оценка среза недоступна."
+    elif not is_v2:
+        # Legacy v1 (0.0.2): прежний жёсткий допуск (миелин взрослой кошки с series_evidence v1)
+        if project.get("age_group") == "young" or row["stain"] != "myelin":
+            reason = "Метод рассчитан на миелин у взрослых кошек."
+        elif not scale:
+            reason = "Неизвестен масштаб снимка."
+        elif not result or not result.get("series_evidence"):
+            reason = "Нет измерений для серии. Проверьте срез и пересчитайте карту."
+        elif not isinstance(note, dict) or note.get("status") not in ("research_only", "review"):
+            reason = "Исследовательская оценка среза недоступна."
+        else:
+            try:
+                return ("v1", series_research.observation(result["series_evidence"], scale),
+                        sequence.extract_observation(result, scale, stain=row["stain"], age_group=project.get("age_group", "")))
+            except (KeyError, TypeError, ArithmeticError, ValueError):
+                reason = "Проверьте измерения и пересчитайте карту."
     else:
-        try:
-            return series_research.observation(result["series_evidence"], scale)
-        except (KeyError, TypeError, ArithmeticError, ValueError):
-            reason = "Проверьте измерения и пересчитайте карту."
+        obs = sequence.extract_observation(result, scale, stain=row["stain"], age_group=project.get("age_group", ""))
+        if obs is None:
+            reason = "Нет измерений для серии. Проверьте срез и пересчитайте карту."
+        else:
+            return ("v2", None, obs)
     row["research"] = {"status": "unavailable", "reason": reason}
+    row["sequence"] = {"status": "unavailable", "mode": "distance", "reason": reason}
     return None
 
 
@@ -76,25 +102,76 @@ def _suggest(rows: list[dict], distance_mm: dict, project: dict, usable: list[tu
         message = "Для совместного расчёта нужны минимум два пригодных среза с расстояниями."
     elif any(r.get("conflict") for r in rows):
         message = "Устраните противоречие в порядке срезов."
-    else:
-        try:
-            guesses = series_research.estimate([distance_mm[r["section"]] for r, _, _ in usable], [obs for _, obs, _ in usable])
-        except (ValueError, ArithmeticError, OSError):
-            message = "Не удалось сопоставить измерения с атласом. Проверьте расстояния и масштаб."
     if message:
         for row, _, _ in usable:
             row["research"] = {"status": "unavailable", "reason": message}
+            row["sequence"] = {"status": "unavailable", "mode": "distance", "reason": message}
         return
-    for (row, _, review), guess in zip(usable, guesses):
-        row["research"] = guess
+
+    dists = [distance_mm[r["section"]] for r, _, _ in usable]
+    all_legacy = all(tag == "v1" for _, (tag, _, _), _ in usable)
+    seq_obs = [obs for _, (_, _, obs), _ in usable if obs is not None]
+    seq_guesses: list[dict] | None = None
+    if len(seq_obs) == len(usable):
+        try:
+            seq_guesses = sequence.decode_distance(dists, seq_obs, age_group=project.get("age_group", ""), age_days=project.get("age_days"))
+        except (ValueError, ArithmeticError, OSError):
+            seq_guesses = None
+
+    legacy_guesses = None
+    if all_legacy:
+        try:
+            legacy_guesses = series_research.estimate(dists, [leg for _, (_, leg, _), _ in usable])
+        except (ValueError, ArithmeticError, OSError):
+            legacy_guesses = None
+
+    if seq_guesses is None and legacy_guesses is None:
+        msg = "Не удалось сопоставить измерения с атласом. Проверьте расстояния и масштаб."
+        for row, _, _ in usable:
+            row["research"] = {"status": "unavailable", "reason": msg}
+            row["sequence"] = {"status": "unavailable", "mode": "distance", "reason": msg}
+        return
+
+    for idx, (row, _, review) in enumerate(usable):
+        extra_w: list[str] = []
         if len(usable) < len(rows):
-            guess["warnings"].append("В расчёт вошли только срезы с проверенными измерениями и расстояниями.")
-        if project.get("age_group") != "adult":
-            guess["warnings"].append("Взрослый возраст животного не подтверждён.")
+            extra_w.append("В расчёт вошли только срезы с проверенными измерениями и расстояниями.")
+        if project.get("age_group") not in ("adult", "young"):
+            extra_w.append("Взрослый возраст животного не подтверждён.")
         if review:
-            guess["warnings"].append("Одиночная оценка требует проверки.")
+            extra_w.append("Одиночная оценка требует проверки.")
         if row.get("limit") or row.get("position_override"):
-            guess["warnings"].append("Гипотезы рассчитаны без ограничения по протоколу. Заданные границы или позиция карты сохраняются.")
+            extra_w.append("Гипотезы рассчитаны без ограничения по протоколу. Заданные границы или позиция карты сохраняются.")
+
+        if seq_guesses is not None:
+            sq = seq_guesses[idx]
+            sq_w = [*sq["warnings"], *extra_w]
+            row["sequence"] = {
+                "status": "available", "mode": "distance", "segment": sq["joint"], "interval": sq["interval"],
+                "mass_within_1": sq["mass_within_1"], "support": sq["support"], "gap": sq["gap"],
+                "warnings": sq_w, "reason": "", "segments": sq["segments"],
+            }
+            # Для отказанных v4-срезов (например грудных) заполняем сегмент и карту вероятностей прямо из sequence
+            if not row.get("joint") and row.get("refused"):
+                row["own"] = sq["own"]
+                row["joint"] = sq["joint"]
+                row["moved"] = sq["moved"]
+                row["joint_probability"] = sq["joint_probability"]
+                row["interval"] = sq["interval"]
+                row["segments"] = sq["segments"]
+
+        if legacy_guesses is not None:
+            guess = legacy_guesses[idx]
+            guess["warnings"].extend(extra_w)
+            row["research"] = guess
+        elif seq_guesses is not None:
+            sq = row["sequence"]
+            row["research"] = {
+                "status": "available", "version": 2, "reason": "",
+                "segment": sq["segment"], "interval": sq["interval"], "mass_within_1": sq["mass_within_1"],
+                "primary": sq["segment"], "sparse": sq["segment"], "multi": sq["segment"],
+                "support": sq["support"], "gap": sq["gap"], "warnings": sq["warnings"],
+            }
 
 
 @router.get("/projects/{pid}/series", dependencies=[Depends(observer)])
@@ -102,22 +179,24 @@ async def get_series(request: Request, pid: str):
     """Порядок срезов и уровни, определённые вместе. Считается сразу, ничего не меняет."""
     st = request.app.state
     project = st.projects.get(pid)
-    mine = {s["id"]: s for s in await run_in_threadpool(_sections, request, await _work(request)) if s["project"] == pid}
+    mine = {s["id"]: s for s in await run_in_threadpool(_sections, request, await _work(request), pid)}
     saved = st.projects.series(pid)
     order = [i for i in saved["order"] if i in mine]
     distance_mm = series_distances(saved, {i: mine[i]["uid"] for i in order})
 
     def compute() -> list[dict]:
         rows, known, usable = [], [], []
+        edits = st.results.edits()
         for i in order:
             s = mine[i]
             # Уровень берётся из последнего расчёта, а не из принятого: заключение человека показано рядом
-            job = s["work"] and s["work"]["done"] and s["work"]["done"]["id"]
+            done = s["work"] and s["work"]["done"]
+            job = done and done["id"]
             r = _result(st, job) if job else None
-            row = {"section": i, "name": s["name"], "stain": s["stain"], "job": job, "accepted": s["conclusion"]["level"] if s["conclusion"] and not s["conclusion"]["excluded"] else None, "stale": bool(s["work"] and s["work"]["done"] and s["work"]["done"].get("stale")),
+            row = {"section": i, "name": s["name"], "stain": s["stain"], "job": job, "accepted": s["conclusion"]["level"] if s["conclusion"] and not s["conclusion"]["excluded"] else None, "stale": bool(done and done.get("stale")),
                    "open": bool(s["work"] and s["work"]["open"]), "refused": bool(r and r["level"]["refused"]), "limit": r and r["level"].get("limit"), "joint": None}
             rows.append(row)
-            reason = st.results.exclusion(job, s) if job else ""
+            reason = st.results.exclusion(job, s, edits=edits, stale=done.get("stale")) if job else ""
             if reason:
                 row["excluded"] = reason
             elif r and r.get("level", {}).get("positions"):
@@ -125,7 +204,8 @@ async def get_series(request: Request, pid: str):
             obs = _observation(row, r, distance_mm, project, s.get("um_per_px"))
             if obs is not None:
                 row["position_override"] = bool(r.get("position"))
-                usable.append((row, obs, r["level"]["research"]["status"] == "review"))
+                note = (r or {}).get("level", {}).get("research") or {}
+                usable.append((row, obs, note.get("status") == "review"))
         try:
             path = series.together([p for _, p in known])
         except ValueError as e:
@@ -134,6 +214,40 @@ async def get_series(request: Request, pid: str):
         else:
             for (row, _), q in zip(known, path):
                 row |= q
+        # Единый байесовский расчёт по порядку (добавляет 90 % интервал и работает также для отказанных v4-срезов)
+        order_rows: list[tuple[dict, sequence.Observation]] = []
+        for row in rows:
+            s = mine[row["section"]]
+            if row.get("stale") or (row.get("excluded") and not (row["refused"] and row.get("job"))):
+                continue
+            r = _result(st, row["job"]) if row.get("job") else None
+            if row["refused"] and not _is_v2_result(r):
+                continue
+            obs = sequence.extract_observation(r, s.get("um_per_px"), stain=s["stain"], age_group=project.get("age_group", ""))
+            if obs is not None:
+                order_rows.append((row, obs))
+        if order_rows:
+            all_v2_order = all(_is_v2_result(_result(st, row["job"])) for row, _ in order_rows if row.get("job"))
+            for (row, _), sq in zip(order_rows, sequence.decode_order([o for _, o in order_rows])):
+                row["interval"] = sq["interval"]
+                row.setdefault("sequence", {
+                    "status": "available", "mode": "order", "segment": sq["joint"], "interval": sq["interval"],
+                    "mass_within_1": sq["mass_within_1"], "support": sq["support"], "gap": False,
+                    "warnings": sq["warnings"], "reason": "", "segments": sq["segments"],
+                })
+                # Для v2-серий единый joint и interval берутся из одной модели (joint гарантированно внутри interval).
+                if all_v2_order and not row.get("conflict"):
+                    row["own"] = sq["own"]
+                    row["joint"] = sq["joint"]
+                    row["moved"] = sq["moved"]
+                    row["joint_probability"] = sq["joint_probability"]
+                    row["segments"] = sq["segments"]
+                elif not row.get("joint") and row["refused"]:
+                    row["own"] = sq["own"]
+                    row["joint"] = sq["joint"]
+                    row["moved"] = sq["moved"]
+                    row["joint_probability"] = sq["joint_probability"]
+                    row["segments"] = sq["segments"]
         _suggest(rows, distance_mm, project, usable)
         return rows
     rows = await run_in_threadpool(compute)
@@ -156,7 +270,7 @@ def put_series(request: Request, pid: str, body: Order, user: dict = Depends(res
             raise HTTPException(422, "расстояния должны возрастать от головы к хвосту с точностью 0,0001 мм")
     # Prevent a concurrent move or replacement between checking membership and binding the UID.
     with st.sections.lock:
-        mine = {s["id"]: s["uid"] for s in st.sections.all() if s["project"] == pid}
+        mine = {s["id"]: s["uid"] for s in st.sections.by_project(pid)}
         if len(set(body.order)) != len(body.order) or set(body.order) - mine.keys():
             raise HTTPException(422, "в порядке должны быть срезы этого проекта, каждый один раз")
         return st.projects.save_series(pid, body.order, user["name"], body.base, distance_mm=distances, uids=mine)
@@ -166,9 +280,9 @@ def _accepted(st, project: dict, excluded: list[dict] | None = None) -> list[dic
     """Принятые результаты проекта в порядке серии; срезы вне серии — после неё, по уровню."""
     order = {i: n + 1 for n, i in enumerate(st.projects.series(project["id"])["order"])}
     edits, out = st.results.edits(), []
-    for s in st.sections.all():
+    for s in st.sections.by_project(project["id"]):
         c = s["conclusion"]
-        if s["project"] != project["id"] or not c:
+        if not c:
             continue
         if reason := st.results.exclusion(c["job"], s, c.get("level"), edits):
             if excluded is not None:
@@ -198,7 +312,7 @@ def get_summary(request: Request, pid: str):
     excluded = []
     rows = _accepted(st, p, excluded)
     seen = {r["region"] for s in rows for r in s["regions"]}
-    return {"rows": rows, "excluded": excluded, "regions": [r for r in ORDER if r in seen], "all": sum(s["project"] == pid for s in st.sections.all()), "metrics": summary.METRICS}
+    return {"rows": rows, "excluded": excluded, "regions": [r for r in ORDER if r in seen], "all": len(st.sections.by_project(pid)), "metrics": summary.METRICS}
 
 
 def _csv(text: str, name: str) -> Response:

@@ -9,6 +9,14 @@ import numpy as np
 
 from .segments import CAT
 
+BASE_CSS = ('body{font:16px/1.5 "Segoe UI",sans-serif;color:#222;background:#fff;max-width:1160px;margin:0 auto;padding:24px 16px}'
+            'h1{font-size:26px;margin:0 0 4px}h2{font-size:19px;margin:34px 0 8px}.lead{font-size:18px;margin:0 0 18px}'
+            'img{width:100%;height:auto;display:block;border:1px solid #ddd}figure{margin:0 0 14px}figcaption{font-size:14px;color:#444;margin-top:6px}'
+            '.warn{background:#fff4d6;border:1px solid #d9b44a;padding:10px 14px;margin:0 0 18px}'
+            '.three{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}'
+            'table{border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:5px 18px 5px 0;border-bottom:1px solid #e3e3e3}'
+            'th{font-weight:600;font-size:14px}td i{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:1px solid #777}li{margin-bottom:6px}')
+
 COLORS = {"I": "#4c9be8", "II": "#9fd0f5", "III": "#2f7f6f", "IV": "#8fd3b6", "V": "#d9c94f", "VI": "#e8a13a", "VII": "#d8d2c4",
           "VIII": "#c98bb9", "IX": "#c0392b", "X": "#7d6bb3", "CN": "#8c5a2b", "IML": "#5f7d3a", "IMM": "#3a5f7d",
           "CCN": "#b5793f", "CDN": "#d98880", "CoN": "#7b241c", "ON": "#e84393", "SPN": "#9aa83a", "DGC": "#a99be0", "LCN": "#444444", "?": "#888888"}
@@ -57,20 +65,31 @@ def _ventral(data: dict) -> str:
 def research(level: dict) -> str:
     """Keep the original conclusion and display the independent estimate separately."""
     data = level.get("research")
-    if not isinstance(data, dict) or level.get("refused"):
+    if not isinstance(data, dict):
+        return ""
+    ver = data.get("version") or 0
+    if level.get("refused") and ver < 4:
         return ""
     name = data.get("segment")
     title = "Дополнительная оценка" + (f" — {escape(str(name))}" if name else " недоступна")
     message = escape(str(data.get("message", "")))
     if name:
-        agrees = name == level.get("best_segment")
-        status = "Совпадает с основной оценкой." if agrees else "Расходится с основной оценкой."
-        message = f"{status} {message}"
+        if level.get("refused"):
+            status = "Основная карта не построена (отказ)."
+        else:
+            agrees = name == level.get("best_segment")
+            status = "Совпадает с основной оценкой." if agrees else "Расходится с основной оценкой."
+        interval = data.get("interval")
+        if ver >= 4 and isinstance(interval, list) and len(interval) == 2:
+            m1 = data.get("mass_within_1")
+            m_txt = f", ±1 сегмент: {int(round(m1 * 100))} %" if isinstance(m1, (int, float)) else ""
+            status += f" Интервал 90 %: {escape(str(interval[0]))}–{escape(str(interval[1]))}{m_txt}."
+        message = f"{status} {message}".strip()
         if other := data.get("alternative"):
             message += f" Пограничная гипотеза — {escape(str(other))}."
         message += " Расчёт исследовательский. Построение карты и заданные человеком ограничения сохранены."
     css = ' class="warn"' if data.get("status") in ("review", "refused") else ""
-    probes = _profile(data) + _ventral(data) if name else ""
+    probes = (_profile(data) + _ventral(data)) if (name and ver < 4) else ""
     return f"<section{css}><h2>{title}</h2><p>{message}</p>{probes}</section>"
 
 
@@ -232,7 +251,7 @@ th{{font-weight:600;font-size:14px}}td i{{display:inline-block;width:14px;height
 <table><tr><th>Область<th>Доля серого вещества{'<th>Площадь, мм²' if 'gray_mm2' in res else ''}<th>Уверенная часть{reg_rows}</table>
 <h2>Что найдено на снимке</h2><figure>{_img(contour, 'Контуры')}<figcaption>Красный — внешний контур, зелёный — серое вещество, синий — канал и срединная линия. Серое вещество занимает {100 * res['fraction']:.1f} % среза, наклон оси {res['tilt_deg']:.1f}°, симметрия половин {res['symmetry']:.2f}.</figcaption></figure>
 <h2>Сегмент</h2><table><tr><th>Сегмент<th>Вероятность<th>Только по форме{seg_rows}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}.</p>
-<h2>Три варианта совмещения</h2><div class="three">{cand}</div>
+<h2>Варианты совмещения ({len(traced)})</h2><div class="three">{cand}</div>
 <h2>Ограничения</h2><ul>{''.join(f'<li>{escape(n)}' for n in notes)}</ul></html>"""
     p = out / "report.html"
     p.write_text(html, encoding="utf-8")
@@ -292,15 +311,61 @@ def edited(out, cfg, res, img, gray, made) -> str:
                    + (f"<td>{ru(r['area_mm2'], 3)}" if mm else "") + (f"<td>{r['neurons']}" if cells else "") + (f"<td>{ru(r['density_per_mm2'], 0)}" if mm and cells else "") + f"<td>{pct(r['sure'])}" for r in res["regions"])
     L = res["level"]
     html = f"""<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(cfg['id'])}: карта с правкой границ</title>
-<style>body{{font:16px/1.5 "Segoe UI",sans-serif;color:#222;background:#fff;max-width:1120px;margin:0 auto;padding:24px 16px}}h1{{font-size:26px;margin:0 0 4px}}h2{{font-size:19px;margin:34px 0 8px}}.lead{{font-size:18px}}
-img{{width:100%;height:auto;display:block;border:1px solid #ddd}}figure{{margin:0}}figcaption{{font-size:14px;color:#444;margin-top:6px}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:5px 18px 5px 0;border-bottom:1px solid #e3e3e3}}
-th{{font-size:14px}}td i{{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:1px solid #777}}li{{margin-bottom:6px}}</style>
+<style>{BASE_CSS}</style>
 <h1>{escape(cfg['id'])}: карта пластин с правкой границ</h1>
 <p class="lead">Границы правил человек: {escape(m['author'] or 'имя не указано')}. Вручную проведено {pct(m['share'])} длины границ, остальные перенесены из атласа программой.</p>
 {told(res)}{research(L)}<figure>{_img(v, 'Карта пластин с правкой границ')}<figcaption>Толстые линии провёл человек, тонкие перенесены из атласа. Зелёная линия — край серого вещества.</figcaption></figure>
 <h2>Области</h2><table><tr><th>Область<th>Границы<th>Доля серого вещества{'<th>Площадь, мм²' if mm else ''}{'<th>Нейронов' if cells else ''}{'<th>Плотность, на мм²' if mm and cells else ''}<th>Согласны варианты программы{rows}</table>
 {details}
 <h2>Ограничения</h2><ul><li>Сегмент ({'не определён, ближе всего ' if L['refused'] else ''}{L['best_segment']}), контур{' и нейроны' if cells else ''} взяты из исходного расчёта {escape(m['base'])}.<li>Правка отражает суждение того, кто её сделал. Программа проверяет только то, что области замкнуты и подписаны.<li>Границы, которых человек не касался, по-прежнему предположение программы: они перенесены из атласа по форме контура.</ul></html>"""
+    p = out / "report.html"
+    p.write_text(html, encoding="utf-8")
+    return str(p)
+
+
+def neun(out, cfg, res, img, pts, rows, maps, traced, weights, gm) -> str:
+    """Единый HTML-отчёт для NeuN с общей палитрой и оформлением report.py."""
+    z = 1500 / img.shape[1]
+    base = cv2.resize(img, None, fx=z, fy=z, interpolation=cv2.INTER_AREA)
+    pale = cv2.addWeighted(base, 0.45, np.full_like(base, 255), 0.55, 0)
+    color = {**COLORS, "вне серого вещества": "#000000"}
+    for r in maps[traced[0]]:
+        _draw(pale, r["polygon"], z, (60, 60, 60), 1)
+    for p, r in zip(pts, rows):
+        c = tuple(int(v * z) for v in p)
+        bgr = _bgr(color.get(r["region"], "#000000"))
+        cv2.circle(pale, c, 5, bgr, -1 if r["sure"] else 2, cv2.LINE_AA)
+    _draw(pale, gm, z, (0, 140, 0), 2)
+    _names(pale, maps[traced[0]], z)
+    pct = lambda v: "—" if v is None else f"{100 * v:.0f} %"
+    scale = "gray_mm2" in res
+    mm = lambda t: "" if not scale else f"<td>{ru(t['area_mm2'], 3)}<td>{ru(t['density_per_mm2'], 0)}" if "area_mm2" in t else "<td>—<td>—"
+    L = res["level"]
+    seg = sorted(L["segments"].items(), key=lambda t: -t[1])[:5]
+    tr = "".join(f"<tr><td><i style='background:{color.get(t['region'], '#888888')};border-radius:7px'></i>{t['region']}{' — ' + FULL[t['region']] if t['region'] in FULL else ''}"
+                 f"<td>{t['neurons']}<td>{t['left']}<td>{t['right']}<td>{pct(t['area_share']) if t['region'] != 'вне серого вещества' else '—'}{mm(t)}<td>{pct(t['sure'])}" for t in res["regions"])
+    figs = []
+    for i, w in zip(traced, weights):
+        v = base.copy()
+        for r in maps[i]:
+            _draw(v, r["polygon"], z, (30, 30, 200), 2)
+        _names(v, maps[i], z)
+        q = [res["registration"][f"{i}_{s}"] for s in ("left", "right")]
+        figs.append(f"<figure>{_img(v, i)}<figcaption><b>{pos_name(i)}</b>: вероятность {pct(L['positions'][i])}, вес {pct(w)}, "
+                    f"изгиб сверх аффинного: медиана {100 * max(k['bend_median'] for k in q):.1f} %, наибольший {100 * max(k['bend_max'] for k in q):.0f} % ширины половины.</figcaption></figure>")
+    notes = "".join(f"<li>{escape(n)}" for n in cfg["notes"])
+    said = told(res)
+    z_info = f", отдел {L['zone']['name']}" if L.get("zone") else ""
+    head = (f"Предварительный сегмент — {L['best_segment']} плюс-минус один." if not L["refused"] else f"Сегмент уверенно не определён{z_info}, ближе всего {L['best_segment']}.")
+    html = f"""<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(cfg['id'])}: нейроны по пластинам</title>
+<style>{BASE_CSS}</style>
+<h1>{escape(cfg['id'])}: нейроны по пластинам</h1>
+<p class="lead">Учтено {res['neurons']} профилей, из них {res['assigned']} отнесено к областям, {res['unassigned']} без области внутри серого вещества, {res['outside']} вне контура. Доля уверенных среди отнесённых — {pct(res['sure_share'])}. {head}</p>
+{said}<figure>{_img(pale, 'Нейроны по пластинам')}<figcaption>Каждая точка — нейрон, цвет — пластина. Кольцо вместо точки: варианты уровня расходятся, метка неуверенная. Зелёная линия — край серого вещества ({'обведён вручную' if res['auto_contour_dice'] is not None else 'найден автоматически'}), серые — границы лучшего варианта, {pos_name(traced[0])}. Снимок повёрнут дорсальной стороной вверх; какая сторона животного слева, неизвестно.</figcaption></figure>
+<table><tr><th>Область<th>Нейронов<th>Слева<th>Справа<th>Доля площади{'<th>Площадь, мм²<th>Плотность, на мм²' if scale else ''}<th>Уверенная метка{tr}</table>
+{candidate_measurements(res)}
+<h2>Сегмент</h2><table><tr><th>Сегмент<th>Вероятность{''.join(f'<tr><td>{k}<td>{pct(v)}' for k, v in seg)}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}. Использована только форма: внешний контур среза обрезан.</p>
+<h2>Варианты совмещения ({len(traced)})</h2><div class="three">{''.join(figs)}</div><h2>Ограничения</h2><ul>{notes}</ul><p>Таблица всех нейронов: neurons.csv рядом с отчётом.</p></html>"""
     p = out / "report.html"
     p.write_text(html, encoding="utf-8")
     return str(p)

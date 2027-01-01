@@ -13,7 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from ...service import discovery
-from ..access import admin, observer
+from ..access import admin, client_ip, observer
 from ..accounts import AccountError
 
 router = APIRouter()
@@ -92,7 +92,7 @@ def ask(request: Request, body: Ask):
     st = request.app.state
     if not st.settings.auth_required:
         raise HTTPException(409, "этот сервер не требует входа")
-    return st.pairing.ask(body.title, body.secret, request.client.host if request.client else "?")
+    return st.pairing.ask(body.title, body.secret, client_ip(request))
 
 
 @router.get("/pairing", dependencies=[Depends(admin)])

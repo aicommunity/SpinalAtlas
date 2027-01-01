@@ -34,6 +34,12 @@ def _cost(pid: str):
     return lamina.cost_map(lamina.page_image(positions()[pid]))
 
 
+@lru_cache(128)
+def _plate_size(pid: str) -> tuple[int, int]:
+    h, w = lamina.page_image(positions()[pid]).shape[:2]
+    return int(w), int(h)
+
+
 @lru_cache(1)
 def _builtin_status() -> dict[str, str]:
     return {i: json.loads((RESOURCES / "atlas" / "edits" / f"{i}.json").read_text(encoding="utf-8"))["status"] for i in positions()}
@@ -103,9 +109,11 @@ class AtlasEdits:
 
     def get(self, pid: str) -> dict:
         pos = self._pos(pid)
+        pw, ph = _plate_size(pid)
         with use_workspace(self.ws):
             e, regs = lamina.load_edit(pid), regions.load(pid)
         return {"id": pid, "segment": pos["segment"], "part": pos["part"], "mm_per_px": pos["mm_per_px"], "mid_px": pos["mid_px"], "zero_px": pos["zero_px"],
+                "plate_width": pw, "plate_height": ph,
                 "outline": self._to_px(np.array(pos["gray_matter"].exterior.coords), pos), "lines": [self._to_px(q, pos) for q in e["lines"]],
                 "virtual": [self._to_px(q, pos) for q in e["virtual"]], "labels": [[n, *self._to_px([xy], pos)[0]] for n, xy in e["labels"]],
                 "regions": self._regions(regs, pos), "status": e["status"], "reviewed": e["status"] == REVIEWED, "author": e.get("author"),
@@ -151,7 +159,7 @@ class AtlasEdits:
             if reviewed and problems:
                 raise EditError("нельзя отметить проверенной, пока есть замечания: " + "; ".join(problems), 422)
             self._keep(pid)
-            lamina.save(pid, pos, lines, labels, REVIEWED if reviewed else DRAFT, virtual, {"author": author, "updated_at": time.time(), "revision": revision + 1})
+            lamina.save(pid, pos, lines, labels, REVIEWED if reviewed else DRAFT, virtual, {"author": author, "updated_at": time.time(), "revision": self._next_revision(pid, revision)})
         return {**self.get(pid), "problems": problems}
 
     def adopt(self, pid: str, e: dict, choose=None) -> str:
@@ -177,7 +185,7 @@ class AtlasEdits:
             _, problems = lamina.regions(pos["gray_matter"], [np.asarray(q) for q in (*lines, *virtual)], [(n, tuple(xy)) for n, xy in labels])
             self._keep(pid)
             lamina.save(pid, pos, [np.asarray(q) for q in lines], [(n, tuple(xy)) for n, xy in labels], REVIEWED if reviewed and not problems else DRAFT, [np.asarray(q) for q in virtual],
-                        {"author": str(e.get("author") or "из архива"), "updated_at": e.get("updated_at") or time.time(), "revision": old.get("revision", 0) + 1})
+                        {"author": str(e.get("author") or "из архива"), "updated_at": e.get("updated_at") or time.time(), "revision": self._next_revision(pid, old.get("revision", 0))})
         return "taken"
 
     def snapshot(self) -> str:
@@ -192,13 +200,28 @@ class AtlasEdits:
             os.replace(tmp, p)
         return p.relative_to(self.ws).as_posix()
 
+    def _next_revision(self, pid: str, current: int) -> int:
+        """Монотонный номер ревизии с учётом history/: возврат к встроенной обводке не перезаписывает прежние правки."""
+        best = current
+        h = self.ws / "atlas_edits" / "history"
+        if h.is_dir():
+            prefix = f"{pid}-"
+            for q in h.glob(f"{pid}-*.json"):
+                tail = q.stem.removeprefix(prefix).split("-", 1)[0]
+                if tail.isdigit():
+                    best = max(best, int(tail))
+        return best + 1
+
     def _keep(self, pid: str) -> None:
         p = self.ws / "atlas_edits" / f"{pid}.json"
         if p.exists():
             h = self.ws / "atlas_edits" / "history"
             h.mkdir(exist_ok=True)
             e = json.loads(p.read_text(encoding="utf-8"))
-            (h / f"{pid}-{e.get('revision', 0):04d}.json").write_bytes(p.read_bytes())
+            dst = h / f"{pid}-{e.get('revision', 0):04d}.json"
+            if dst.exists():
+                dst = h / f"{pid}-{e.get('revision', 0):04d}-{uuid.uuid4().hex[:6]}.json"
+            dst.write_bytes(p.read_bytes())
 
     def revert(self, pid: str) -> dict:
         """Возвращает встроенную обводку. Своя правка остаётся в истории."""

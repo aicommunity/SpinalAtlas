@@ -20,6 +20,9 @@ from .store import Queue, QueueError, inside
 
 SWEEP_S = 2.0
 PROTOCOL = 2  # меняется, когда старый вычислитель не сможет работать с новым оркестратором
+MAX_LOG_CHUNK = 4 << 20
+MAX_OUTPUT_BYTES = 2 << 30
+MAX_HASH_CACHE = 4096
 
 
 class Item(BaseModel):
@@ -116,6 +119,8 @@ def create_app(workspace: Path) -> FastAPI:
         s = p.stat()
         key = (str(p), s.st_mtime_ns, s.st_size)
         if key not in hashes:
+            if len(hashes) >= MAX_HASH_CACHE:
+                hashes.clear()
             h = hashlib.sha256()
             with open(p, "rb") as f:
                 while block := f.read(1 << 20):
@@ -218,8 +223,13 @@ def create_app(workspace: Path) -> FastAPI:
                 return got or {}
             await asyncio.sleep(0.5)
 
-    @app.get("/worker/leases/{lease_id}/inputs", dependencies=[Depends(worker)])
-    def inputs(lease_id: str):
+    def own_lease(lease_id: str, token_id: str | None) -> None:
+        if token_id is not None and q.lease_owner(lease_id) != token_id:
+            raise HTTPException(403, "эта аренда принадлежит другому вычислителю")
+
+    @app.get("/worker/leases/{lease_id}/inputs")
+    def inputs(lease_id: str, token_id: Optional[str] = Depends(worker)):
+        own_lease(lease_id, token_id)
         out = []
         for rel in q.input_files(lease_id):
             p = inside(q.ws, rel)
@@ -228,41 +238,59 @@ def create_app(workspace: Path) -> FastAPI:
             out.append({"path": rel, "size": p.stat().st_size, "sha256": digest(p)})
         return out
 
-    @app.get("/worker/leases/{lease_id}/input", dependencies=[Depends(worker)])
-    def input_file(lease_id: str, path: str):
+    @app.get("/worker/leases/{lease_id}/input")
+    def input_file(lease_id: str, path: str, token_id: Optional[str] = Depends(worker)):
+        own_lease(lease_id, token_id)
         if path not in q.input_files(lease_id):  # вычислителю доступны только файлы его задачи
             raise HTTPException(403, "этот файл не нужен задаче")
         return FileResponse(inside(q.ws, path))
 
-    @app.post("/worker/leases/{lease_id}/heartbeat", dependencies=[Depends(worker)])
-    def heartbeat(lease_id: str, body: Beat):
+    @app.post("/worker/leases/{lease_id}/heartbeat")
+    def heartbeat(lease_id: str, body: Beat, token_id: Optional[str] = Depends(worker)):
+        own_lease(lease_id, token_id)
         return q.heartbeat(lease_id, body.progress, body.stage)
 
-    @app.post("/worker/leases/{lease_id}/log", dependencies=[Depends(worker)])
-    async def write_log(lease_id: str, offset: int, request: Request):
-        return {"offset": await run_in_threadpool(q.write_log, lease_id, offset, await request.body())}
+    @app.post("/worker/leases/{lease_id}/log")
+    async def write_log(lease_id: str, offset: int, request: Request, token_id: Optional[str] = Depends(worker)):
+        await run_in_threadpool(own_lease, lease_id, token_id)
+        chunks, size = [], 0
+        async for block in request.stream():
+            size += len(block)
+            if size > MAX_LOG_CHUNK:
+                raise HTTPException(413, "кусок журнала превышает допустимый размер")
+            chunks.append(block)
+        return {"offset": await run_in_threadpool(q.write_log, lease_id, offset, b"".join(chunks))}
 
-    @app.put("/worker/leases/{lease_id}/output", dependencies=[Depends(worker)])
-    async def output(lease_id: str, path: str, sha256: str, request: Request):
-        p = q.out_path(lease_id, path)
+    @app.put("/worker/leases/{lease_id}/output")
+    async def output(lease_id: str, path: str, sha256: str, request: Request, token_id: Optional[str] = Depends(worker)):
+        await run_in_threadpool(own_lease, lease_id, token_id)
+        p = await run_in_threadpool(q.out_path, lease_id, path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp, h = p.with_name(p.name + ".part"), hashlib.sha256()
-        with open(tmp, "wb") as f:
-            async for block in request.stream():
-                h.update(block)
-                await run_in_threadpool(f.write, block)
-        if h.hexdigest() != sha256:
-            tmp.unlink()
-            raise HTTPException(400, "файл пришёл повреждённым")
-        tmp.replace(p)
+        tmp, h, written = p.with_name(p.name + ".part"), hashlib.sha256(), 0
+        try:
+            with open(tmp, "wb") as f:
+                async for block in request.stream():
+                    written += len(block)
+                    if written > MAX_OUTPUT_BYTES:
+                        raise HTTPException(413, "файл результата превышает допустимый размер")
+                    h.update(block)
+                    await run_in_threadpool(f.write, block)
+            if h.hexdigest() != sha256:
+                raise HTTPException(400, "файл пришёл повреждённым")
+            tmp.replace(p)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         return {"size": p.stat().st_size}
 
-    @app.post("/worker/leases/{lease_id}/finish", dependencies=[Depends(worker)])
-    def finish(lease_id: str, body: Finish):
+    @app.post("/worker/leases/{lease_id}/finish")
+    def finish(lease_id: str, body: Finish, token_id: Optional[str] = Depends(worker)):
+        own_lease(lease_id, token_id)
         return {"state": q.finish(lease_id, body.ok, body.result, body.error, body.exit_code, body.retry)["state"]}
 
-    @app.post("/worker/leases/{lease_id}/release", dependencies=[Depends(worker)], status_code=204)
-    def release(lease_id: str):
+    @app.post("/worker/leases/{lease_id}/release", status_code=204)
+    def release(lease_id: str, token_id: Optional[str] = Depends(worker)):
+        own_lease(lease_id, token_id)
         q.give_back(lease_id)
 
     return app

@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -69,6 +70,7 @@ class Agent:
         self.id, self.local = self._identity(), False
         self.stopping = threading.Event()
         self._lock, self._children = threading.Lock(), {}
+        self._cache_lock, self._in_use = threading.Lock(), {}
         shutil.rmtree(self.state / "leases", ignore_errors=True)  # остатки прошлого запуска: их задачи уже вернулись в очередь
 
     def _identity(self) -> str:
@@ -188,7 +190,8 @@ class Agent:
                 ws, out = init_workspace(tmp / "ws"), tmp / "out"
                 out.mkdir()
                 try:
-                    self._download(base, ws)
+                    with self._transfer_heartbeat(base, "Получение входных файлов"):
+                        self._download(base, ws)
                 except httpx.HTTPStatusError as e:
                     self._post(f"{base}/finish", {"ok": False, "error": f"не удалось получить входные файлы: {e.response.text[:300]}"}, 60)
                     return
@@ -217,7 +220,8 @@ class Agent:
                 end = {"ok": False, "error": "превышено время, отведённое задаче"}
             elif answer.get("ok"):
                 if not self.local:
-                    self._upload(base, out)
+                    with self._transfer_heartbeat(base, "Передача результатов"):
+                        self._upload(base, out)
                 end = {"ok": True, "result": answer["result"]}
             elif answer:
                 end = {"ok": False, "error": answer["error"]}
@@ -255,7 +259,9 @@ class Agent:
             except (httpx.TransportError, httpx.HTTPStatusError) as e:
                 log.warning("нет связи с оркестратором, расчёт продолжается: %s", e)
                 if not running:
-                    time.sleep(1)
+                    if self.stopping.is_set():
+                        return "done"
+                    self.stopping.wait(1)
             if running:
                 try:
                     child.wait(BEAT_S)
@@ -275,6 +281,37 @@ class Agent:
             r.raise_for_status()
             sent = r.json()["offset"]
 
+    @contextmanager
+    def _transfer_heartbeat(self, base: str, stage: str):
+        """Продлевает аренду при долгой пересылке крупных снимков и результатов по сети."""
+        done = threading.Event()
+        lost = threading.Event()
+
+        def beat() -> None:
+            while not done.wait(min(10.0, max(2.0, BEAT_S * 5))):
+                if self.stopping.is_set():
+                    return
+                try:
+                    ans = self._post(f"{base}/heartbeat", {"stage": stage}, 10)
+                    if ans.get("cancel") or ans.get("timeout"):
+                        lost.set()
+                        return
+                except LeaseLost:
+                    lost.set()
+                    return
+                except (httpx.TransportError, httpx.HTTPStatusError):
+                    pass
+
+        t = threading.Thread(target=beat, daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            done.set()
+            t.join(timeout=2.0)
+        if lost.is_set():
+            raise LeaseLost("аренда потеряна во время передачи файлов")
+
     # --- файлы при работе на другой машине ---
     def _download(self, base: str, ws: Path) -> None:
         cache = self.state / "cache"
@@ -283,31 +320,59 @@ class Agent:
         r.raise_for_status()
         for f in r.json():
             kept = cache / f["sha256"]
-            if not (kept.exists() and kept.stat().st_size == f["size"]):
-                part, h = cache / f"{f['sha256']}.{uuid.uuid4().hex}.part", hashlib.sha256()
-                with self.http.stream("GET", f"{base}/input", params={"path": f["path"]}) as s, open(part, "wb") as out:
-                    s.raise_for_status()
-                    for block in s.iter_bytes(1 << 20):
-                        h.update(block)
-                        out.write(block)
-                if h.hexdigest() != f["sha256"]:
-                    part.unlink()
-                    raise RuntimeError(f"файл {f['path']} пришёл повреждённым")
-                os.replace(part, kept)
-            os.utime(kept)
-            to = ws / f["path"]
-            to.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(kept, to)
+            with self._cache_lock:
+                self._in_use[kept] = self._in_use.get(kept, 0) + 1
+            try:
+                need = True
+                with self._cache_lock:
+                    need = not (kept.exists() and kept.stat().st_size == f["size"])
+                if need:
+                    part, h = cache / f"{f['sha256']}.{uuid.uuid4().hex}.part", hashlib.sha256()
+                    try:
+                        with self.http.stream("GET", f"{base}/input", params={"path": f["path"]}) as s, open(part, "wb") as out:
+                            s.raise_for_status()
+                            for block in s.iter_bytes(1 << 20):
+                                h.update(block)
+                                out.write(block)
+                        if h.hexdigest() != f["sha256"]:
+                            raise RuntimeError(f"файл {f['path']} пришёл повреждённым")
+                        with self._cache_lock:
+                            os.replace(part, kept)
+                    except BaseException:
+                        part.unlink(missing_ok=True)
+                        raise
+                with self._cache_lock:
+                    os.utime(kept)
+                to = ws / f["path"]
+                to.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(kept, to)
+            finally:
+                with self._cache_lock:
+                    left = self._in_use.get(kept, 1) - 1
+                    if left <= 0:
+                        self._in_use.pop(kept, None)
+                    else:
+                        self._in_use[kept] = left
         self._trim(cache)
 
     def _trim(self, cache: Path, limit: int = 5 << 30) -> None:
         """Кэш входных файлов не больше 5 ГБ: первыми уходят давно не нужные."""
-        files = sorted((p for p in cache.iterdir() if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
-        total = 0
-        for p in files:
-            total += p.stat().st_size
-            if total > limit:
-                p.unlink(missing_ok=True)
+        with self._cache_lock:
+            entries = []
+            for p in cache.iterdir():
+                if not p.is_file() or p.name.endswith(".part") or p in self._in_use:
+                    continue
+                try:
+                    st = p.stat()
+                    entries.append((st.st_mtime, st.st_size, p))
+                except FileNotFoundError:
+                    continue
+            entries.sort(key=lambda item: item[0], reverse=True)
+            total = 0
+            for _, size, p in entries:
+                total += size
+                if total > limit:
+                    p.unlink(missing_ok=True)
 
     def _upload(self, base: str, out: Path) -> None:
         for p in sorted(q for q in out.rglob("*") if q.is_file()):

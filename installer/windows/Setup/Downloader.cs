@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -193,18 +194,23 @@ namespace SpinalAtlas.Setup
     /// </summary>
     internal sealed class ArtifactSource
     {
+        [DllImport("Kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool CreateHardLink(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
         readonly Payload payload;
         readonly string mirror;
         readonly string sourceDirectory;
+        readonly string existingRuntimeDir;
         readonly Action<string> log;
         public readonly string CacheDir;
         public Action<string> Status { get; set; }
 
-        public ArtifactSource(Payload payload, string mirror, string sourceDirectory, Action<string> log, string cacheDir)
+        public ArtifactSource(Payload payload, string mirror, string sourceDirectory, Action<string> log, string cacheDir, string existingRuntimeDir = null)
         {
             this.payload = payload;
             this.mirror = mirror;
             this.sourceDirectory = string.IsNullOrWhiteSpace(sourceDirectory) ? payload.SetupDirectory : Path.GetFullPath(sourceDirectory);
+            this.existingRuntimeDir = string.IsNullOrWhiteSpace(existingRuntimeDir) ? null : Path.GetFullPath(existingRuntimeDir);
             this.log = log ?? (_ => { });
             CacheDir = Path.GetFullPath(cacheDir);
         }
@@ -243,6 +249,12 @@ namespace SpinalAtlas.Setup
                 return dest;
             }
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
+            if (File.Exists(dest)) File.Delete(dest);
+            if (a.Kind == "model" && CreateHardLink(dest, cached, IntPtr.Zero))
+            {
+                log("Модель подключена без копирования (NTFS hardlink): " + a.File);
+                return dest;
+            }
             using (var input = File.OpenRead(cached))
             using (var output = File.Create(dest)) Downloader.Copy(input, output, cancel);
             return dest;
@@ -250,6 +262,16 @@ namespace SpinalAtlas.Setup
 
         string EnsureCached(Artifact artifact, Action<long, long> progress, CancellationToken cancel)
         {
+            if (artifact.Kind == "model" && !string.IsNullOrWhiteSpace(existingRuntimeDir))
+            {
+                string existingModel = Path.Combine(existingRuntimeDir, "assets", "models", artifact.File);
+                if (IsVerified(existingModel, artifact.Size, artifact.Sha256, cancel))
+                {
+                    log("Переиспользую проверенную модель из текущей установки: " + artifact.File);
+                    return existingModel;
+                }
+            }
+
             string cacheRoot = Path.Combine(CacheDir, artifact.Sha256.Substring(0, 2), artifact.Sha256);
             Directory.CreateDirectory(cacheRoot);
             string cached = Path.Combine(cacheRoot, artifact.File);
@@ -275,7 +297,7 @@ namespace SpinalAtlas.Setup
                 return cached;
             }
 
-            if (payload.IsFull)
+            if (payload.IsFull || payload.IsUpdate)
             {
                 AssembleLocalParts(artifact, cached, progress, cancel);
                 return cached;
@@ -368,7 +390,7 @@ namespace SpinalAtlas.Setup
                                     throw new DownloadFailedException(part.File + ": локальная часть не совпадает с манифестом.");
                                 path = local; // read local parts in place, never delete the user's source
                             }
-                            else if (localOnly) throw new DownloadFailedException("В Full-комплекте отсутствует часть " + part.File);
+                            else if (localOnly) throw new DownloadFailedException("В Full-комплекте отсутствует часть " + part.File + " (проверена папка: " + sourceDirectory + "). Если установщик открыт из ZIP-архива, сначала распакуйте все файлы в одну папку.");
                             else
                             {
                                 var urls = new List<string>();

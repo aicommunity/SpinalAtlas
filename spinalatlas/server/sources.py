@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+import csv
 import hashlib
+import io as stdio
 import json
 import re
 from functools import lru_cache
@@ -14,13 +16,18 @@ from pathlib import Path
 from typing import Literal, Optional
 
 import numpy as np
+import shapely
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from scipy.interpolate import RBFInterpolator
 from shapely.errors import GEOSException
 from shapely.geometry import Polygon
+from shapely.ops import unary_union
 
 from ..core.map_quality import valid
 from ..core.paths import RESOURCES
+from ..core.pipeline import Frame
+from ..core.pipeline_neun import AxisFrame
+from ..core.register import Transform
 from ..core.report import COLORS
 from ..core.segments import about
 from .sections import SectionError, write_json
@@ -97,11 +104,25 @@ def _read(p: Path, stamp: float) -> dict:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+def _project_entry(entry: dict):
+    """Точная функция отображения координат атласа (мм) -> пиксели снимка, если записана в transforms.json."""
+    exact = entry.get("exact")
+    if isinstance(exact, dict) and "transform" in exact and "frame" in exact:
+        t = Transform.from_dict(exact["transform"])
+        fd = exact["frame"]
+        fr = AxisFrame.from_dict(fd) if fd.get("kind") == "axis_frame" else Frame.from_dict(fd)
+        return lambda xy: fr.to_image(t(xy))
+    return None
+
+
 @lru_cache(64)
-def _moves(run: Path, stamp: float) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Куда совмещение перенесло точки атласа: вариант и половина -> миллиметры атласа и пиксели снимка."""
+def _moves(run: Path, stamp: float) -> dict[str, tuple[np.ndarray, np.ndarray, object]]:
+    """Куда совмещение перенесло точки атласа: вариант и половина -> миллиметры атласа, пиксели и точное преобразование."""
     d = json.loads((run / "transforms.json").read_text(encoding="utf-8"))
-    return {k: (np.array(v["points_atlas_mm"]), np.array(v["points_image_px"])) for k, v in d.items() if "points_image_px" in v}
+    return {
+        k: (np.array(v["points_atlas_mm"]), np.array(v["points_image_px"]), _project_entry(v))
+        for k, v in d.items() if "points_image_px" in v or "exact" in v
+    }
 
 
 def digest(data: dict) -> str:
@@ -233,9 +254,12 @@ class Sources:
             if not flat:
                 continue
             xy = np.array(flat, float)
-            for side, (a, b) in sides.items():
-                a, keep = np.unique(a.round(4), axis=0, return_index=True)
-                px = np.round(RBFInterpolator(a, b[keep], kernel="thin_plate_spline", neighbors=min(60, len(a)))(xy), 1).tolist()
+            for side, (a, b, exact_fn) in sides.items():
+                if exact_fn is not None:
+                    px = np.round(exact_fn(xy), 1).tolist()
+                else:
+                    a, keep = np.unique(a.round(4), axis=0, return_index=True)
+                    px = np.round(RBFInterpolator(a, b[keep], kernel="thin_plate_spline", neighbors=min(60, len(a)))(xy), 1).tolist()
                 rings: dict[tuple, dict[str, list]] = {}
                 for sid, kind, n, part, start, size in slots:
                     rings.setdefault((sid, kind, n), {}).setdefault(part, []).append(px[start:start + size])
@@ -253,3 +277,195 @@ class Sources:
                             row |= {"muscle": v["muscle"], "title": d["muscles"].get(v["muscle"], v["muscle"]), "wide": r.get("wide", []), "chance": v.get("chance")}
                     out["levels"][c].setdefault(sid, {}).setdefault(kind, []).append(row)
         return checked_overlay(out)
+
+
+def _union_rings(rings: list[Ring]):
+    polys = []
+    for r in rings:
+        if len(r) < 3:
+            continue
+        p = Polygon(r)
+        if not p.is_valid:
+            p = p.buffer(0)
+        if not p.is_empty and p.area > 0:
+            polys.append(p)
+    if not polys:
+        return None
+    return polys[0] if len(polys) == 1 else unary_union(polys)
+
+
+def _count_in_rings(rings: list[Ring], xs: np.ndarray, ys: np.ndarray) -> int:
+    if not len(xs) or not rings:
+        return 0
+    geom = _union_rings(rings)
+    if geom is None:
+        return 0
+    return int(np.count_nonzero(shapely.contains_xy(geom, xs, ys)))
+
+
+def _read_neuron_xy(neurons_csv: Path, turns: int, width: int, height: int) -> tuple[np.ndarray, np.ndarray, int]:
+    """Координаты нейронов в пикселях повёрнутого снимка (как в view._neurons) и число внутри серого вещества."""
+    if not neurons_csv.is_file():
+        return np.empty(0, float), np.empty(0, float), 0
+    xs: list[float] = []
+    ys: list[float] = []
+    inside_gray = 0
+    t = turns % 4
+    with open(neurons_csv, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            x, y, w, h = float(r["x_px"]), float(r["y_px"]), width, height
+            for _ in range(t):
+                x, y, w, h = y, w - 1 - x, h, w
+            xs.append(x)
+            ys.append(y)
+            state = r.get("assignment")
+            if state is not None:
+                if state != "outside":
+                    inside_gray += 1
+            elif r.get("region") not in ("", "вне серого вещества", "outside"):
+                inside_gray += 1
+    return np.asarray(xs, float), np.asarray(ys, float), inside_gray
+
+
+def pool_table(neurons_csv: Path, overlay: dict, variant: str, *, turns: int = 0, width: int = 0, height: int = 0) -> dict:
+    """Подсчёт нейронов по мотонейронным пулам (ядро 50 % и широкая зона 90 %), группам мышц и зоне ChAT."""
+    xs, ys, inside_gray = _read_neuron_xy(neurons_csv, turns, width, height)
+    has_neurons = neurons_csv.is_file()
+    level_data = (overlay.get("levels") or {}).get(variant) or {}
+    meta_by_id = {s["id"]: s for s in (overlay.get("sources") or [])}
+    out_sources: list[dict] = []
+
+    for sid, sdata in level_data.items():
+        meta = meta_by_id.get(sid) or {"id": sid, "title": sid, "source": "", "groups": {}}
+        group_look = meta.get("groups") or {}
+
+        # 1. Зона мотонейронов (например, встроенный ChAT)
+        motor_entries = sdata.get("motor") or []
+        motor_row = None
+        if motor_entries:
+            ml = sum(_count_in_rings(e.get("rings") or [], xs, ys) for e in motor_entries if e.get("side") == "left")
+            mr = sum(_count_in_rings(e.get("rings") or [], xs, ys) for e in motor_entries if e.get("side") == "right")
+            motor_row = {"left": ml, "right": mr, "total": ml + mr}
+
+        # 2. Группы мышц
+        grp_acc: dict[str, dict] = {}
+        for e in sdata.get("groups") or []:
+            g = e.get("group") or ""
+            rec = grp_acc.setdefault(g, {
+                "group": g,
+                "title": (group_look.get(g) or {}).get("title", g),
+                "color": e.get("color") or (group_look.get(g) or {}).get("color", "#c0392b"),
+                "left": 0,
+                "right": 0,
+            })
+            c = _count_in_rings(e.get("rings") or [], xs, ys)
+            if e.get("side") == "left":
+                rec["left"] += c
+            elif e.get("side") == "right":
+                rec["right"] += c
+        groups_out = [{**r, "total": r["left"] + r["right"]} for r in grp_acc.values()]
+
+        # 3. Отдельные мышечные пулы (50 % ядро и 90 % зона разброса)
+        pool_acc: dict[str, dict] = {}
+        for e in sdata.get("pools") or []:
+            m = e.get("muscle") or ""
+            g = e.get("group") or ""
+            rec = pool_acc.setdefault(m, {
+                "muscle": m,
+                "title": e.get("title") or m,
+                "group": g,
+                "group_title": (group_look.get(g) or {}).get("title", g),
+                "color": e.get("color") or (group_look.get(g) or {}).get("color", "#c0392b"),
+                "chance": e.get("chance"),
+                "has_wide": False,
+                "core_left": 0,
+                "core_right": 0,
+                "wide_left": 0,
+                "wide_right": 0,
+            })
+            core_rings = e.get("rings") or []
+            wide_rings = e.get("wide") or []
+            if wide_rings:
+                rec["has_wide"] = True
+            c_core = _count_in_rings(core_rings, xs, ys)
+            c_wide = _count_in_rings(wide_rings or core_rings, xs, ys)
+            if e.get("side") == "left":
+                rec["core_left"] += c_core
+                rec["wide_left"] += c_wide
+            elif e.get("side") == "right":
+                rec["core_right"] += c_core
+                rec["wide_right"] += c_wide
+
+        pools_out = [
+            {
+                **r,
+                "core_total": r["core_left"] + r["core_right"],
+                "wide_total": r["wide_left"] + r["wide_right"],
+            }
+            for r in pool_acc.values()
+        ]
+        pools_out.sort(key=lambda r: (-r["core_total"], -r["wide_total"], -(r["chance"] or 0.0), r["title"].casefold()))
+
+        if motor_row is not None or groups_out or pools_out:
+            out_sources.append({
+                "id": sid,
+                "title": meta.get("title") or sid,
+                "source": meta.get("source") or "",
+                "motor": motor_row,
+                "groups": groups_out,
+                "pools": pools_out,
+            })
+
+    return {
+        "variant": variant,
+        "has_neurons": has_neurons,
+        "total_neurons": int(len(xs)),
+        "inside_gray": int(inside_gray),
+        "sources": out_sources,
+    }
+
+
+POOL_CSV_COLUMNS = (
+    "variant", "source_id", "source_title", "kind", "group", "group_title",
+    "muscle", "muscle_title", "chance",
+    "core_left", "core_right", "core_total",
+    "wide_left", "wide_right", "wide_total", "section_inside_gray",
+)
+
+
+def pool_table_csv(table: dict) -> str:
+    """Таблица нейронов по мышечным пулам в CSV с UTF-8 BOM (открывается в Excel без сбоя кодировки)."""
+    buf = stdio.StringIO()
+    w = csv.DictWriter(buf, POOL_CSV_COLUMNS, lineterminator="\n")
+    w.writeheader()
+    variant = table.get("variant", "")
+    inside_gray = table.get("inside_gray", 0)
+    for src in table.get("sources") or []:
+        if src.get("motor"):
+            m = src["motor"]
+            w.writerow({
+                "variant": variant, "source_id": src["id"], "source_title": src["title"],
+                "kind": "motor_zone", "group": "", "group_title": "", "muscle": "", "muscle_title": "Мотонейронная зона",
+                "chance": "", "core_left": m["left"], "core_right": m["right"], "core_total": m["total"],
+                "wide_left": "", "wide_right": "", "wide_total": "", "section_inside_gray": inside_gray,
+            })
+        for g in src.get("groups") or []:
+            w.writerow({
+                "variant": variant, "source_id": src["id"], "source_title": src["title"],
+                "kind": "group", "group": g["group"], "group_title": g["title"], "muscle": "", "muscle_title": "",
+                "chance": "", "core_left": g["left"], "core_right": g["right"], "core_total": g["total"],
+                "wide_left": "", "wide_right": "", "wide_total": "", "section_inside_gray": inside_gray,
+            })
+        for p in src.get("pools") or []:
+            w.writerow({
+                "variant": variant, "source_id": src["id"], "source_title": src["title"],
+                "kind": "pool", "group": p["group"], "group_title": p["group_title"],
+                "muscle": p["muscle"], "muscle_title": p["title"],
+                "chance": "" if p["chance"] is None else round(float(p["chance"]), 4),
+                "core_left": p["core_left"], "core_right": p["core_right"], "core_total": p["core_total"],
+                "wide_left": p["wide_left"] if p["has_wide"] else "",
+                "wide_right": p["wide_right"] if p["has_wide"] else "",
+                "wide_total": p["wide_total"] if p["has_wide"] else "",
+                "section_inside_gray": inside_gray,
+            })
+    return "\ufeff" + buf.getvalue()

@@ -249,4 +249,6 @@ def worker_env(name: str, token: str) -> Path:
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(f"SPINALATLAS_WORKER_TOKEN={token}\n")
+    from ..orchestrator.secrets import restrict_file
+    restrict_file(p)
     return p

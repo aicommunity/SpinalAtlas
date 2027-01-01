@@ -17,7 +17,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon, shape
 from shapely.ops import nearest_points, polygonize, unary_union
 
-from . import atlas, io, lamina, map_quality, measure, regions, report
+from . import atlas, io, lamina, map_quality, measure, regions, report, segments
 
 GRID = 0.05  # пикселей: до этой точности сводятся общие границы соседних областей
 SIMPLE_MM = 0.008  # упрощение линий для правки
@@ -123,7 +123,7 @@ def _half(side: str, outline: Polygon, regs: list[tuple[str, Polygon]], mm: floa
     return Half(side, outline, lines, simple, labels)
 
 
-def load(geometry: str | Path, numbers: str | Path) -> Base:
+def load(geometry: str | Path, numbers: str | Path, atlas_dir: str = segments.BUILTIN) -> Base:
     """geometry — contours.geojson расчёта, numbers — его result.json."""
     fs = json.loads(Path(geometry).read_text(encoding="utf-8"))["features"]
     result = json.loads(Path(numbers).read_text(encoding="utf-8"))
@@ -131,7 +131,7 @@ def load(geometry: str | Path, numbers: str | Path) -> Base:
     outline = {f["properties"]["side"]: shape(f["geometry"]) for f in fs if f["properties"]["name"] == "half"}
     if not outline:
         raise NoBorders("этот расчёт сделан прежней сборкой: пересчитайте срез, и границы можно будет править")
-    mm = float(np.sqrt(atlas.load()[main]["gray_matter"].area / np.mean([p.area for p in outline.values()])))
+    mm = float(np.sqrt(atlas.load(atlas_dir)[main]["gray_matter"].area / np.mean([p.area for p in outline.values()])))
     regs = {s: [(f["properties"]["name"], shape(f["geometry"])) for f in fs if f["properties"].get("candidate") == main and f["properties"]["side"] == s] for s in outline}
     original = None
     if "neurons" in result:
@@ -236,13 +236,13 @@ def build(base: Base, lines: list, labels: list) -> dict:
 def run(cfg: dict, out: Path, say) -> dict:
     """Пересчитывает результат по границам человека. Сегмент, контур и нейроны остаются из исходного расчёта."""
     from .pipeline import consensus, feat, turned
-    from .pipeline_neun import measure_profiles, partition, turn
+    from .pipeline_neun import measure_profiles, partition
     say(0.05, "Границы на срезе")
     drawn = json.loads(Path(cfg["borders"]).read_text(encoding="utf-8"))
     old = json.loads(Path(cfg["numbers"]).read_text(encoding="utf-8"))
     if map_quality.checked(cfg) and (reason := map_quality.saved_reason(old, Path(cfg["geometry"]))):
         raise NoBorders(reason)
-    base = load(cfg["geometry"], cfg["numbers"])
+    base = load(cfg["geometry"], cfg["numbers"], cfg.get("atlas_dir", segments.BUILTIN))
     made = build(base, drawn["lines"], drawn["labels"])
     if made["problems"]:
         raise NoBorders("границы не собираются в области: " + "; ".join(made["problems"][:5]))
@@ -255,8 +255,11 @@ def run(cfg: dict, out: Path, say) -> dict:
     maps[base.main] = made["regions"]
     if ("neurons" in old) != bool(cfg.get("neurons")):
         raise NoBorders("таблица нейронов не соответствует исходному расчёту")
-    if cfg.get("neurons") and "measurement_position" not in old:  # новые карты NeuN уже разбиты без перекрытий
-        maps = {i: partition(regs, gray) for i, regs in maps.items()}
+    if cfg.get("neurons"):
+        if "measurement_position" not in old:  # новые карты NeuN уже разбиты без перекрытий
+            maps = {i: partition(regs, gray) for i, regs in maps.items()}
+        else:
+            maps[base.main] = partition(maps[base.main], gray)
     if map_quality.checked(cfg) and (issue := map_quality.invalid_region(maps)):
         raise NoBorders(map_quality.geometry_reason(issue))
 
@@ -276,7 +279,7 @@ def run(cfg: dict, out: Path, say) -> dict:
         table.append({"name": n, "level": regions.level_of(n), "area": sum(q["polygon"].area for q in mine) / gray.area,
                       "sure": float((sure & here).sum() / max(1, here.sum())), "manual": any(q["origin"] == "manual" for q in mine)})
     res = {k: v for k, v in old.items() if k not in ("gray_mm2", "um_per_px")}
-    res |= {"id": cfg["id"], "sure_share": float(sure.sum() / max(1, (inside > 0).sum())), "regions": table,
+    res |= {"id": cfg["id"], "labels_scale": float(k), "sure_share": float(sure.sum() / max(1, (inside > 0).sum())), "regions": table,
             "manual": {"share": made["manual_share"], "author": drawn.get("author"), "at": drawn.get("updated_at"), "note": drawn.get("note", ""), "base": cfg["base"]}}
     if cfg.get("neurons"):
         say(0.6, "Нейроны")
@@ -284,7 +287,11 @@ def run(cfg: dict, out: Path, say) -> dict:
             rows = list(csv.DictReader(f))
         if not rows or len(rows) != old["neurons"]:
             raise NoBorders("число профилей не совпадает с исходным расчётом")
-        _, pts = turn(np.zeros((img.shape[1], img.shape[0], 3), np.uint8) if cfg["quarter_turns"] % 2 else np.zeros_like(img), np.array([[float(q["x_px"]), float(q["y_px"])] for q in rows]), cfg["quarter_turns"])
+        h0, w0 = (img.shape[1], img.shape[0]) if cfg["quarter_turns"] % 2 else img.shape[:2]
+        pts = np.array([[float(q["x_px"]), float(q["y_px"])] for q in rows], float)
+        for _ in range(cfg["quarter_turns"] % 4):
+            pts = np.c_[pts[:, 1], w0 - 1 - pts[:, 0]]
+            h0, w0 = w0, h0
         res |= measure_profiles(rows, pts, gray, maps, weights, base.main, cfg)
         manual = {r["name"] for r in maps[base.main] if r["origin"] == "manual"}
         for r in res["regions"]:
@@ -306,7 +313,7 @@ def run(cfg: dict, out: Path, say) -> dict:
     (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px повёрнутого снимка" if turns else "px", "quarter_turns": turns, "features": keep}, ensure_ascii=False), encoding="utf-8")
     io.imwrite(out / "labels.tif", (lab + 1).astype(np.uint8))
     io.imwrite(out / "agreement.tif", (agree * 255).astype(np.uint8))
-    io.imwrite(out / "mask_gray_matter.tif", inside * 255)
+    io.imwrite(out / "mask_gray_matter.tif", cv2.resize(inside * 255, img.shape[1::-1], interpolation=cv2.INTER_NEAREST))
     io.write_json(out / "result.json", res)
     page = report.edited(out, cfg, res, img, gray, made)
     lev = res["level"]

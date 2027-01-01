@@ -16,6 +16,11 @@ def checked(cfg: dict) -> bool:
     return cfg.get("map_version", 1) is not None
 
 
+def v2(cfg: dict) -> bool:
+    """Улучшенный базовый конвейер 0.0.3 (равный априор сегментов, лог-слияние половин, ±35°, TPS v2)."""
+    return (cfg.get("map_version") or 0) >= 2
+
+
 def mismatch(segment: str, position: str) -> bool:
     return position.split("_", 1)[0] != segment
 

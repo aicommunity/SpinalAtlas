@@ -16,24 +16,42 @@ MODELS = Path(__file__).parents[1] / "resources" / "models"
 SIDE = 512                # сторона квадрата, который видит сеть
 FIRST, CLOSE = 1.04, 1.22  # какую часть снимка и среза захватывает квадрат: сначала весь снимок, потом срез с полями
 NEAR = 14                 # точек вокруг лучшего места канала: по ним уточняется центр и считается уверенность
-_busy = threading.Lock()  # сеть OpenCV нельзя вызывать из двух потоков сразу
+_busy = threading.Lock()  # запасная блокировка для OpenCV DNN (если ONNX Runtime не установлен)
 
 
 @lru_cache(1)
-def _nets() -> list:
-    return [cv2.dnn.readNetFromONNX(np.fromfile(p, np.uint8)) for p in sorted(MODELS.glob("outline-*.onnx"))]  # не по пути: в нём могут быть русские буквы
+def _nets() -> tuple[str, list]:
+    """Использует потокобезопасный ONNX Runtime (если установлен), иначе OpenCV DNN с блокировкой."""
+    paths = sorted(MODELS.glob("outline-*.onnx"))
+    try:
+        import onnxruntime as ort
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 2
+        sessions = []
+        for p in paths:
+            s = ort.InferenceSession(p.read_bytes(), opts, providers=["CPUExecutionProvider"])
+            sessions.append((s, s.get_inputs()[0].name))
+        return "ort", sessions
+    except ImportError:
+        return "cv2", [cv2.dnn.readNetFromONNX(np.fromfile(p, np.uint8)) for p in paths]  # не по пути: в нём могут быть русские буквы
 
 
 def _ask(square: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Вероятности стекла, белого и серого и карта канала. Среднее по сетям, по снимку и его зеркальному отражению."""
     x = square[..., ::-1].astype(np.float32) / 255
     x = ((x - x.mean((0, 1))) / (x.std() + 0.05)).transpose(2, 0, 1)
-    kinds, canal, nets = 0.0, 0.0, _nets()
+    kinds, canal = 0.0, 0.0
+    backend, nets = _nets()
     for net in nets:
         for flip in (False, True):
-            with _busy:
-                net.setInput(np.ascontiguousarray((x[..., ::-1] if flip else x)[None]))
-                y = net.forward()[0].astype(np.float64)
+            inp = np.ascontiguousarray((x[..., ::-1] if flip else x)[None])
+            if backend == "ort":
+                sess, name = net
+                y = sess.run(None, {name: inp})[0][0].astype(np.float64)
+            else:
+                with _busy:
+                    net.setInput(inp)
+                    y = net.forward()[0].astype(np.float64)
             y = y[..., ::-1] if flip else y
             p = np.exp(y[:3] - y[:3].max(0))
             c = np.exp(y[3] - y[3].max())
@@ -79,5 +97,5 @@ def find(img: np.ndarray) -> dict | None:
     if not 0.93 * side <= near <= 1.05 * side:  # срез занимает малую часть снимка или выходит к краям: второй взгляд, поближе
         p, at, sure = _look(img, (xs.min() + xs.max() - near) / 2, (ys.min() + ys.max() - near) / 2, near)
         cord = _tissue(p)
-    gm = _largest((p[..., 2] > p[..., 1]) & (cord > 0))
+    gm = _largest((p[..., 2] > p[..., 1]) & (p[..., 2] > p[..., 0]) & (cord > 0))
     return {"cord": cord, "gm": gm, "canal": at, "sure": sure} if gm.any() else None

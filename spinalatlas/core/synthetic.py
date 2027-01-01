@@ -57,6 +57,7 @@ def section(position: str = "L4_M", stain: str = "myelin", seed: int = 0, um_per
 
     def px(poly, side):
         p = mirror(poly, side, 1, origin=(0, 0))
+        p = max(getattr(p, "geoms", [p]), key=lambda g: g.area)
         return Polygon((np.array(p.exterior.coords) * [1, -1] + [mid, top]) * k, [(np.array(r.coords) * [1, -1] + [mid, top]) * k for r in p.interiors])
 
     half_cord, half_gm = _map(cord, f), _map(gm, f)

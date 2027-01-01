@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   lease_id TEXT, lease_until REAL, worker_id TEXT, worker_name TEXT, cancel INTEGER NOT NULL DEFAULT 0,
   progress REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT '', error TEXT, exit_code INTEGER, result TEXT, extra TEXT NOT NULL DEFAULT '{}');
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state, priority, seq);
+CREATE INDEX IF NOT EXISTS jobs_section ON jobs (section, seq);
+CREATE INDEX IF NOT EXISTS jobs_type ON jobs (type, seq);
+CREATE INDEX IF NOT EXISTS jobs_lease ON jobs (lease_id);
 CREATE TABLE IF NOT EXISTS imports (operation TEXT PRIMARY KEY, receipt TEXT);
 CREATE TABLE IF NOT EXISTS workers (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, caps TEXT NOT NULL, info TEXT NOT NULL, remote INTEGER NOT NULL,
@@ -75,7 +78,7 @@ class Queue:
         self._db = sqlite3.connect(self.ws / "state" / "queue.sqlite", check_same_thread=False, isolation_level=None, timeout=15)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.execute("PRAGMA synchronous=FULL")
+        self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(SCHEMA)
         if "extra" not in {r["name"] for r in self._db.execute("PRAGMA table_info(jobs)")}:  # очередь прежней сборки
             self._db.execute("ALTER TABLE jobs ADD COLUMN extra TEXT NOT NULL DEFAULT '{}'")
@@ -121,10 +124,13 @@ class Queue:
             done = self._db.execute("SELECT id, section, type, result, finished_at, seq FROM jobs WHERE section IS NOT NULL AND state=? AND type LIKE 'section.%' AND json_extract(extra, '$.repeat_of') IS NULL ORDER BY seq", (DONE,)).fetchall()
             openn = self._db.execute(f"SELECT section, COUNT(*) FROM jobs WHERE section IS NOT NULL AND state IN ({','.join('?' * len(OPEN))}) GROUP BY section", OPEN).fetchall()
             bad = self._db.execute("SELECT id, section, error, seq FROM jobs WHERE section IS NOT NULL AND state=? ORDER BY seq", (FAILED,)).fetchall()
+        latest_done: dict[str, sqlite3.Row] = {}
         last: dict[str, int] = {}
         for r in done:
-            at(r["section"])["done"] = {"id": r["id"], "type": r["type"], "result": json.loads(r["result"]) if r["result"] else None, "finished_at": r["finished_at"]}
+            latest_done[r["section"]] = r
             last[r["section"]] = r["seq"]
+        for sid, r in latest_done.items():
+            at(sid)["done"] = {"id": r["id"], "type": r["type"], "result": json.loads(r["result"]) if r["result"] else None, "finished_at": r["finished_at"]}
         for r in openn:
             at(r[0])["open"] = r[1]
         for r in bad:
@@ -301,6 +307,17 @@ class Queue:
             raise QueueError("аренда задачи закончилась", 409)
         return r
 
+    def lease_owner(self, lease_id: str) -> str | None:
+        """Идентификатор токена вычислителя, владеющего активной арендой (None — локальный вычислитель)."""
+        with self._lock:
+            r = self._db.execute(
+                "SELECT w.token_id FROM jobs j LEFT JOIN workers w ON w.id = j.worker_id WHERE j.lease_id=? AND j.state=?",
+                (lease_id, RUNNING),
+            ).fetchone()
+            if r is None:
+                raise QueueError("аренда задачи закончилась", 409)
+            return r["token_id"]
+
     def input_files(self, lease_id: str) -> list[str]:
         with self._lock:
             r = self._held(self._db, lease_id)
@@ -318,15 +335,15 @@ class Queue:
 
     def finish(self, lease_id: str, ok: bool, result: dict | None = None, error: str | None = None, exit_code: int | None = None, retry: bool = False) -> dict:
         now = self.clock()
+        old_dir: Path | None = None
         with self._tx() as db:
             r = self._held(db, lease_id)
             out = self.work / lease_id
             if ok and not r["cancel"]:
                 final = self.runs / r["id"]
-                if final.exists():  # повторный запуск: прежний результат заменяется целиком
-                    old = self.work / f"old-{uuid.uuid4().hex}"
-                    replace_dir(final, old)
-                    shutil.rmtree(old, ignore_errors=True)
+                if final.exists():  # повторный запуск: прежний результат убирается переименованием, а удаление идёт вне транзакции
+                    old_dir = self.work / f"old-{uuid.uuid4().hex}"
+                    replace_dir(final, old_dir)
                 replace_dir(out, final)
                 db.execute("UPDATE jobs SET state=?, progress=1, stage='Готово', result=?, exit_code=?, finished_at=?, lease_id=NULL, lease_until=NULL WHERE id=?",
                            (DONE, json.dumps(result or {}, ensure_ascii=False), exit_code, now, r["id"]))
@@ -337,6 +354,8 @@ class Queue:
             else:
                 self._failed(db, r, error or "задача завершилась с ошибкой", exit_code, retry, now)
             job_id = r["id"]
+        if old_dir is not None:
+            shutil.rmtree(old_dir, ignore_errors=True)
         shutil.rmtree(self.work / lease_id, ignore_errors=True)
         return self.job(job_id)
 
@@ -424,7 +443,7 @@ class Queue:
                 raise QueueError("нет такой задачи", 404)
             if r["state"] not in FINAL:
                 raise QueueError("сначала остановите задачу", 409)
-            if any(job_id in json.loads(q[0]) for q in db.execute("SELECT depends_on FROM jobs")):
+            if any(job_id in json.loads(q[0]) for q in db.execute("SELECT depends_on FROM jobs WHERE depends_on LIKE ?", (f'%"{job_id}"%',))):
                 raise QueueError("результат нужен другой задаче: удалите сначала её", 409)
             db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
         shutil.rmtree(self.runs / job_id, ignore_errors=True)
@@ -432,7 +451,7 @@ class Queue:
             p.unlink(missing_ok=True)
 
     # --- журнал и файлы ---
-    def write_log(self, lease_id: str, offset: int, data: bytes) -> int:
+    def write_log(self, lease_id: str, offset: int, data: bytes, max_bytes: int = 64 << 20) -> int:
         """Пишет кусок журнала по смещению: повторная отправка того же куска ничего не портит."""
         with self._lock:
             r = self._held(self._db, lease_id)
@@ -440,6 +459,8 @@ class Queue:
             size = p.stat().st_size if p.exists() else 0
             if offset > size:
                 raise QueueError(f"пропущен кусок журнала: ожидалось {size}", 409)
+            if offset + len(data) > max_bytes:
+                raise QueueError("журнал задачи превысил предельный размер", 413)
             if offset == 0:
                 # Пустую папку могли убрать после старта. Не восстанавливаем отсутствующее состояние очереди.
                 self.logs.mkdir(exist_ok=True)

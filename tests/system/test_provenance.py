@@ -230,22 +230,22 @@ def test_research_repeat_tracks_numeric_resources(specimen, version):
 
 
 def test_myelin_version_is_internal_and_strict():
-    assert MyelinParams(image="a.png").model_dump()["research_version"] == 3
+    assert MyelinParams(image="a.png").model_dump()["research_version"] == 4
     assert "research_version" not in MyelinParams.model_json_schema()["properties"]
-    for version in (None, 1, 2, 3):
+    for version in (None, 1, 2, 3, 4):
         assert MyelinParams(image="a.png", research_version=version).research_version == version
-    for invalid in (False, True, 0, "1", 1.0, 4):
+    for invalid in (False, True, 0, "1", 1.0, 5):
         with pytest.raises(ValidationError):
             MyelinParams(image="a.png", research_version=invalid)
 
 
-@pytest.mark.parametrize("version", [None, 1, 2, 3])
+@pytest.mark.parametrize("version", [None, 1, 2, 3, 4])
 def test_only_exact_replay_uses_the_frozen_myelin_version(specimen, monkeypatch, version):
     c, s, job, run = specimen
     meta = json.loads((run / "inputs.json").read_bytes())
-    meta["params"].update(map_version=1, research_version=version)
+    meta["params"].update(map_version=2, research_version=version)
     io.write_json(run / "inputs.json", meta)
-    job["params"]["research_version"] = version
+    job["params"].update(map_version=2, research_version=version)
 
     async def queue(method, path, body=None, params=None):
         if method == "POST":
@@ -254,12 +254,12 @@ def test_only_exact_replay_uses_the_frozen_myelin_version(specimen, monkeypatch,
 
     monkeypatch.setattr(c.app.state.queue, "call", queue)
     direct = {"type": job["type"], "params": job["params"]}
-    assert c.post(A + "/jobs", json={"items": [direct]}).status_code == (201 if version == 3 else 422)
+    assert c.post(A + "/jobs", json={"items": [direct]}).status_code == (201 if version == 4 else 422)
     assert c.post(A + "/jobs/test1/repeat").raise_for_status().json()["params"]["research_version"] == version
     changed = {"params": {"research_version": version}}
-    assert c.post(A + "/jobs/test1/again", json=changed).raise_for_status().json()["params"]["research_version"] == 3
+    assert c.post(A + "/jobs/test1/again", json=changed).raise_for_status().json()["params"]["research_version"] == 4
     fresh = c.post(f"{A}/sections/{s['id']}/process", json={**changed, "pipeline": "myelin"})
-    assert fresh.raise_for_status().json()[0]["params"]["research_version"] == 3
+    assert fresh.raise_for_status().json()[0]["params"]["research_version"] == 4
 
 
 def test_report_preserves_the_original_version_and_checks_ventral_fields():

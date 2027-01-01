@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -28,12 +29,21 @@ def python_build() -> str:
     return sys.version.split()[0]
 
 
-def versions(lock: Path, manifest: dict) -> str:
+def versions(lock: Path, manifest: dict, removed: list[str] | None = None) -> str:
     want = {**locked(lock), "spinalatlas": manifest["product_version"]}
     bad = [f"{n}: {metadata.version(n)} вместо {v}" for n, v in want.items() if metadata.version(n) != v]
+    if removed:
+        still = []
+        for pkg in removed:
+            try:
+                ver = metadata.version(pkg)
+                still.append(f"{pkg}=={ver} не удалён")
+            except metadata.PackageNotFoundError:
+                pass
+        bad.extend(still)
     if bad:
         raise RuntimeError("; ".join(bad))
-    return f"пакетов {len(want)}"
+    return f"пакетов {len(want)}" + (f", удалено {len(removed)}" if removed else "")
 
 
 def data() -> str:
@@ -136,14 +146,40 @@ def check_networks(profile, check):
         check("расчёт Cellpose", infer)
 
 
+def scripts_check(old_runtime: Path | None) -> str:
+    """Проверяет консольную команду spinalatlas.exe и отсутствие устаревших ссылок в Scripts/."""
+    exe_dir = Path(sys.executable).resolve().parent
+    scripts_dir = exe_dir if exe_dir.name.lower() == "scripts" else exe_dir / "Scripts"
+    cli = scripts_dir / "spinalatlas.exe"
+    if not cli.is_file():
+        raise RuntimeError(f"не найдена команда {cli}")
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PYTHON")}
+    res = subprocess.run([str(cli), "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
+    if res.returncode != 0:
+        raise RuntimeError(f"spinalatlas.exe --help завершился с кодом {res.returncode}: {res.stderr[:200]}")
+    if old_runtime is not None:
+        tools_dir = Path(__file__).resolve().parent
+        if str(tools_dir) not in sys.path:
+            sys.path.insert(0, str(tools_dir))
+        import relocate_runtime  # type: ignore[import-not-found]
+        venv_dir = exe_dir.parent if exe_dir.name.lower() == "scripts" else None
+        stale = relocate_runtime.find_stale_references(scripts_dir, str(old_runtime), venv_dir)
+        if stale:
+            raise RuntimeError("в Scripts остались ссылки на прежний runtime: " + ", ".join(stale))
+    return "spinalatlas.exe работает"
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--profile", choices=("client", "cpu", "cuda"), required=True)
     p.add_argument("--lock", type=Path, required=True)
     p.add_argument("--manifest", type=Path, required=True)
+    p.add_argument("--old-runtime", type=Path)
+    p.add_argument("--removed", default="", help="Удалённые пакеты (через запятую), которых не должно остаться")
     p.add_argument("--output", type=Path)
     a = p.parse_args()
     manifest = json.loads(a.manifest.read_text(encoding="utf-8"))
+    removed_pkgs = [x.strip() for x in a.removed.split(",") if x.strip()]
     checks = []
 
     def check(name, action):
@@ -159,7 +195,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="spinalatlas-check-", ignore_cleanup_errors=True) as t:
         os.environ.update(SPINALATLAS_HOME=str(Path(t) / "ws"), SPINALATLAS_LEARN=str(Path(t) / "learn"), SPINALATLAS_CONFIG=str(Path(t) / "config"))
         check("Python", python_build)
-        check("версии пакетов", lambda: versions(a.lock, manifest))
+        check("версии пакетов", lambda: versions(a.lock, manifest, removed_pkgs))
+        check("команда spinalatlas", lambda: scripts_check(a.old_runtime))
         from spinalatlas.core.paths import init_workspace
         init_workspace()
         check("данные", data)

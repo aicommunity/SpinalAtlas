@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import time
+import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -22,6 +23,7 @@ from ..orchestrator.store import replace_dir
 from .archive_choices import Choices, histories
 from .archive_files import check_logs, check_run, portable, same_file, write_member
 from .projects import ProjectMeta, series_distances
+from .questions import merge_imported as merge_questions
 from .routes.jobs import Borders
 from .routes.sections import Conclusion, Gray, Points
 from .sections import Meta as SectionMeta
@@ -135,7 +137,7 @@ def pack(st, out: Path, projects: list[dict], jobs: list[dict], author: str, tab
 class Unpacked:
     """Архив, распакованный во временную папку под короткими именами. Каждый файл сверен с манифестом."""
 
-    def __init__(self, archive: Path, folder: Path):
+    def __init__(self, archive: Path, folder: Path, *, on_progress=None):
         self.dir, self.files = folder, {}
         try:
             z = zipfile.ZipFile(archive)
@@ -162,6 +164,10 @@ class Unpacked:
             total = sum(int(f["size"]) for f in listed.values())
             if 2 * total + (1 << 30) > shutil.disk_usage(folder).free:
                 raise SectionError(f"не хватит места: для проверки и переноса нужно {2 * total / 1e9:.1f} ГБ и резерв в 1 ГБ", 507)
+            total_files = len(listed)
+            done_bytes = 0
+            if on_progress:
+                on_progress(0, total_files, 0, total)
             for n, (name, f) in enumerate(listed.items()):
                 at = PurePosixPath(name)
                 if name not in names or names[name].file_size != f["size"] or at.is_absolute() or ".." in at.parts:
@@ -177,6 +183,23 @@ class Unpacked:
                 if size != f["size"] or h.hexdigest() != f["sha256"]:
                     raise SectionError(f"архив повреждён: {name}", 422)
                 self.files[name] = p
+                done_bytes += size
+                if on_progress:
+                    on_progress(n + 1, total_files, done_bytes, total)
+
+    def save_index(self) -> None:
+        write_json(self.dir / "index.json", {"manifest": self.m, "files": {k: v.name for k, v in self.files.items()}})
+
+    @classmethod
+    def from_staged(cls, folder: Path) -> Unpacked:
+        idx = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+        obj = cls.__new__(cls)
+        obj.dir = folder
+        obj.m = idx["manifest"]
+        obj.files = {k: folder / v for k, v in idx["files"].items()}
+        if any(not p.is_file() for p in obj.files.values()):
+            raise SectionError("временная копия архива неполна, проверьте архив заново", 404)
+        return obj
 
     def under(self, path: str) -> dict[str, Path]:
         head = path.rstrip("/") + "/"
@@ -257,9 +280,9 @@ def _inventory(a: Unpacked) -> None:
                 raise SectionError(f"отсутствует журнал расчёта {job}", 422)
 
 
-def unpack(archive: Path, folder: Path) -> Unpacked:
+def unpack(archive: Path, folder: Path, *, on_progress=None) -> Unpacked:
     try:
-        data = Unpacked(archive, folder)
+        data = Unpacked(archive, folder, on_progress=on_progress)
         _inventory(data)
         return data
     except SectionError:
@@ -273,8 +296,12 @@ def _privacy(m: dict, portable_paths: bool) -> dict:
             "includes_logs": any(n.endswith(".log") for n in m["files"]), "portable_paths": portable_paths}
 
 
-def place(st, a: Unpacked, author: str, *, preview: bool = False, resolutions: dict | None = None, inspect: str | None = None) -> tuple[dict, list[dict]]:
-    out: dict = {"about": str(a.m.get("about") or ""), "projects": [], "sections": [], "jobs": 0, "known_jobs": 0, "atlas": [], "notes": []}
+def place(st, a: Unpacked, author: str, *, preview: bool = False, resolutions: dict | None = None, inspect: str | None = None, mode: str = "merge", copy_name: str | None = None) -> tuple[dict, list[dict]]:
+    if mode not in ("merge", "copy"):
+        raise SectionError("режим импорта должен быть merge или copy", 422)
+    if mode == "copy":
+        return _place_copy(st, a, author, preview=preview, resolutions=resolutions, inspect=inspect, copy_name=copy_name)
+    out: dict = {"about": str(a.m.get("about") or ""), "projects": [], "sections": [], "jobs": 0, "known_jobs": 0, "atlas": [], "notes": [], "mode": "merge"}
     choices = Choices(st, resolutions or {}, inspect)
     out["privacy"] = _privacy(a.m, all(portable(PurePosixPath(key).name, p) is None for key, p in a.files.items()))
     present = {s["uid"]: s for s in st.sections.all()}
@@ -302,7 +329,8 @@ def place(st, a: Unpacked, author: str, *, preview: bool = False, resolutions: d
             old = st.projects.add(meta, str(d.get("created_by") or author), d.get("created_at"), uid=p["uid"])
             out["projects"].append({"id": old["id"], "name": old["name"], "state": "new"})
         else:
-            if any((old.get(k) or "").strip().casefold() != (d.get(k) or "").strip().casefold() for k in ("animal", "species", "sex", "age_group", "age", "group")):
+            if (any((old.get(k) or "").strip().casefold() != (d.get(k) or "").strip().casefold() for k in ("animal", "species", "sex", "age_group", "age", "group"))
+                    or old.get("age_days") != d.get("age_days")):
                 raise SectionError(f"совпал идентификатор проекта «{old['name']}», но сведения о животном различаются", 409)
             out["projects"].append({"id": old["id"], "name": old["name"], "state": "known"})
         homes[p["id"]] = old["id"]
@@ -320,7 +348,7 @@ def place(st, a: Unpacked, author: str, *, preview: bool = False, resolutions: d
                 raise SectionError(f"этот снимок уже есть под другим постоянным номером: «{hashes[s['sha256']]['name']}». Проверьте происхождение среза", 409)
             image = a.files[f"{s['path']}/снимок/{d['file']}"]
             meta = SectionMeta.model_validate({**{k: d[k] for k in SectionMeta.model_fields if k in d}, "project": homes[s["project"]]})
-            here = st.sections.add(image, str(d["original_name"]), meta, str(d.get("created_by") or author), uid=s["uid"])
+            here = st.sections.add(image, str(d["original_name"]), meta, str(d.get("created_by") or author), move=False, uid=s["uid"])
             if here["sha256"] != s["sha256"]:
                 raise SectionError(f"снимок «{s['name']}» не тот, что описан в архиве", 422)
             p = st.sections.root / here["id"] / "section.json"
@@ -344,6 +372,10 @@ def place(st, a: Unpacked, author: str, *, preview: bool = False, resolutions: d
                 out["notes"].append(f"Сохранён местный порядок серии «{p['name']}».")
             elif current.get("distance_mm", {}) != measurements:
                 out["notes"].append(f"Сохранены местные расстояния серии «{p['name']}».")
+        qrel = f"{p['path']}/questions.json"
+        if qrel in a.files:
+            valid_uids = {s["uid"] for s in st.sections.by_project(homes[p["id"]])}
+            merge_questions(st.projects.folder(homes[p["id"]]), a.json(qrel), valid_uids, author, out["notes"], p["name"])
     for rel in a.m["snapshots"]:
         name, text = PurePosixPath(rel).name, a.files[rel].read_bytes()
         existing = st.existing / "atlas_edits" / "snapshots" / name
@@ -360,6 +392,183 @@ def place(st, a: Unpacked, author: str, *, preview: bool = False, resolutions: d
         out["atlas"].append({"id": e["id"], "state": st.atlas.adopt(e["id"], a.json(e["path"]), choices.atlas)})
     choices.finish(out, preview)
     return out, rows
+
+
+def _place_copy(st, a: Unpacked, author: str, *, preview: bool, resolutions: dict | None, inspect: str | None, copy_name: str | None) -> tuple[dict, list[dict]]:
+    """Загружает проекты из архива как новые независимые копии (новые UID, перемапленные расчёты и вопросы)."""
+    out: dict = {"about": str(a.m.get("about") or ""), "projects": [], "sections": [], "jobs": 0, "known_jobs": 0, "atlas": [], "notes": [], "mode": "copy"}
+    choices = Choices(st, resolutions or {}, inspect)
+    out["privacy"] = _privacy(a.m, all(portable(PurePosixPath(key).name, p) is None for key, p in a.files.items()))
+    names = {p["name"].casefold() for p in st.projects.all()}
+    if a.m["schema"] < 3:
+        out["notes"].append("Старый формат архива. Постоянные номера восстановлены по исходным записям.")
+    where: dict[str, str] = {}
+    uid_map: dict[str, str] = {}  # старый section_uid → новый section_uid
+    project_uid_map: dict[str, str] = {}  # старый project_uid → новый project_uid
+    homes: dict[str, str] = {}
+    job_map: dict[str, str] = {j["id"]: uuid.uuid4().hex[:16] for j in a.m["jobs"]}
+    custom_name = (copy_name or "").strip() if len(a.m["projects"]) == 1 else ""
+    for p in a.m["projects"]:
+        d = a.json(f"{p['path']}/project.json")
+        old_puid = p.get("uid") or d.get("uid") or identity("project", p["id"], d)
+        title = name = custom_name or d["name"].strip()
+        n = 1
+        while name.casefold() in names:
+            n += 1
+            suffix = f" ({n})"
+            name = title[:120 - len(suffix)] + suffix
+        names.add(name.casefold())
+        meta = ProjectMeta.model_validate({**{k: d[k] for k in ProjectMeta.model_fields if k in d}, "name": name})
+        created = st.projects.add(meta, author, time.time(), uid=uuid.uuid4().hex)
+        homes[p["id"]] = created["id"]
+        project_uid_map[old_puid] = created["uid"]
+        if d.get("uid"):
+            project_uid_map[d["uid"]] = created["uid"]
+        out["projects"].append({"id": created["id"], "name": created["name"], "state": "new"})
+    for s in a.m["sections"]:
+        d = a.json(f"{s['path']}/снимок/section.json")
+        image = a.files[f"{s['path']}/снимок/{d['file']}"]
+        new_uid = uuid.uuid4().hex
+        meta = SectionMeta.model_validate({**{k: d[k] for k in SectionMeta.model_fields if k in d}, "project": homes[s["project"]]})
+        here = st.sections.add(image, str(d["original_name"]), meta, str(d.get("created_by") or author), move=False, uid=new_uid, allow_duplicate_sha=True)
+        p_file = st.sections.root / here["id"] / "section.json"
+        write_json(p_file, {**json.loads(p_file.read_text(encoding="utf-8")), "created_at": float(d.get("created_at") or time.time()), **({"scale_from": "файл"} if d.get("scale_from") else {})})
+        where[s["id"]] = here["id"]
+        uid_map[s["uid"]] = here["uid"]
+        out["sections"].append({"id": here["id"], "name": here["name"], "state": "new", "marks": _marks_copy(st, a, s, here["id"], job_map, out["notes"])})
+    for p in a.m["projects"]:
+        order = f"{p['path']}/series.json"
+        if order in a.files:
+            saved = a.json(order)
+            old_uids = {s["id"]: s["uid"] for s in a.m["sections"] if s["project"] == p["id"]}
+            series = [where[i] for i in saved["order"] if i in old_uids]
+            measurements = {where[i]: v for i, v in series_distances(saved, old_uids).items()}
+            if series:
+                st.projects.save_series(homes[p["id"]], series, author, 0, distance_mm=measurements,
+                                        uids={where[i]: uid_map[uid] for i, uid in old_uids.items()})
+        qrel = f"{p['path']}/questions.json"
+        if qrel in a.files:
+            raw_q = a.json(qrel)
+            remapped_secs = [{**entry, "section_uid": uid_map[entry["section_uid"]]} for entry in (raw_q.get("sections") or []) if entry.get("section_uid") in uid_map]
+            remapped_q = {**raw_q, "sections": remapped_secs}
+            valid_uids = {s["uid"] for s in st.sections.by_project(homes[p["id"]])}
+            merge_questions(st.projects.folder(homes[p["id"]]), remapped_q, valid_uids, author, out["notes"], p["name"])
+    for rel in a.m["snapshots"]:
+        name, text = PurePosixPath(rel).name, a.files[rel].read_bytes()
+        existing = st.existing / "atlas_edits" / "snapshots" / name
+        if existing.exists():
+            continue
+        to = st.workspace / "atlas_edits" / "snapshots" / name
+        if SNAPSHOT.match(name) and hashlib.sha256(text).hexdigest()[:16] == name[:16] and not to.exists():
+            to.parent.mkdir(parents=True, exist_ok=True)
+            to.write_bytes(text)
+    rows = _runs_copy(st, a, where, uid_map, project_uid_map, job_map, author, out)
+    for e in a.m["atlas"]:
+        out["atlas"].append({"id": e["id"], "state": st.atlas.adopt(e["id"], a.json(e["path"]), choices.atlas)})
+    choices.finish(out, preview)
+    return out, rows
+
+
+def _marks_copy(st, a: Unpacked, s: dict, sid: str, job_map: dict[str, str], notes: list[str]) -> list[str]:
+    files, done = a.under(f"{s['path']}/разметка"), []
+    folder = st.workspace / "annotations" / sid
+
+    def remap_mark(kind: str, d: dict) -> dict:
+        if kind in ("conclusion", "borders") and isinstance(d.get("job"), str) and d["job"] in job_map:
+            d = {**d, "job": job_map[d["job"]]}
+        if kind == "borders" and isinstance(d.get("base"), str) and d["base"] in job_map:
+            d = {**d, "base": job_map[d["base"]]}
+        return d
+
+    for kind, model in KINDS.items():
+        if f"{kind}.json" in files:
+            d = remap_mark(kind, a.json(f"{s['path']}/разметка/{kind}.json"))
+            try:
+                model.model_validate(content(d))
+            except ValidationError:
+                notes.append(f"{s['name']}: разметка «{kind}» в архиве испорчена, пропущена")
+            else:
+                write_json(folder / f"{kind}.json", d)
+                done.append(kind)
+    hist_prefix = f"{s['path']}/разметка/history"
+    for rel_name in sorted(a.under(hist_prefix)):
+        if not rel_name.endswith(".json") or "/" in rel_name or "\\" in rel_name:
+            continue
+        kind = rel_name.partition("-")[0]
+        model = KINDS.get(kind)
+        if model is None:
+            continue
+        try:
+            hd = remap_mark(kind, a.json(f"{hist_prefix}/{rel_name}"))
+            model.model_validate(content(hd))
+        except (SectionError, ValidationError, ValueError, TypeError):
+            continue
+        write_json(folder / "history" / rel_name, hd)
+    return done
+
+
+def _runs_copy(st, a: Unpacked, where: dict[str, str], uid_map: dict[str, str], project_uid_map: dict[str, str], job_map: dict[str, str], author: str, out: dict) -> list[dict]:
+    def remap_val(v):
+        if not isinstance(v, str):
+            return v
+        if v in job_map:
+            return job_map[v]
+        if (q := re.match(r"^(images|annotations)/([a-z0-9-]+)/(.+)$", v)) and q[2] in where:
+            return f"{q[1]}/{where[q[2]]}/{q[3]}"
+        if (q := re.match(r"^runs/([0-9a-f]{16})/(.+)$", v)) and q[1] in job_map:
+            return f"runs/{job_map[q[1]]}/{q[2]}"
+        return v
+
+    def remap_params(params: dict) -> dict:
+        res = {k: remap_val(v) for k, v in params.items()}
+        if isinstance(res.get("specimen"), dict):
+            sp = dict(res["specimen"])
+            if sp.get("uid") in uid_map:
+                sp["uid"] = uid_map[sp["uid"]]
+            if sp.get("project_uid") in project_uid_map:
+                sp["project_uid"] = project_uid_map[sp["project_uid"]]
+            res["specimen"] = sp
+        return res
+
+    rows = []
+    for j in a.m["jobs"]:
+        new_id = job_map[j["id"]]
+        to = st.workspace / "runs" / new_id
+        d = a.json(f"{j['path']}/inputs.json")
+        d["params"] = remap_params(d["params"])
+        for f in d["files"].values():
+            f["path"] = remap_val(f.get("path"))
+        logs = j.get("logs") or ({str(j.get("attempt") or 1): j["log"]} if j.get("log") else {})
+        work = st.workspace / "runs" / ".work" / f"import-{new_id}"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        for name, p in a.under(j["path"]).items():
+            if "\\" in name or ":" in name or ".." in PurePosixPath(name).parts:
+                raise SectionError(f"недопустимое имя файла: {name}", 422)
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, work / name)
+        write_json(work / "inputs.json", d)
+        replace_dir(work, to)
+        for attempt, path in logs.items():
+            folder = st.workspace / "state" / "logs"
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(a.files[path], folder / f"{new_id}.{int(attempt)}.log")
+        extra = dict(j.get("extra") or {})
+        for key in ("repeat_of", "after"):
+            if isinstance(extra.get(key), str) and extra[key] in job_map:
+                extra[key] = job_map[extra[key]]
+        extra["imported"] = {"by": author, "at": time.time(), "from": str(j.get("created_by") or ""), "copied_from": j["id"]}
+        rows.append({
+            **{k: j.get(k) for k in ROW},
+            "id": new_id,
+            "depends_on": [job_map.get(dep, dep) for dep in (j.get("depends_on") or [])],
+            "section": where[j["section"]],
+            "params": remap_params(j["params"]),
+            "created_by": author,
+            "extra": extra,
+        })
+    out["jobs"] = len(rows)
+    return sorted(rows, key=lambda r: r["created_at"] or 0)
 
 
 def _marks(st, a: Unpacked, s: dict, sid: str, known: bool, notes: list[str], choices: Choices) -> list[str]:

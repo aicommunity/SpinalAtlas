@@ -10,20 +10,12 @@ import numpy as np
 from shapely.geometry import Polygon, box, mapping
 from shapely.ops import unary_union
 
-from . import atlas, io, level, map_quality, measure, orient, regions, register, report, segment, segments
+from . import align, atlas, io, level, map_quality, measure, orient, regions, register, report, segment, segments
 
 
-def axis_tilt(gm: np.ndarray, canal) -> tuple[float, float]:
+def axis_tilt(gm: np.ndarray, canal, *, max_deg: float = 10.0) -> tuple[float, float]:
     """Наклон срединной линии в градусах: поворот вокруг канала с наибольшей зеркальной симметрией."""
-    h, w = gm.shape
-    best = (-1.0, 0.0)
-    for a in np.arange(-10, 10.01, 0.5):
-        m = cv2.getRotationMatrix2D(canal, a, 1)
-        m[0, 2] += w - canal[0]
-        r = cv2.warpAffine(gm, m, (2 * w + 1, h), flags=cv2.INTER_NEAREST) > 0
-        f = r[:, ::-1]
-        best = max(best, (float((r & f).sum() / (r | f).sum()), float(a)))
-    return best[1], best[0]
+    return align.tilt_around_canal(gm, canal, max_deg=max_deg)
 
 
 class Frame:
@@ -32,7 +24,8 @@ class Frame:
     def __init__(self, canal, tilt: float, side: str, scale: float):
         a = np.radians(tilt)
         self.r = np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]])  # снимок -> выпрямленный
-        self.c, self.s, self.k = np.array(canal), -1 if side == "left" else 1, scale
+        self.c, self.s, self.k = np.array(canal, float), -1 if side == "left" else 1, float(scale)
+        self.tilt, self.side = float(tilt), side
 
     def to_half(self, px):
         q = (np.asarray(px, float) * self.k - self.c) @ self.r.T
@@ -41,6 +34,13 @@ class Frame:
     def to_image(self, xy):
         xy = np.asarray(xy, float)
         return (np.c_[self.s * xy[:, 0], -xy[:, 1]] @ self.r + self.c) / self.k
+
+    def to_dict(self) -> dict:
+        return {"kind": "frame", "canal": self.c.tolist(), "tilt": self.tilt, "side": self.side, "scale": self.k}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Frame:
+        return cls(data["canal"], data["tilt"], data["side"], data["scale"])
 
 
 def poly_map(p, f):
@@ -93,12 +93,23 @@ def pick(order: list[str], prob: dict[str, float], cfg: dict, edits: dict | None
     return traced, skipped, {i: prob[i] / total for i in traced}, total
 
 
+def _largest_poly(g) -> Polygon:
+    """После buffer(0) самопересекающийся контур может стать MultiPolygon: берём самую крупную часть."""
+    parts = [q for q in getattr(g, "geoms", [g]) if q.geom_type == "Polygon" and q.area > 0]
+    if not parts:
+        raise ValueError("контур имеет нулевую площадь")
+    return max(parts, key=lambda q: q.area)
+
+
 def _conditional(shape: np.ndarray, fraction: float, ref: np.ndarray, usual: dict | None, sd: float, allowed: np.ndarray) -> np.ndarray:
     """Нормируем внутри диапазона. Мягкое ограничение не должно превратиться в запрет при округлении exp к нулю."""
     p = np.maximum(np.asarray(shape[allowed], dtype=float), np.finfo(float).tiny)
     if not np.isnan(fraction):
         if usual:
-            p = p * level.age_likelihood([fraction], ref[allowed], **usual)[0]
+            diff = level._gray_to_white([fraction])[0] - level._gray_to_white(ref[allowed]) - usual["log_shift"]
+            error = (diff / usual["log_sd"]) ** 2
+            with np.errstate(over="ignore"):
+                p = p * np.exp(-0.5 * (error - error.min()))
         else:
             # Снимаем общий штраф до деления на малый разброс, сохраняя различия даже на далёком диапазоне.
             error = np.log(fraction / ref[allowed]) ** 2
@@ -111,44 +122,67 @@ def _conditional(shape: np.ndarray, fraction: float, ref: np.ndarray, usual: dic
     return out
 
 
-def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True) -> dict:
+def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True, *, v2: bool = False) -> dict:
     """trust — контур похож на бабочку. По негодному контуру не судят ни о сегменте, ни о возрасте.
 
     cfg["age"]: adult или young — возраст животного известен, "" — неизвестен. Без этого ключа о возрасте ничего не говорится.
+    v2=True включает равный априор по сегментам (устраняет 1,5× смещение 3- vs 2-позиционных сегментов)
+    и логарифмическое объединение половин с контролем асимметрии.
     """
-    ids, measure, age = list(ref), cfg.get("measure", "iou_shape"), cfg.get("age")
-    cal, usual = level.load_calibration(measure), level.load_ages()[age] if age else None
-    frac = np.array([r["fraction"] for r in ref.values()])
-    by_side, shape_only, extra = {}, {}, {}
+    ids, measure_name, age = list(ref), cfg.get("measure", "iou_shape"), cfg.get("age")
+    age_days = cfg.get("age_days")
+    cal_key = "iou_stretch_v2" if (v2 and measure_name == "iou_stretch") else measure_name
+    cal = level.load_calibration(cal_key)
+    usual = level.age_params(age or "", age_days, v2=v2) if (age or (v2 and age_days is not None)) else None
+    ref_list = list(ref.values())
+    frac = np.array([r["fraction"] for r in ref_list])
+    prior = level.segment_prior(ids) if v2 else None
+    by_side, shape_only, min_dist, extra = {}, {}, {}, {}
     unrestricted = np.ones(len(ids), bool)
     valid = set(segments.allowed(ids, cfg.get("limit")))
     allowed = np.array([i in valid for i in ids])
     sd = cfg.get("fraction_log_sd", 0.6)
     for k, q in sides.items():
-        p = level.probabilities(level.scores(q, list(ref.values()), (measure,)), cal["temperature"])
+        if v2:
+            raw_d = level.distance([q], ref_list, measure_name)[0]
+            min_dist[k] = float(np.min(raw_d)) if raw_d.size else float("inf")
+            med = float(np.median(raw_d))
+            sc = raw_d / med if med > 0 else raw_d
+        else:
+            sc = level.scores(q, ref_list, (measure_name,))
+        p = level.probabilities(sc, cal["temperature"], prior=prior)
         shape_only[k] = p
         by_side[k] = _conditional(p, q["fraction"], frac, usual, sd, allowed)
     if cfg.get("limit"):  # сегмент известен человеку: остальные позиции не рассматриваются
         order = segments.order(ids)
         lo, hi = sorted(order.index(s) for s in cfg["limit"])
-        free = np.mean([_conditional(shape_only[k], q["fraction"], frac, usual, sd, unrestricted) for k, q in sides.items()], 0)
+        free_sides = {k: _conditional(shape_only[k], q["fraction"], frac, usual, sd, unrestricted) for k, q in sides.items()}
+        free = level.fuse_sides(free_sides, unrestricted, min_dist)[0] if v2 else np.mean(list(free_sides.values()), 0)
         best, mass = _best(level.by_segment(free, ids))
         extra = {"limit": [order[lo], order[hi]], "unlimited": {"best_segment": best, "mass_within_1": mass}}
     whole = float(np.mean([q["fraction"] for q in sides.values()]))
-    if age is not None and trust and measure == "iou_stretch" and np.isfinite(whole):
-        looks = level.seems(np.mean(list(shape_only.values()), 0) * allowed, whole, frac, age)
-        if looks != (age or "adult"):
+    if v2:
+        shape_fused, _ = level.fuse_sides(shape_only, unrestricted, min_dist)
+        p, side_weights = level.fuse_sides(by_side, allowed, min_dist)
+        extra["bilateral_agreement"] = level.bilateral_agreement(by_side, ids, side_weights)
+    else:
+        shape_fused = np.mean(list(shape_only.values()), 0)
+        p = np.mean(list(by_side.values()), 0)
+    if (age is not None or (v2 and age_days is not None)) and trust and measure_name == "iou_stretch" and np.isfinite(whole):
+        looks = level.seems(shape_fused * allowed, whole, frac, age or "", age_days=age_days if v2 else None, v2=v2)
+        expected_group = age or ("adult" if age_days is None or int(age_days) >= 180 else "young")
+        if looks != expected_group:
             extra["age"] = {"seems": looks}
-    if age:
-        extra["age"] = {"group": age, **usual, **extra.get("age", {})}
-    p = np.mean(list(by_side.values()), 0)
+    if usual is not None:
+        eff_group = age or ("adult" if age_days is None or int(age_days) >= 180 else "young")
+        extra["age"] = {"group": eff_group, **usual, **extra.get("age", {})}
     seg = level.by_segment(p, ids)
     best, mass = _best(seg)
-    if trust and mass < cfg["min_mass"] and not cfg.get("limit") and measure == "iou_stretch" and (z := level.zone(seg)):
+    if trust and mass < cfg["min_mass"] and not cfg.get("limit") and measure_name == "iou_stretch" and (z := level.zone(seg)):
         extra["zone"] = z
     return {"extra": extra, "ids": ids, "p": p, "segments": seg, "best_segment": best, "mass_within_1": mass, "refused": mass < cfg["min_mass"] or not trust,
             "sides": {k: max((s := level.by_segment(v, ids)), key=s.get) for k, v in by_side.items()},
-            "shape_only": level.by_segment(np.mean(list(shape_only.values()), 0), ids), "calibration": cal | ({"measure": measure} if measure != "iou_shape" else {})}
+            "shape_only": level.by_segment(shape_fused, ids), "calibration": cal | ({"measure": measure_name} if measure_name != "iou_shape" else {})}
 
 
 def consensus(maps: dict, weights: dict, shape, z: float, main: str | None = None, *, preserve_holes: bool = True) -> tuple[list[str], np.ndarray, np.ndarray]:
@@ -214,8 +248,9 @@ def species_issue(cfg: dict) -> str:
 
 
 def refuse(cfg: dict, out: Path, gray: Polygon, origin: str, reason: str, lev: dict | None = None, extra: tuple = (), count: int | None = None, hint: int | None = None,
-           issue: dict | None = None, doubts: list[str] | None = None) -> dict:
+           issue: dict | None = None, doubts: list[str] | None = None, *, upright: dict | None = None, sides: dict | None = None, section: dict | None = None) -> dict:
     """Сохранить только наблюдения и объяснение, не строя атласную карту."""
+    from .section_research import integration
     data = {"refused": True, "best_segment": None, "mass_within_1": 0.0, "positions": {}, "segments": {}}
     if lev:
         data.update(lev["extra"])
@@ -228,14 +263,18 @@ def refuse(cfg: dict, out: Path, gray: Polygon, origin: str, reason: str, lev: d
         result["map_issue"] = issue
     if doubts:
         result["doubts"] = doubts
+    # В v4 независимая оценка и данные для серии считаются даже при отказе основной карты (если контур валиден).
+    if lev is not None and upright is not None and sides is not None and section is not None:
+        integration.attach(result, cfg, upright, sides, section)
     io.write_json(out / "result.json", result)
     features = [feat(gray, name="gray_matter", origin=origin), *extra]
     io.write_json(out / "contours.geojson", {"type": "FeatureCollection", "units": "px", "quarter_turns": cfg.get("quarter_turns", 0), "features": features})
     page = out / "report.html"
     turn = f"<p>Проверьте поворот снимка. Возможно, его нужно повернуть ещё {report.TURN[hint]}.</p>" if hint and map_quality.checked(cfg) else ""
     note = "Назначения и площади не рассчитаны." if issue and issue["code"] == "invalid_geometry" else "Перенос областей не выполнялся."
+    extra_html = report.research(result["level"])
     page.write_text('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Отказ</title><h1>Карта не построена</h1>'
-                    f'<p>{html.escape(reason)}</p>{turn}<p>Контуры сохранены отдельно. {note}</p></html>', encoding="utf-8")
+                    f'<p>{html.escape(reason)}</p>{turn}<p>Контуры сохранены отдельно. {note}</p>{extra_html}</html>', encoding="utf-8")
     return {"report": str(page), "text": "Карта не построена. " + reason, "out": str(out), "result": result}
 
 
@@ -263,53 +302,60 @@ def run_config(cfg: dict, out: Path | None = None, say=silent) -> dict:
 def run(cfg: dict, out: Path, say=silent) -> dict:
     from .section_research import integration
 
+    is_v2 = map_quality.v2(cfg)
+    atlas_dir = cfg.get("atlas_dir", segments.BUILTIN)
     edits = read_edits(cfg)
     say(0.02, "Чтение снимка")
     img = turned(io.imread(cfg["image"]), cfg.get("quarter_turns", 0))
     say(0.05, "Контуры среза и серого вещества")
     trace = json.loads(io.resolve(cfg["gray"]).read_text(encoding="utf-8")) if cfg.get("gray") else None
-    s = segment.myelin(img, gray=trace and trace["xy"], center=trace and trace.get("canal"), edge=trace and trace.get("cord"), how=cfg.get("contour", "rules"))
+    s = segment.myelin(img, gray=trace and trace["xy"], center=trace and trace.get("canal"), edge=trace and trace.get("cord"),
+                       how=cfg.get("contour", "rules"), atlas_dir=atlas_dir, trim_tongue=is_v2, adaptive=is_v2)
     k = s["scale"]
     ring = np.array(mask_polygon(s["gm"], k).exterior.coords)
     if s["canal"] is None:
-        hint = orient.from_ring(ring, [level.from_atlas(v) for v in atlas.load(cfg.get("atlas_dir", segments.BUILTIN)).values()])
+        hint = orient.from_ring(ring, [level.from_atlas(v) for v in atlas.load(atlas_dir).values()])
         raise segment.NotFound("центральный канал не найден. " + (f"Похоже, срез нужно повернуть ещё {report.TURN[hint]}. " if hint else "Проверьте поворот среза. ")
                                + "Канал можно указать и вручную вместе с контуром серого вещества")
-    tilt, symmetry = axis_tilt(s["gm"], s["canal"])
+    tilt, symmetry = axis_tilt(s["gm"], s["canal"], max_deg=align.MAX_TILT_DEG if is_v2 else 10.0)
+    if is_v2 and abs(tilt) >= align.TILT_WARN_DEG:
+        s["doubts"] = [*s["doubts"], f"Большой наклон оси среза ({tilt:+.0f}°): проверьте поворот снимка"]
     rot = cv2.getRotationMatrix2D(s["canal"], tilt, 1)
     upright = {n: cv2.warpAffine(s[n], rot, s["gm"].shape[::-1], flags=cv2.INTER_NEAREST) for n in ("gm", "cord")}
 
     say(0.2, "Сегмент среза")
-    def stop(reason: str, estimate=None, issue=None, check_turn=False):
+    def stop(reason: str, estimate=None, issue=None, check_turn=False, with_sides=None):
         cord = feat(mask_polygon(s["cord"], k), name="cord", origin="manual" if trace and trace.get("cord") else "image")
         canal = {"type": "Feature", "geometry": {"type": "Point", "coordinates": (np.array(s["canal"]) / k).tolist()},
                  "properties": {"name": "canal", "origin": "manual" if trace and trace.get("canal") else "image" if s["canal_seen"] else "computed"}}
         hint = orient.from_ring(ring, list(ref.values())) if estimate is not None or check_turn else None
         return refuse(cfg, out, mask_polygon(s["gm"], k), "manual" if trace else "image", reason, estimate, (cord, canal), hint=hint, issue=issue,
-                      doubts=s["doubts"] if map_quality.checked(cfg) else None)
+                      doubts=s["doubts"] if map_quality.checked(cfg) else None,
+                      upright=upright if with_sides is not None else None, sides=with_sides, section=s if with_sides is not None else None)
 
     if issue := species_issue(cfg):
         return stop(issue)
-    at = atlas.load(cfg.get("atlas_dir", segments.BUILTIN))
+    at = atlas.load(atlas_dir)
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     sides = {n: level.from_masks(upright["gm"], upright["cord"], s["canal"], n) for n in ("left", "right")}
-    lev = estimate_level(sides, ref, cfg["level"], trust=segment.NOT_BUTTERFLY not in s["doubts"])
+    lev = estimate_level(sides, ref, cfg["level"], trust=segment.NOT_BUTTERFLY not in s["doubts"], v2=is_v2)
     if lev["refused"] and ("specimen" in cfg or map_quality.checked(cfg)):
         if segment.NOT_BUTTERFLY in s["doubts"]:
             if map_quality.checked(cfg):
                 return stop(f"Причина отказа — {segment.NOT_BUTTERFLY}.", check_turn=True)
             return stop("Контур не похож на серое вещество. Проверьте снимок, поворот и границы.")
-        return stop("Сегмент определён неуверенно. Проверьте контур или задайте диапазон по протоколу.", lev)
+        return stop("Сегмент определён неуверенно. Проверьте контур или задайте диапазон по протоколу.", lev, with_sides=sides)
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     hint = orient.from_ring(ring, list(ref.values()))
     traced, skipped, weights, total = pick(order, prob, cfg, edits)
     if issue := position_issue(cfg, lev, traced[0], s["doubts"]):
-        return stop(map_quality.conflict(lev["best_segment"], traced[0]), lev, issue)
+        return stop(map_quality.conflict(lev["best_segment"], traced[0]), lev, issue, with_sides=sides)
 
-    gm_px, cord_px = Polygon(trace["xy"]).buffer(0) if trace else mask_polygon(s["gm"], k), mask_polygon(s["cord"], k)
+    gm_px = _largest_poly(Polygon(trace["xy"]).buffer(0)) if trace else mask_polygon(s["gm"], k)
+    cord_px = mask_polygon(s["cord"], k)
     if trace and trace.get("cord"):
-        cord_px = Polygon(trace["cord"]).buffer(0)
+        cord_px = _largest_poly(Polygon(trace["cord"]).buffer(0))
     maps, reg, halves = {i: [] for i in traced}, {}, []
     for step, side in enumerate(("left", "right")):
         say(0.45 + 0.2 * step, "Совмещение с атласом")
@@ -318,16 +364,22 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         target = max(getattr(target, "geoms", [target]), key=lambda g: g.area)
         halves.append(feat(poly_map(target, fr.to_image), name="half", side=side))
         for i in traced:
-            regs = regions.load(i, edits, cfg.get("atlas_dir", segments.BUILTIN))
+            regs = regions.load(i, edits, atlas_dir)
             body = regions.main_body(at[i]["gray_matter"], regs)
-            t = register.fit(body, target)
+            t = register.fit(body, target, anchor_canal=bool(s["canal_seen"]) if is_v2 else False, version=2 if is_v2 else 1)
             reg[f"{i}_{side}"] = register.quality(t, body, target)
             pts = np.array(body.segmentize(0.05).exterior.coords)[:-1]
             grid = np.vstack([pts, register._grid(body)[::7]])
             reg[f"{i}_{side}"]["points_atlas_mm"] = grid.round(4).tolist()
             reg[f"{i}_{side}"]["points_image_px"] = fr.to_image(t(grid)).round(2).tolist()
+            if is_v2:
+                reg[f"{i}_{side}"]["exact"] = {"transform": t.to_dict(), "frame": fr.to_dict()}
             for r in regions.warp(regs, t):
-                g = poly_map(r["polygon"].intersection(target), fr.to_image)
+                inter = r["polygon"].intersection(target)
+                g = poly_map(inter, fr.to_image)
+                # Жесткий аффинный перенос (to_image) гомеоморфен: если inter валиден, самопересечение в g — артефакт float64.
+                if is_v2 and inter.is_valid and not g.is_valid:
+                    g = g.buffer(0)
                 if g.area > 0:
                     maps[i].append({**r, "polygon": g, "side": side})
 
@@ -361,6 +413,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     (out / "contours.geojson").write_text(json.dumps({"type": "FeatureCollection", "units": "px повёрнутого снимка" if cfg.get("quarter_turns") else "px", "quarter_turns": cfg.get("quarter_turns", 0), "features": fs}, ensure_ascii=False), encoding="utf-8")
     io.write_json(out / "transforms.json", reg)
     res = {"id": cfg["id"], "canal_px": canal_px, "tilt_deg": tilt, "symmetry": symmetry, "fraction": float(s["gm"].sum() / s["cord"].sum()),
+           "labels_scale": float(z),
            "level": {"refused": bool(lev["refused"]), "best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]),
                      "by_side": lev["sides"], "segments": lev["segments"], "shape_only": lev["shape_only"], "positions": prob, "calibration": lev["calibration"], **lev["extra"]},
            "candidates": traced, "weights": weights, "probability_covered": total, "higher_but_not_traced": skipped,

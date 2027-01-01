@@ -1,4 +1,4 @@
-"""Нейроны. Пока: совмещение двух панорам одного среза и пороговый счёт как нижняя планка качества."""
+"""Нейроны: совмещение панорам, детекция, объединение масок Cellpose/StarDist и сопоставление с разметкой."""
 from __future__ import annotations
 
 import cv2
@@ -58,9 +58,9 @@ def detect_hsv(img: np.ndarray, v_max: int, s_min: int, min_area: int) -> np.nda
     return _relabel(cv2.connectedComponents(m)[1], min_area)
 
 
-def contrast(img: np.ndarray, area: np.ndarray | None = None) -> float:
+def contrast(img: np.ndarray, area: np.ndarray | None = None, dark: np.ndarray | None = None) -> float:
     """Насколько самые тёмные клетки темнее фона. Делает порог сравнимым между снимками разной яркости и склейки."""
-    d = shrink(darkness(img), 0.25)
+    d = shrink(darkness(img) if dark is None else dark, 0.25)
     return float(np.percentile(d if area is None else d[shrink(area.astype(np.uint8), 0.25) > 0], 99.5))
 
 
@@ -108,11 +108,16 @@ def centers(lab: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def labeled_centers(lab: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Центры, площади и исходные номера. В старых масках не все номера представлены."""
-    counts = np.bincount(lab.ravel())
+    ys, xs = np.nonzero(lab)
+    if not len(ys):
+        return np.zeros((0, 2), float), np.zeros(0, np.int64), np.zeros(0, np.int64)
+    vals = lab[ys, xs]
+    counts = np.bincount(vals)
     ids = np.flatnonzero(counts[1:]) + 1
     n = counts[ids]
-    y, x = np.indices(lab.shape)
-    return np.c_[np.bincount(lab.ravel(), x.ravel())[ids] / n, np.bincount(lab.ravel(), y.ravel())[ids] / n], n, ids
+    sx = np.bincount(vals, weights=xs.astype(np.float64))[ids]
+    sy = np.bincount(vals, weights=ys.astype(np.float64))[ids]
+    return np.c_[sx / n, sy / n], n, ids
 
 
 def match(lab: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float = 15.0) -> dict:
@@ -130,29 +135,97 @@ def match(lab: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float = 15
 
 
 def pairs(c: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float, inside: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Номера клеток и точек, которые соответствуют друг другу. inside — лежит ли точка внутри самой клетки."""
+    """Номера клеток и точек, которые соответствуют друг другу. inside — лежит ли точка внутри самой клетки.
+
+    Разреженное сопоставление через cKDTree и связные компоненты двудольного графа: результат математически
+    совпадает с плотной задачей о назначениях, но не требует O(N*M) памяти на больших панорамах.
+    """
+    from collections import deque
+
     from scipy.optimize import linear_sum_assignment
+    from scipy.spatial import cKDTree
+
     if not len(c) or not len(points):
         return np.zeros(0, int), np.zeros(0, int)
-    d = np.linalg.norm(c[:, None] - points[None], axis=2)
-    ok = d <= tol if inside is None else (d <= tol) | inside
-    i, j = linear_sum_assignment(np.where(ok, d - 1e3 - 1e3 * sure[None], 0))
-    good = ok[i, j]
-    return i[good], j[good]
+    c = np.asarray(c, float)
+    points = np.asarray(points, float)
+    sure = np.asarray(sure, bool)
+
+    # Строим разреженные допустимые рёбра (клетка i, точка j)
+    edges_i: dict[int, set[int]] = {}
+    edges_j: dict[int, set[int]] = {}
+    tree = cKDTree(points)
+    for i, js in enumerate(tree.query_ball_point(c, tol)):
+        if js:
+            edges_i[i] = set(js)
+            for j in js:
+                edges_j.setdefault(j, set()).add(i)
+    if inside is not None:
+        in_i, in_j = np.nonzero(inside)
+        for i, j in zip(in_i.tolist(), in_j.tolist()):
+            edges_i.setdefault(i, set()).add(j)
+            edges_j.setdefault(j, set()).add(i)
+
+    if not edges_i:
+        return np.zeros(0, int), np.zeros(0, int)
+
+    out_i: list[int] = []
+    out_j: list[int] = []
+    visited_i: set[int] = set()
+    for start_i in sorted(edges_i):
+        if start_i in visited_i:
+            continue
+        comp_i: list[int] = []
+        comp_j: set[int] = set()
+        queue: deque[int] = deque([start_i])
+        visited_i.add(start_i)
+        while queue:
+            u = queue.popleft()
+            comp_i.append(u)
+            for v in edges_i[u]:
+                if v not in comp_j:
+                    comp_j.add(v)
+                    for nxt in edges_j[v]:
+                        if nxt not in visited_i:
+                            visited_i.add(nxt)
+                            queue.append(nxt)
+        ci = np.array(sorted(comp_i), int)
+        cj = np.array(sorted(comp_j), int)
+        d = np.linalg.norm(c[ci, None] - points[None, cj], axis=2)
+        ok = d <= tol if inside is None else (d <= tol) | inside[np.ix_(ci, cj)]
+        cost = np.where(ok, d - 1e3 - 1e3 * sure[cj][None], 0.0)
+        ri, rj = linear_sum_assignment(cost)
+        good = ok[ri, rj]
+        out_i.extend(ci[ri[good]].tolist())
+        out_j.extend(cj[rj[good]].tolist())
+
+    if not out_i:
+        return np.zeros(0, int), np.zeros(0, int)
+    order = np.argsort(out_i)
+    return np.asarray(out_i, int)[order], np.asarray(out_j, int)[order]
 
 
-def by_areas(c: np.ndarray, marked: list[dict], areas: list[dict], tol: float = 15.0) -> dict:
+def by_areas(c: np.ndarray, marked: list[dict], areas: list[dict], tol: float = 15.0,
+             labels: np.ndarray | None = None, ids: np.ndarray | None = None) -> dict:
     """Насколько найденные клетки c совпали с разметкой человека внутри участков, которые он разметил целиком.
 
     Клетки ищутся и чуть за краем участка: иначе пара, разделённая его границей, считалась бы и пропуском, и ошибкой.
+    Если передана карта масок labels (и соответствующие номера ids), точка внутри тела крупной клетки тоже засчитывается.
     """
     pts, sure = np.array([[p["x"], p["y"]] for p in marked], float).reshape(-1, 2), np.array([p["sure"] for p in marked], bool)
+    if labels is not None and ids is None:
+        ids = np.arange(1, len(c) + 1, dtype=np.int64)
+    pt_lab = None
+    if labels is not None and len(pts):
+        xy_i = np.clip(np.round(pts).astype(int), 0, np.array(labels.shape[::-1]) - 1)
+        pt_lab = labels[xy_i[:, 1], xy_i[:, 0]]
     rows, missed, extra = [], [], []
     for a in areas:
         def within(q, by=0.0, a=a):
             return (q[:, 0] >= a["x"] - by) & (q[:, 0] < a["x"] + a["width"] + by) & (q[:, 1] >= a["y"] - by) & (q[:, 1] < a["y"] + a["height"] + by)
         k, n = np.where(within(c, tol))[0], np.where(within(pts, tol))[0]
-        i, j = pairs(c[k], pts[n], sure[n], tol)
+        inside = (pt_lab[n][None] == ids[k][:, None]) if (pt_lab is not None and ids is not None and len(k) and len(n)) else None
+        i, j = pairs(c[k], pts[n], sure[n], tol, inside=inside)
         real = np.zeros(len(pts), bool)
         real[n[j]] = True
         paired = np.zeros(len(c), bool)

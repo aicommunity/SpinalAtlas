@@ -13,7 +13,7 @@ def check(root: Path) -> None:
     scripts = base / "tests"
     required = [root / "docs/build.py", base / "payload.toml", root / "spinalatlas/resources/models.json", scripts / "installed_maps.py", scripts / "installed_segment.py",
                 root / "frontend/public/icon.svg", root / "LICENSE", root / "THIRD_PARTY_NOTICES.md", base / "build/requirements.txt"]
-    required += [base / "build" / f"{name}.py" for name in ("candidate", "common", "build", "version", "probe", "runtime_validation",
+    required += [base / "build" / f"{name}.py" for name in ("candidate", "common", "build", "version", "probe", "runtime_validation", "relocate_runtime",
                                                           "make_notices", "make_icon", "make_payload", "fetch", "locks")]
     required += [base / "locks" / f"{name}.lock" for name in ("cpu", "client", "cuda")]
     required += [scripts / f"{name}.ps1" for name in ("vm_check", "smoke", "upgrade_smoke", "action_policy_smoke", "full_offline_smoke", "vcredist_smoke")]

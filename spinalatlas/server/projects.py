@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import time
 import uuid
@@ -14,6 +15,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import questions as qmod
 from .sections import ID, SectionError, Sections, identity, slug, write_json
 
 NO_ANIMAL = "Без животного"
@@ -43,6 +45,7 @@ class ProjectMeta(BaseModel):
     group: str = Field("", max_length=80)
     sex: Literal["", "female", "male"] = ""
     age_group: Literal["", "unknown", "adult", "young"] = ""
+    age_days: Optional[int] = Field(None, ge=0, le=7300)
     age: str = Field("", max_length=80)
     protocol: str = Field("", max_length=4000)
     note: str = Field("", max_length=4000)
@@ -128,6 +131,30 @@ class Projects:
         p = self.folder(pid) / "series.json"
         return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {"order": [], "revision": 0}
 
+    def questions(self, pid: str) -> dict:
+        """Вопросы к эксперту и сохранённые ответы по проекту."""
+        return qmod.load(self.folder(pid))
+
+    def save_questions(self, pid: str, body: qmod.QuestionsBody, author: str) -> dict:
+        with self._lock:
+            return qmod.save(self.folder(pid), body, author)
+
+    def answer_questions(self, pid: str, patch: qmod.AnswerPatch, author: str) -> dict:
+        with self._lock:
+            return qmod.patch_answers(self.folder(pid), patch, author)
+
+    def init_questions(self, pid: str, author: str, overwrite: bool = False) -> dict:
+        with self._lock:
+            folder = self.folder(pid)
+            cur = qmod.load(folder)
+            if cur["revision"] > 0 and not overwrite and qmod.summary(cur)["has_questions"]:
+                return cur
+            proj = self.get(pid)
+            secs = self.sections.by_project(pid)
+            tpl = qmod.default_template(proj, secs)
+            tpl.base = cur["revision"]
+            return qmod.save(folder, tpl, author)
+
     def save_series(self, pid: str, order: list[str], author: str, base: int | None, *,
                     distance_mm: dict[str, float] | None = None, uids: dict[str, str] | None = None) -> dict:
         with self._lock:
@@ -147,15 +174,36 @@ class Projects:
             write_json(self.folder(pid) / "series.json", new)
             return new
 
-    def delete(self, pid: str) -> None:
+    def delete(self, pid: str, *, cascade: bool = False) -> None:
         with self._lock:
             folder = self.folder(pid)
-            n = sum(s["project"] == pid for s in self.sections.all())
-            if n:
-                raise SectionError(f"в проекте ещё есть срезы ({n}): сначала перенесите их или удалите", 409)
-            trash = self.sections.ws / "state" / "trash" / f"{int(time.time())}-project-{pid}"
-            trash.parent.mkdir(parents=True, exist_ok=True)
+            secs = self.sections.by_project(pid)
+            if secs and not cascade:
+                raise SectionError(f"в проекте ещё есть срезы ({len(secs)}): сначала перенесите их или удалите", 409)
+            trash_root = self.sections.ws / "state" / "trash"
+            trash_root.mkdir(parents=True, exist_ok=True)
+            stamp = int(time.time())
+            trash = trash_root / f"{stamp}-project-{pid}"
+            n = 2
+            while trash.exists():
+                trash = trash_root / f"{stamp + n}-project-{pid}"
+                n += 1
             os.replace(folder, trash)
+            if secs:
+                sec_root = trash / "sections"
+                sec_root.mkdir(parents=True, exist_ok=True)
+                for s in secs:
+                    sid = s["id"]
+                    s_dir = sec_root / sid
+                    s_dir.mkdir(parents=True, exist_ok=True)
+                    src_img = self.sections.root / sid
+                    if src_img.exists():
+                        os.replace(src_img, s_dir / "image")
+                    src_ann = self.sections.ws / "annotations" / sid
+                    if src_ann.exists():
+                        os.replace(src_ann, s_dir / "annotations")
+                    self.sections._invalidate(sid)
+                    shutil.rmtree(self.sections.thumbs / sid, ignore_errors=True)
 
     # --- корзина ---
     def trash(self) -> list[dict]:
@@ -167,11 +215,14 @@ class Projects:
                 continue
             d = json.loads(file.read_text(encoding="utf-8"))
             home = self.root / d.get("project", "") / "project.json" if kind == "section" and d.get("project") else None
-            out.append({"id": p.name, "kind": kind, "name": d["name"], "at": int(when), "project": json.loads(home.read_text(encoding="utf-8"))["name"] if home and home.is_file() else None})
+            sec_count = len(list((p / "sections").glob("*/image/section.json"))) if kind == "project" and (p / "sections").is_dir() else 0
+            out.append({"id": p.name, "kind": kind, "name": d["name"], "at": int(when),
+                        "project": json.loads(home.read_text(encoding="utf-8"))["name"] if home and home.is_file() else None,
+                        "sections": sec_count})
         return out
 
     def restore(self, item: str, author: str) -> dict:
-        """Возвращает срез или проект на прежнее место. Если место занято, срез получает новый номер, проект — отказ."""
+        """Возвращает срез или проект (вместе со срезами, если удалялся целиком) на прежнее место."""
         with self._lock:
             row = next((r for r in self.trash() if r["id"] == item), None)
             if row is None:
@@ -181,10 +232,30 @@ class Projects:
                 pid = rest.removeprefix("project-")
                 if (self.root / pid).exists() or any(q["name"].casefold() == row["name"].casefold() for q in self.all()):
                     raise SectionError(f"проект «{row['name']}» уже есть: переименуйте его, чтобы вернуть удалённый", 409)
+                bundled = sorted((p / "sections").glob("*/image/section.json")) if (p / "sections").is_dir() else []
                 os.replace(p, self.root / pid)
+                restored_sec_dir = self.root / pid / "sections"
+                if bundled and restored_sec_dir.is_dir():
+                    for sec_json in sorted(restored_sec_dir.glob("*/image/section.json")):
+                        s_box = sec_json.parents[1]
+                        orig_sid = s_box.name
+                        d = json.loads(sec_json.read_text(encoding="utf-8"))
+                        sid, n = orig_sid, 2
+                        while (self.sections.root / sid).exists() or (self.sections.ws / "annotations" / sid).exists():
+                            sid, n = f"{orig_sid}-{n}", n + 1
+                        if sid != orig_sid and "uid" not in d:
+                            d["uid"] = identity("section", orig_sid, d)
+                            write_json(sec_json, d)
+                        d["project"] = pid
+                        write_json(sec_json, d)
+                        os.replace(s_box / "image", self.sections.root / sid)
+                        if (s_box / "annotations").exists():
+                            os.replace(s_box / "annotations", self.sections.ws / "annotations" / sid)
+                        self.sections._invalidate(sid)
+                    shutil.rmtree(restored_sec_dir, ignore_errors=True)
                 return {"kind": "project", "id": pid}
             d = json.loads((p / "image" / "section.json").read_text(encoding="utf-8"))
-            if same := next((s for s in self.sections.all() if s["sha256"] == d["sha256"]), None):
+            if same := next((s for s in self.sections.all() if s["sha256"] == d["sha256"] and s["project"] == d.get("project", "")), None):
                 raise SectionError(f"этот снимок снова загружен: «{same['name']}»", 409)
             sid, n = rest, 2
             while (self.sections.root / sid).exists() or (self.sections.ws / "annotations" / sid).exists():
@@ -199,8 +270,35 @@ class Projects:
             except OSError:
                 os.replace(self.sections.root / sid, p / "image")
                 raise
+            self.sections._invalidate(sid)
             if not list(p.iterdir()):
                 p.rmdir()
             if not (self.root / d.get("project", "") / "project.json").is_file() or not d.get("project"):
                 self.sections.move(sid, self.for_animal("", author)["id"])  # прежний проект тоже удалён
             return {"kind": "section", "id": sid}
+
+    def purge(self, item: str) -> dict:
+        """Удаляет элемент из корзины безвозвратно."""
+        with self._lock:
+            row = next((r for r in self.trash() if r["id"] == item), None)
+            if row is None:
+                raise SectionError("в корзине этого нет", 404)
+            target = (self.sections.ws / "state" / "trash" / item).resolve()
+            root = (self.sections.ws / "state" / "trash").resolve()
+            if not target.is_relative_to(root) or target == root:
+                raise SectionError("недопустимый путь в корзине", 400)
+            shutil.rmtree(target)
+            return {"deleted": 1, "kind": row["kind"], "name": row["name"]}
+
+    def purge_all(self) -> dict:
+        """Очищает всю корзину безвозвратно."""
+        with self._lock:
+            items = self.trash()
+            root = (self.sections.ws / "state" / "trash").resolve()
+            deleted = 0
+            for row in items:
+                target = (root / row["id"]).resolve()
+                if target.is_relative_to(root) and target != root and target.exists():
+                    shutil.rmtree(target)
+                    deleted += 1
+            return {"deleted": deleted}

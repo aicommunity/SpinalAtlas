@@ -62,7 +62,7 @@ def probe(url: str, verify: bool = True) -> dict:
 def add(url: str, name: str | None = None, user: str | None = None, password: str | None = None, verify: bool = True) -> dict:
     url = normal_url(url)
     info = probe(url, verify)
-    entry = {"name": name or urlsplit(url).hostname, "url": url, "verify": verify, "token": None, "user": None, "role": None}
+    entry = {"name": name or urlsplit(url).hostname, "url": url, "verify": verify, "token": None, "token_id": None, "user": None, "role": None}
     if info["auth_required"]:
         if not user or not password:
             raise ConnectError("серверу нужны имя и пароль")
@@ -70,7 +70,7 @@ def add(url: str, name: str | None = None, user: str | None = None, password: st
         if r.status_code != 201:
             raise ConnectError(r.json().get("detail", "вход не выполнен"))
         d = r.json()
-        entry |= {"token": d["token"], "user": d["user"], "role": d["role"]}
+        entry |= {"token": d["token"], "token_id": d.get("id"), "user": d["user"], "role": d["role"]}
     return _store(entry)
 
 
@@ -115,18 +115,21 @@ def answer(i: str, p: dict) -> dict:
         return {"state": "waiting"}  # связь пропала на миг: просьба ещё живёт
     if d["state"] != "allowed":
         return {"state": d["state"]}
-    return {"state": "allowed", "connection": _store({"name": p["name"], "url": p["url"], "verify": p["verify"], "token": d["token"], "user": d["user"], "role": d["role"]})}
+    return {"state": "allowed", "connection": _store({"name": p["name"], "url": p["url"], "verify": p["verify"], "token": d["token"], "token_id": d.get("id"), "user": d["user"], "role": d["role"]})}
 
 
 def remove(name: str) -> None:
     data = load()
     gone = find(name)
-    if gone["token"]:  # отзываем токен на сервере, если он доступен
+    if gone["token"]:  # отзываем только собственный токен этого подключения, если сервер доступен
         try:
             h = {"authorization": f"Bearer {gone['token']}"}
-            for t in httpx.get(f"{gone['url']}/api/v1/auth/tokens", headers=h, timeout=5, verify=gone["verify"]).json():
-                if t["title"] == socket.gethostname():
-                    httpx.delete(f"{gone['url']}/api/v1/auth/tokens/{t['id']}", headers=h, timeout=5, verify=gone["verify"])
+            if tid := gone.get("token_id"):
+                httpx.delete(f"{gone['url']}/api/v1/auth/tokens/{tid}", headers=h, timeout=5, verify=gone["verify"])
+            else:
+                for t in httpx.get(f"{gone['url']}/api/v1/auth/tokens", headers=h, timeout=5, verify=gone["verify"]).json():
+                    if t["title"] == socket.gethostname():
+                        httpx.delete(f"{gone['url']}/api/v1/auth/tokens/{t['id']}", headers=h, timeout=5, verify=gone["verify"])
         except (httpx.TransportError, ValueError, KeyError, TypeError):
             pass
     data["servers"] = [s for s in data["servers"] if s["name"] != name]
@@ -153,4 +156,4 @@ def current() -> dict | None:
 
 
 def public(s: dict) -> dict:
-    return {k: v for k, v in s.items() if k != "token"}
+    return {k: v for k, v in s.items() if k not in ("token", "token_id")}

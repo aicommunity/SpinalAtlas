@@ -804,7 +804,7 @@ def test_contour_and_points_on_section(local, page, tmp_path):
         page.mouse.click(c[0] + dx, c[1] + dy)
     expect(page.locator(".warning", has_text="Контур не замкнут")).to_be_visible()
     page.mouse.dblclick(c[0] - 140, c[1] + 100)
-    expect(page.locator(".border-gray.filled")).to_have_count(1)
+    expect(page.locator(".border-gray.border-closed")).to_have_count(1)
     page.get_by_role("button", name="Сохранить").click()
     expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
     ring = httpx.get(f"{url}/api/v1/sections/{s['id']}/gray").json()["xy"]
@@ -1159,3 +1159,115 @@ def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
     page.once("dialog", lambda d: d.accept())
     page.locator(".sources").get_by_role("button", name="Удалить").click()
     expect(page.locator(".sources").get_by_role("button", name="Удалить")).to_have_count(0)
+
+
+def test_pencil_contour_and_fill_toggle(local, page, tmp_path):
+    """Карандаш в редакторах контуров, границ и атласа (по умолчанию старый режим, переключение запоминается) и отключаемая заливка бабочки."""
+    _, url = local
+    s = drawn(url, tmp_path, "L4_M", "Для карандаша")
+    # Запускаем карту по исходному автоконтуру заранее, пока проверяем редактор контуров
+    j = httpx.post(f"{url}/api/v1/sections/{s['id']}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]
+    page.goto(f"{url}/sections/{s['id']}/gray")
+    expect(page.locator(".border-gray.border-found.border-closed")).to_have_count(1, timeout=60_000)
+    # По умолчанию — прежний режим «Точки», заливка серого вещества выключена
+    expect(page.get_by_role("button", name="Точки", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_role("button", name="Карандаш", exact=True)).to_have_attribute("aria-pressed", "false")
+    fill_box = page.get_by_label("Заливка серого вещества")
+    expect(fill_box).not_to_be_checked()
+    expect(page.locator(".border-gray.filled")).to_have_count(0)
+    fill_box.check()
+    expect(page.locator(".border-gray.filled")).to_have_count(1)
+    fill_box.uncheck()
+    expect(page.locator(".border-gray.filled")).to_have_count(0)
+    # Упрощение плотного автоконтура и отмена
+    before_v = page.locator(".vertex").count()
+    assert before_v > 40
+    page.get_by_role("button", name="Упростить точки").click()
+    after_v = page.locator(".vertex").count()
+    assert 3 <= after_v < before_v
+    page.keyboard.press("Control+z")
+    expect(page.locator(".vertex")).to_have_count(before_v)
+    # Переключение на «Карандаш» и обводка контура целиком одним движением (с небольшим перехлёстом на стыке)
+    page.get_by_role("button", name="Карандаш", exact=True).click()
+    expect(page.get_by_role("button", name="Карандаш", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".vertex")).to_have_count(0)
+    b = page.locator(".canvas svg").bounding_box()
+    cx, cy = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+    angles = np.linspace(0, 2.08 * np.pi, 36)
+    pts = [(cx + 110 * np.cos(a), cy + 80 * np.sin(a)) for a in angles]
+    page.mouse.move(*pts[0])
+    page.mouse.down()
+    for pt in pts[1:]:
+        page.mouse.move(*pt)
+    page.mouse.up()
+    expect(page.locator(".border-gray.border-closed:not(.border-found)")).to_have_count(1)
+    expect(page.locator(".problem")).to_have_count(0)
+    page.get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_role("status").filter(has_text="Сохранено")).to_be_visible()
+    saved = httpx.get(f"{url}/api/v1/sections/{s['id']}/gray").json()["xy"]
+    assert 6 <= len(saved) <= 40
+    # Переключение инструмента и выключенная заливка запоминаются после перезагрузки
+    page.reload()
+    expect(page.get_by_role("button", name="Карандаш", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_label("Заливка серого вещества")).not_to_be_checked()
+    # Карандаш и запоминание слоя областей в редакторе границ на срезе
+    wait(lambda: httpx.get(f"{url}/api/v1/jobs/{j['id']}").json()["state"] == "done", 60)
+    page.goto(f"{url}/jobs/{j['id']}/borders")
+    expect(page.get_by_role("button", name="Выбор", exact=True)).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="Карандаш", exact=True).click()
+    expect(page.get_by_role("button", name="Карандаш", exact=True)).to_have_attribute("aria-pressed", "true")
+    page.get_by_label("Области").uncheck()
+    page.reload()
+    expect(page.get_by_role("button", name="Карандаш", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_label("Области")).not_to_be_checked()
+    before_own = page.locator(".border-lines.border-own").count()
+    b = page.locator(".canvas svg").bounding_box()
+    page.mouse.move(b["x"] + b["width"] * 0.45, b["y"] + b["height"] * 0.45)
+    page.mouse.down()
+    for step in range(1, 10):
+        page.mouse.move(b["x"] + b["width"] * (0.45 + 0.01 * step), b["y"] + b["height"] * (0.45 + 0.005 * step))
+    page.mouse.up()
+    expect(page.locator(".border-lines.border-own")).to_have_count(before_own + 1)
+    # Карандаш в редакторе атласа (отдельное запоминание инструмента, по умолчанию «Выбор»)
+    page.once("dialog", lambda d: d.accept())
+    page.goto(f"{url}/atlas/L4_M")
+    expect(page.get_by_role("button", name="Выбор", exact=True)).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="Карандаш", exact=True).click()
+    expect(page.get_by_role("button", name="Карандаш", exact=True)).to_have_attribute("aria-pressed", "true")
+    page.reload()
+    expect(page.get_by_role("button", name="Карандаш", exact=True)).to_have_attribute("aria-pressed", "true")
+
+
+def test_project_shows_all_sections_and_map_fill_persists(local, page, tmp_path):
+    """На странице проекта сразу видны все срезы без кнопки «Все», а отключение «Цвет пластин» сохраняется между картой и срезом."""
+    _, url = local
+    pid = httpx.post(f"{url}/api/v1/projects", json={"name": "Все срезы", "species": "кошка", "age_group": "adult", "stain": "myelin"}).json()["id"]
+    first_id = None
+    for n in range(1, 7):
+        f = tmp_path / f"s{n}.png"
+        io.imwrite(f, synthetic.section("L4_M", "myelin", 100 + n)[0])
+        sec = httpx.post(f"{url}/api/v1/sections", files={"file": (f.name, f.read_bytes())}, data={"meta": json.dumps({"name": f"срез {n}", "stain": "myelin", "project": pid})}).json()
+        if first_id is None:
+            first_id = sec["id"]
+    page.goto(f"{url}/projects/{pid}")
+    expect(page.locator(".tile")).to_have_count(6)
+    expect(page.get_by_role("link", name="Все", exact=True)).to_have_count(0)
+    page.get_by_label("Найти срез").fill("срез 5")
+    expect(page.locator(".tile")).to_have_count(1)
+    page.get_by_label("Найти срез").fill("")
+    expect(page.locator(".tile")).to_have_count(6)
+    # Отключение «Цвет пластин» на карте сохраняется и на странице среза
+    j = httpx.post(f"{url}/api/v1/sections/{first_id}/process", json={"pipeline": "myelin", "params": {"candidates": 1}}).json()[0]
+    wait(lambda: httpx.get(f"{url}/api/v1/jobs/{j['id']}").json()["state"] == "done", 60)
+    page.goto(f"{url}/jobs/{j['id']}")
+    fill_cb = page.get_by_label("Цвет пластин")
+    expect(fill_cb).to_be_checked()
+    fill_cb.uncheck()
+    expect(page.locator(".result svg path[fill-opacity]")).to_have_count(0)
+    page.goto(f"{url}/sections/{first_id}")
+    expect(page.get_by_label("Цвет пластин")).not_to_be_checked()
+    assert page.locator(".whole svg path.border").first.evaluate("e => e.style.fill") == "none"
+    page.get_by_label("Показать карту").uncheck()
+    expect(page.locator(".whole svg path.border")).to_have_count(0)
+    page.reload()
+    expect(page.get_by_label("Показать карту")).not_to_be_checked()

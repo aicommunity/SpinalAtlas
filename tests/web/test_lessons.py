@@ -140,7 +140,7 @@ class Learner:
                 put.append(at)
                 self.p.mouse.click(*at)
         self.p.keyboard.press("Enter")
-        expect(self.p.locator(".border-gray.filled:not(.border-found)")).to_have_count(1)
+        expect(self.p.locator(".border-gray.border-closed:not(.border-found)")).to_have_count(1)
 
     def save(self):
         self.button("Сохранить").click()

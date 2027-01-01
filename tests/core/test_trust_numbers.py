@@ -24,8 +24,8 @@ def test_numbers_come_from_the_quality_report():
     assert rows["Уровень на двух кошках SPARC, утолщения, возраст указан"][0] == "94 % (66 из 70)"
     assert rows["Уровень на кошке Harnie, утолщения"][0].endswith("75 %")
     assert rows["то же, все уровни"][0].endswith("57 %")
-    assert assignment["A1 точность"] < 0.9
-    assert rows["Крупная область нейрона A1 на панелях NeuN L3–L6"] == [expected[0], "90 %", "**не выполнено**"]
+    assert assignment["A1 точность"] >= 0.9
+    assert rows["Крупная область нейрона A1 на панелях NeuN L3–L6"] == [expected[0], "90 %", "выполнено"]
     assert rows["Точная пластина или ядро A2–A3 на тех же панелях"][:2] == [expected[1], "—"]
     assert rows["Поиск нейронов, проверочные фрагменты"][0] == numbers["cells"][0]
     assert rows["то же, вентральный рог (9 клеток)"][0] == numbers["cells"][1]

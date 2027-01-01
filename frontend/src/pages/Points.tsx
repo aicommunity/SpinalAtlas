@@ -1,17 +1,20 @@
-import { memo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { get, put, url, type Job, type Section, type XY } from '../api';
-import { Canvas, type Pointer } from '../Canvas';
+import { del, get, getText, put, type Job, type Section, type XY } from '../api';
+import { Canvas, type CanvasOverlay, type Pointer } from '../Canvas';
 import { guess, readTable, toPoints, type Table } from '../cellTable';
-import { dist } from '../geometry';
 import { useProject, useProjectTrail } from '../here';
 import { useHistory } from '../history';
 import { num, percent, useT, type Key } from '../i18n';
+import { ImageAdjustments } from '../ImageAdjustments';
 import { useSession } from '../session';
-import { Button, Dialog, errorText, Field, Loaded, Page, useLoad, useNotice } from '../ui';
+import { rotateBox, rotatePoint, SpatialGrid, unrotateBox, unrotatePoint } from '../spatial';
+import { overviewImageUrl } from '../tiles';
+import { Button, ConfirmDialog, Dialog, errorText, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 import { Versions } from '../Versions';
 import { Workspace } from '../Workspace';
 import { useLeaveGuard } from './AtlasEditor';
+import { turned } from './Gray';
 
 interface Point { x: number; y: number; sure: boolean }
 interface Area { name: string; x: number; y: number; width: number; height: number }
@@ -20,14 +23,14 @@ interface Saved { points: Point[]; areas?: Area[]; revision: number; author: str
 interface Counted { tp: number; fp: number; fn: number; precision: number; recall: number; f1: number }
 interface Score { job: string; jobs: { id: string; seq: number; cells: number | null }[]; areas: (Counted & { name: string })[]; total: Counted; missed: XY[]; extra: XY[] }
 type Kind = 'points' | 'control';
-type Tool = 'sure' | 'doubt' | 'area';
+type Tool = 'sure' | 'doubt' | 'area' | 'erase';
 
 const draft = (s: Saved | null): Draft => ({ points: s?.points ?? [], areas: s?.areas ?? [] });
 const fromCsv = (text: string): Point[] => text.replace(/^\uFEFF/, '').trim().split(/\r?\n/).slice(1).map((r) => r.split(',')).map((r) => ({ x: Number(r[1]), y: Number(r[2]), sure: true }));
 
 async function foundCells(section: string, signal?: AbortSignal): Promise<Point[]> {
   const jobs = await get<Job[]>(`/jobs?section=${section}&type=cells.segment&state=done&limit=1`, signal);
-  return jobs.length ? fromCsv(await (await fetch(url(`/jobs/${jobs[0].id}/files/cells.csv`), { signal })).text()) : [];
+  return jobs.length ? fromCsv(await getText(`/jobs/${jobs[0].id}/files/cells.csv`, signal)) : [];
 }
 
 /** points — нейроны всего снимка: правка найденных программой. control — участки, где человек отметил всё сам: по ним программу оценивают. */
@@ -39,13 +42,11 @@ export function PointsPage({ kind }: { kind: Kind }) {
     const found = kind === 'points' && (!raw || other) ? await foundCells(id, s).catch(() => []) : [];
     return { section, saved: other ? null : raw, revision: raw?.revision ?? 0, found };
   }, [id, kind]);
-  return <Loaded state={state}>{(d) => <Editor key={`${id}${kind}${d.revision}`} kind={kind} {...d} />}</Loaded>;
+  return <Loaded state={state}>{(d) => <Editor key={`${id}${kind}${d.revision}`} kind={kind} {...d} onReverted={state.reload} />}</Loaded>;
 }
 
-const Dots = memo(({ points, k }: { points: Point[]; k: number }) => <>{points.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={5 / k} className={p.sure ? 'dot' : 'dot dot-doubt'} />)}</>);
-
-/** Точки хранятся в пикселях исходного снимка, без поворота: так же, как в таблице найденных клеток. */
-function Editor({ kind, section, saved, revision: first, found }: { kind: Kind; section: Section; saved: Saved | null; revision: number; found: Point[] }) {
+/** Точки хранятся в пикселях исходного снимка (без поворота), а показываются с учётом quarter_turns на 2D-canvas (60 FPS). */
+function Editor({ kind, section, saved, revision: first, found, onReverted }: { kind: Kind; section: Section; saved: Saved | null; revision: number; found: Point[]; onReverted: () => void }) {
   const t = useT();
   const { can } = useSession();
   const { ok, fail } = useNotice();
@@ -56,64 +57,177 @@ function Editor({ kind, section, saved, revision: first, found }: { kind: Kind; 
   const [revision, setRevision] = useState(first);
   const [box, setBox] = useState<Area>();
   const [table, setTable] = useState<Table>();
+  const [busy, setBusy] = useState(false);
+  const [askRevert, setAskRevert] = useState(false);
+  const [pendingJobPoints, setPendingJobPoints] = useState<Point[] | null>(null);
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
+  const [markerRadius, setMarkerRadius] = useState(5);
   const begin = useRef<XY | null>(null);
-  const back = useSearchParams()[0].get('result');
-  const { points, areas } = h.now, near = areas.find((a) => a.name === area);
+  const boxRef = useRef<Area | undefined>(undefined);
+  const [search] = useSearchParams();
+  const back = search.get('result');
+  const reviewPid = search.get('review');
+  const { points, areas } = h.now;
+  const turns = section.quarter_turns;
+  const size = turned(section);
   useLeaveGuard(h.dirty);
-  const inside = (p: XY) => p[0] >= 0 && p[1] >= 0 && p[0] <= section.width && p[1] <= section.height;
-  const down = (p: Pointer) => { if (!edit || tool !== 'area') return false; begin.current = p.at; return true; };
+
+  const dispPoints = useMemo(() => points.map((p) => {
+    const [x, y] = rotatePoint([p.x, p.y], turns, section.width, section.height);
+    return { x, y, sure: p.sure };
+  }), [points, turns, section.width, section.height]);
+  const dispAreas = useMemo(() => areas.map((a) => rotateBox(a, turns, section.width, section.height)), [areas, turns, section.width, section.height]);
+  const grid = useMemo(() => new SpatialGrid(dispPoints.map((p) => [p.x, p.y] as XY)), [dispPoints]);
+  const near = dispAreas.find((a) => a.name === area);
+  const nearRaw = areas.find((a) => a.name === area);
+
+  const drawPoints = useCallback<CanvasOverlay>((ctx, v, { width: cw, height: ch }) => {
+    const pad = (markerRadius + 7) / v.k;
+    const x0 = -v.x / v.k - pad, x1 = (cw - v.x) / v.k + pad;
+    const y0 = -v.y / v.k - pad, y1 = (ch - v.y) / v.k + pad;
+    const r = markerRadius;
+    ctx.lineWidth = 1;
+    // Две проходки по типу точки избегают переключения стилей на каждом нейроне
+    for (const sure of [true, false]) {
+      ctx.fillStyle = sure ? '#1fd655aa' : '#38a9ffaa';
+      ctx.strokeStyle = sure ? '#064a1c' : '#06365c';
+      ctx.beginPath();
+      for (let i = 0; i < dispPoints.length; i++) {
+        const p = dispPoints[i];
+        if (p.sure !== sure || p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
+        const sx = p.x * v.k + v.x, sy = p.y * v.k + v.y;
+        ctx.moveTo(sx + r, sy);
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.stroke();
+    }
+  }, [dispPoints, markerRadius]);
+
+  const onKey = useRef((_: KeyboardEvent) => {});
+  onKey.current = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target && typeof target.closest === 'function' && target.closest('input,select,textarea,dialog')) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && e.code === 'KeyS') { if (edit && h.dirty && !busy) { e.preventDefault(); void save(); } return; }
+    if (ctrl && e.code === 'KeyZ') { e.preventDefault(); if (e.shiftKey) h.redo(); else h.undo(); return; }
+    if (ctrl && e.code === 'KeyY') { e.preventDefault(); h.redo(); return; }
+    if (e.key === 'Escape') { begin.current = null; boxRef.current = undefined; setBox(undefined); return; }
+    if (!edit || ctrl || e.altKey) return;
+    if (e.key === '1' || e.code === 'KeyS') setTool('sure');
+    else if (e.key === '2' || e.code === 'KeyD') setTool('doubt');
+    else if (control && (e.key === '3' || e.code === 'KeyA')) setTool('area');
+    else if (e.key === '4' || e.code === 'KeyE') setTool('erase');
+  };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => onKey.current(e);
+    addEventListener('keydown', key);
+    return () => removeEventListener('keydown', key);
+  }, []);
+
+  const inside = (p: XY) => p[0] >= 0 && p[1] >= 0 && p[0] <= size.width && p[1] <= size.height;
+  const down = (p: Pointer) => { if (!edit || (tool !== 'area' && tool !== 'erase')) return false; begin.current = p.at; return true; };
   const move = (p: Pointer) => {
     const a = begin.current;
     if (!a) return;
-    const [x0, x1] = [a[0], p.at[0]].sort((q, r) => q - r).map((v) => Math.min(section.width, Math.max(0, v))), [y0, y1] = [a[1], p.at[1]].sort((q, r) => q - r).map((v) => Math.min(section.height, Math.max(0, v)));
-    setBox({ name: '', x: Math.round(x0), y: Math.round(y0), width: Math.round(x1 - x0), height: Math.round(y1 - y0) });
+    const [x0, x1] = [a[0], p.at[0]].sort((q, r) => q - r).map((v) => Math.min(size.width, Math.max(0, v)));
+    const [y0, y1] = [a[1], p.at[1]].sort((q, r) => q - r).map((v) => Math.min(size.height, Math.max(0, v)));
+    const next = { name: '', x: Math.round(x0), y: Math.round(y0), width: Math.round(x1 - x0), height: Math.round(y1 - y0) };
+    boxRef.current = next;
+    setBox(next);
   };
+  const cancelDrag = () => { begin.current = null; boxRef.current = undefined; setBox(undefined); };
   const up = () => {
-    begin.current = null; setBox(undefined);
-    if (!box || box.width < 20 || box.height < 20) return;
+    const drawn = boxRef.current;
+    cancelDrag();
+    if (!drawn || (drawn.width < 6 && drawn.height < 6)) return;
+    if (tool === 'erase') {
+      const hit = new Set(grid.inBox(drawn.x, drawn.y, drawn.x + drawn.width, drawn.y + drawn.height));
+      if (hit.size > 0) h.set((s) => ({ ...s, points: s.points.filter((_, i) => !hit.has(i)) }));
+      return;
+    }
+    if (drawn.width < 20 || drawn.height < 20) return;
     let n = 1;
     while (areas.some((a) => a.name === `${t('control.short')}${n}`)) n++;
     const name = `${t('control.short')}${n}`;
-    h.set((s) => ({ ...s, areas: [...s.areas, { ...box, name }] }));
+    const raw = unrotateBox({ ...drawn, name }, turns, section.width, section.height);
+    const rounded: Area = { name, x: Math.round(raw.x), y: Math.round(raw.y), width: Math.round(raw.width), height: Math.round(raw.height) };
+    h.set((s) => ({ ...s, areas: [...s.areas, rounded] }));
     setArea(name); setTool('sure');
   };
   const click = (p: Pointer) => {
-    if (!edit || tool === 'area' || !inside(p.at)) return;
+    if (!edit || tool === 'area' || tool === 'erase' || !inside(p.at)) return;
     const sure = tool === 'sure';
-    let best = -1, d = 8 / p.k;
-    points.forEach((q, i) => { const e = dist([q.x, q.y], p.at); if (e < d) { d = e; best = i; } });
+    const best = grid.nearest(p.at, 8 / p.k);
+    const orig = unrotatePoint(p.at, turns, section.width, section.height);
     // Щелчок по точке другого вида меняет её вид, по точке того же вида — убирает
-    h.set((s) => ({ ...s, points: best >= 0 ? (s.points[best].sure === sure ? s.points.filter((_, i) => i !== best) : s.points.map((q, i) => (i === best ? { ...q, sure } : q))) : [...s.points, { x: Math.round(p.at[0] * 10) / 10, y: Math.round(p.at[1] * 10) / 10, sure }] }));
+    h.set((s) => ({
+      ...s,
+      points: best >= 0
+        ? (s.points[best].sure === sure ? s.points.filter((_, i) => i !== best) : s.points.map((q, i) => (i === best ? { ...q, sure } : q)))
+        : [...s.points, { x: Math.round(orig[0] * 10) / 10, y: Math.round(orig[1] * 10) / 10, sure }],
+    }));
   };
   const take = async () => {
     try {
       const rows = await foundCells(section.id);
       if (!rows.length) { fail(new Error(t('process.noCells'))); return; }
-      if (!points.length || confirm(t('points.fromJobAsk', { n: rows.length }))) h.set((s) => ({ ...s, points: rows }));
+      if (!points.length) h.set((s) => ({ ...s, points: rows }));
+      else setPendingJobPoints(rows);
     } catch (e) { fail(e); }
   };
-  const save = () => put<Saved>(`/sections/${section.id}/${kind}`, { points, areas: control ? areas : [], base: revision }).then((r) => { setRevision(r.revision); h.reset(h.now); ok(t('saved')); }, fail);
+  const save = () => {
+    if (busy) return;
+    setBusy(true);
+    return put<Saved>(`/sections/${section.id}/${kind}`, { points, areas: control ? areas : [], base: revision })
+      .then((r) => { setRevision(r.revision); h.reset(h.now); ok(t('saved')); }, fail)
+      .finally(() => setBusy(false));
+  };
+  const revert = () => {
+    if (busy) return;
+    setAskRevert(false);
+    setBusy(true);
+    return del(`/sections/${section.id}/${kind}`)
+      .then(() => { h.reset({ points: [], areas: [] }); ok(t('annotation.reverted')); onReverted(); }, fail)
+      .finally(() => setBusy(false));
+  };
   const score = useLoad((s) => (control && revision + (saved ? 1 : 0) > 0 ? get<Score>(`/sections/${section.id}/score`, s).catch((e) => errorText(e, t('app.offline'))) : Promise.resolve(null)), [kind, revision]);
   const got = typeof score.data === 'object' ? score.data : null;
+  const dispMissed = useMemo(() => (got?.missed ?? []).map((q) => rotatePoint(q, turns, section.width, section.height)), [got, turns, section.width, section.height]);
+  const dispExtra = useMemo(() => (got?.extra ?? []).map((q) => rotatePoint(q, turns, section.width, section.height)), [got, turns, section.width, section.height]);
   const n = points.filter((p) => p.sure).length;
   useProject(section.project, section.project_name);
   const trail = [...useProjectTrail(section.project, section.project_name), [section.name, `/sections/${section.id}`] as [string, string]];
-  return <Page work title={t(control ? 'control.title' : 'points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(back ? 'backResult' : 'back')}</Link>{edit && <Button kind="main" disabled={!h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
+  return <Page work fit title={t(control ? 'control.title' : 'points.title')} trail={trail} actions={<><Link className="btn btn-plain" to={reviewPid ? `/projects/${reviewPid}/review?at=${section.id}` : back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(reviewPid ? 'questions.backToQuestions' : back ? 'backResult' : 'back')}</Link>{edit && <Button kind="main" disabled={busy || !h.dirty} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <Workspace canvas={
-      <Canvas width={section.width} height={section.height} image={url(`/sections/${section.id}/image?width=6000`)} cursor={edit ? 'crosshair' : 'default'} onDown={down} onMove={move} onUp={up} onClick={click} focus={near && { x: near.x, y: near.y, w: near.width, h: near.height }}>
-        {(v) => <>{[...areas, ...(box ? [box] : [])].map((a) => <g key={a.name} className="area"><rect x={a.x} y={a.y} width={a.width} height={a.height} /><text x={a.x} y={a.y - 6 / v.k} fontSize={14 / v.k}>{a.name}</text></g>)}<Dots points={points} k={v.k} />
-          {!h.dirty && got && <>{got.missed.map((q, i) => <circle key={`m${i}`} cx={q[0]} cy={q[1]} r={11 / v.k} className="missed" />)}{got.extra.map((q, i) => <path key={`e${i}`} d={`M${q[0] - 8 / v.k},${q[1] - 8 / v.k}l${16 / v.k},${16 / v.k}m0,${-16 / v.k}l${-16 / v.k},${16 / v.k}`} className="extra" />)}</>}</>}</Canvas>}>
+      <Canvas width={size.width} height={size.height}
+        image={overviewImageUrl(section.id, size.width, size.height, turns, 6000)}
+        tiles={{ sectionId: section.id, turns }}
+        brightness={brightness} contrast={contrast}
+        overlay={drawPoints} cursor={edit ? 'crosshair' : 'default'} onDown={down} onMove={move} onUp={up} onCancel={cancelDrag} onClick={click} focus={near && { x: near.x, y: near.y, w: near.width, h: near.height }}>
+        {(v) => <>{dispAreas.map((a) => <g key={a.name} className="area"><rect x={a.x} y={a.y} width={a.width} height={a.height} /><text x={a.x} y={a.y - 6 / v.k} fontSize={14 / v.k}>{a.name}</text></g>)}
+          {box && <g className={tool === 'erase' ? 'erase-box' : 'area'}><rect x={box.x} y={box.y} width={box.width} height={box.height} /></g>}
+          {!h.dirty && got && <>{dispMissed.map((q, i) => <circle key={`m${i}`} cx={q[0]} cy={q[1]} r={11 / v.k} className="missed" />)}{dispExtra.map((q, i) => <path key={`e${i}`} d={`M${q[0] - 8 / v.k},${q[1] - 8 / v.k}l${16 / v.k},${16 / v.k}m0,${-16 / v.k}l${-16 / v.k},${16 / v.k}`} className="extra" />)}</>}</>}</Canvas>}>
       <p><strong>{section.name}</strong></p><p>{t('points.count', { sure: n, doubt: points.length - n })}</p>
         {control ? <p className="hint">{t('control.about')}</p> : !saved && found.length > 0 && <p className="note">{t('points.found')}</p>}
         {areas.length > 0 && <label className="field"><span className="field-label">{t('points.area')}</span><select value={area} onChange={(e) => setArea(e.target.value)}><option value="">{t('points.whole')}</option>{areas.map((a) => <option key={a.name}>{a.name}</option>)}</select></label>}
-        {edit && <><div className="toolset" role="group">{([...(control ? ['area'] : []), 'sure', 'doubt'] as Tool[]).map((k) => <Button key={k} kind={tool === k ? 'main' : 'plain'} aria-pressed={tool === k} onClick={() => setTool(k)}>{t(`points.${k === 'area' ? 'newArea' : k}` as Key)}</Button>)}</div>
-          <p className="hint">{t(tool === 'area' ? 'control.areaHelp' : 'points.help')}</p>
+        {edit && <><div className="toolset" role="group">{([...(control ? ['area'] : []), 'sure', 'doubt', 'erase'] as Tool[]).map((k) => <Button key={k} small kind={tool === k ? 'main' : 'plain'} aria-pressed={tool === k} onClick={() => setTool(k)}>{t(`points.${k === 'area' ? 'newArea' : k}` as Key)}</Button>)}</div>
+          <p className="hint">{t(tool === 'area' ? 'control.areaHelp' : tool === 'erase' ? 'points.eraseHelp' : 'points.help')}</p>
           <div className="actions"><Button small disabled={!h.canUndo} onClick={h.undo}>{t('tool.undo')}</Button><Button small disabled={!h.canRedo} onClick={h.redo}>{t('tool.redo')}</Button>
-            {near && <Button small kind="danger" onClick={() => { h.set((s) => ({ points: s.points.filter((p) => !(p.x >= near.x && p.x < near.x + near.width && p.y >= near.y && p.y < near.y + near.height)), areas: s.areas.filter((a) => a !== near) })); setArea(''); }}>{t('control.deleteArea')}</Button>}</div>
-          <div className="actions">{!control && <Button small onClick={() => void take()}>{t('points.fromJob')}</Button>}<label className="btn btn-plain btn-small file-button">{t('points.fromFile')}<input className="visually-hidden" type="file" accept=".csv,.tsv,.txt" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void f.text().then((x) => setTable(readTable(x))); }} /></label></div></>}
+            {nearRaw && <Button small kind="danger" onClick={() => { h.set((s) => ({ points: s.points.filter((p) => !(p.x >= nearRaw.x && p.x < nearRaw.x + nearRaw.width && p.y >= nearRaw.y && p.y < nearRaw.y + nearRaw.height)), areas: s.areas.filter((a) => a !== nearRaw) })); setArea(''); }}>{t('control.deleteArea')}</Button>}</div>
+          <div className="actions">{!control && <Button small onClick={() => void take()}>{t('points.fromJob')}</Button>}<label className="btn btn-plain btn-small file-button">{t('points.fromFile')}<input className="visually-hidden" type="file" accept=".csv,.tsv,.txt" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void f.text().then((x) => setTable(readTable(x))); }} /></label>
+            {revision > 0 && <Button small kind="danger" disabled={busy} onClick={() => setAskRevert(true)}>{t('annotation.revert')}</Button>}</div></>}
+        <fieldset className="settings-box">
+          <legend>{t('gray.settings')}</legend>
+          <label className="field"><span className="field-label">{t('points.markerSize')}: {markerRadius} px</span><input type="range" min={3} max={10} value={markerRadius} onChange={(e) => setMarkerRadius(Number(e.target.value))} /></label>
+          <ImageAdjustments brightness={brightness} contrast={contrast} onBrightness={setBrightness} onContrast={setContrast} />
+        </fieldset>
         {control && !h.dirty && score.data && (got ? <ScoreCard score={got} /> : <p className="hint">{score.data as string}</p>)}
         <Versions<Saved> section={section.id} kind={kind} current={revision} onPick={(v) => h.set(() => ({ points: v.points, areas: control ? v.areas ?? [] : [] }))} />
     </Workspace>
+    {askRevert && <ConfirmDialog title={t('annotation.revert')} message={t('annotation.revertAsk')} confirmLabel={t('annotation.revert')} danger busy={busy} onCancel={() => setAskRevert(false)} onConfirm={() => void revert()} />}
+    {pendingJobPoints && <ConfirmDialog title={t('points.fromJob')} message={t('points.fromJobAsk', { n: pendingJobPoints.length })} confirmLabel={t('yes')} onCancel={() => setPendingJobPoints(null)} onConfirm={() => { h.set((s) => ({ ...s, points: pendingJobPoints })); setPendingJobPoints(null); }} />}
     {table && <Import table={table} section={section} onClose={() => setTable(undefined)} onTake={(p) => { h.set((s) => ({ ...s, points: p })); setTable(undefined); }} />}
   </Page>;
 }

@@ -11,12 +11,13 @@ export function Button({ kind = 'plain', small, className = '', type = 'button',
   return <button type={type} className={`btn btn-${kind}${small ? ' btn-small' : ''} ${className}`} {...rest} />;
 }
 
-/** trail — путь до страницы: проекты, проект, срез. Название страницы попадает и во вкладку браузера. work — страница со снимком: заголовок меньше, места снимку больше. */
-export function Page({ title, mark, actions, children, wide, work, trail }: { title: string; mark?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean; work?: boolean; trail?: Trail }) {
+/** trail — путь до страницы: проекты, проект, срез. Название страницы попадает и во вкладку браузера. work — страница со снимком; fit — строго в высоту окна браузера без внешней прокрутки. */
+export function Page({ title, mark, actions, children, wide, work, fit, trail }: { title: string; mark?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean; work?: boolean; fit?: boolean; trail?: Trail }) {
   const t = useT();
   const topic = topicOf(useLocation().pathname);
   useEffect(() => { document.title = `${title} — SpinalAtlas`; return () => { document.title = 'SpinalAtlas'; }; }, [title]);
-  return <div className={work ? 'page page-work' : wide ? 'page page-wide' : 'page'}>
+  const cls = work ? (fit ? 'page page-work page-fit' : 'page page-work') : wide ? 'page page-wide' : 'page';
+  return <div className={cls}>
     {trail && trail.length > 0 && <nav className="trail" aria-label={t('nav.trail')}>{trail.map(([text, to]) => <span key={to}><Link to={to}>{text}</Link> / </span>)}</nav>}
     <header className="page-head"><h1>{title}{mark && <> {mark}</>}</h1><div className="actions">{actions}{topic && <Link className="btn btn-quiet help-link" to={`/help/${topic}`} title={t('nav.help')} aria-label={t('help.page')}>?</Link>}</div></header>
     {children}
@@ -44,12 +45,24 @@ export function Dialog({ title, onClose, children, actions }: { title: string; o
   </dialog>;
 }
 
+/** Неблокирующее доступное окно подтверждения вместо window.confirm(). */
+export function ConfirmDialog({ title, message, confirmLabel, danger, busy, onConfirm, onCancel }: {
+  title: string; message: string; confirmLabel?: string; danger?: boolean; busy?: boolean; onConfirm: () => void; onCancel: () => void;
+}) {
+  const t = useT();
+  return <Dialog title={title} onClose={onCancel} actions={<>
+    <Button disabled={busy} onClick={onCancel}>{t('cancel')}</Button>
+    <Button kind={danger ? 'danger' : 'main'} disabled={busy} onClick={onConfirm}>{confirmLabel ?? t('yes')}</Button>
+  </>}><p>{message}</p></Dialog>;
+}
+
 type Notice = { id: number; text: string; bad: boolean };
 const Notices = createContext<{ ok: (s: string) => void; fail: (e: unknown) => void }>({ ok: () => {}, fail: () => {} });
 export const useNotice = () => useContext(Notices);
 
 export function NoticeProvider({ children }: { children: ReactNode }) {
   const [list, setList] = useState<Notice[]>([]);
+  const ref = useRef<HTMLDivElement>(null);
   const t = useT();
   const n = useRef(0);
   const push = useCallback((text: string, bad: boolean) => {
@@ -59,8 +72,20 @@ export function NoticeProvider({ children }: { children: ReactNode }) {
   }, []);
   const ok = useCallback((s: string) => push(s, false), [push]);
   const fail = useCallback((e: unknown) => push(errorText(e, t('app.offline')), true), [push, t]);
+  useEffect(() => {
+    const el = ref.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
+    if (!el || typeof el.showPopover !== 'function') return;
+    if (!el.hasAttribute('popover')) el.setAttribute('popover', 'manual');
+    try {
+      if (list.length > 0) {
+        if (!el.matches(':popover-open')) el.showPopover();
+      } else if (el.matches(':popover-open')) {
+        el.hidePopover();
+      }
+    } catch { /* fallback to fixed z-index */ }
+  }, [list.length]);
   return <Notices.Provider value={{ ok, fail }}>{children}
-    <div className="notices" aria-live="polite">{list.map((q) => <div key={q.id} className={q.bad ? 'notice notice-bad' : 'notice'} role={q.bad ? 'alert' : 'status'}>{q.text}</div>)}</div>
+    <div ref={ref} className="notices" aria-live="polite">{list.map((q) => <div key={q.id} className={q.bad ? 'notice notice-bad' : 'notice'} role={q.bad ? 'alert' : 'status'}>{q.text}</div>)}</div>
   </Notices.Provider>;
 }
 
@@ -103,7 +128,12 @@ export function useLoad<R>(load: (signal: AbortSignal) => Promise<R>, deps: unkn
 
 export function Loaded<R>({ state, children }: { state: { data?: R; error?: unknown }; children: (r: R) => ReactNode }) {
   const t = useT();
-  if (state.data !== undefined) return <>{children(state.data)}</>;
+  if (state.data !== undefined) {
+    return <>
+      {state.error ? <p className="warning poll-offline" role="status">{t('app.pollOffline', { error: errorText(state.error, t('app.offline')) })}</p> : null}
+      {children(state.data)}
+    </>;
+  }
   if (state.error) return <p className="problem">{errorText(state.error, t('app.offline'))}</p>;
   return <p className="hint">{t('app.loading')}</p>;
 }

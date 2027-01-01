@@ -29,7 +29,7 @@ def test_conflicting_segment_requires_an_explicit_choice():
 
 @pytest.mark.parametrize("params", [MyelinParams(image="im"), NeuronParams(image="im", points="p.json")])
 def test_map_version_is_frozen_but_not_in_the_form(params):
-    assert params.model_dump()["map_version"] == 1
+    assert params.model_dump()["map_version"] == 2
     assert "map_version" not in type(params).model_json_schema()["properties"]
 
 

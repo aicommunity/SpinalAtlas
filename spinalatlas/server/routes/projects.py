@@ -1,11 +1,14 @@
 """Проекты: список, сведения, что сделано и что делать дальше."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
+from .. import questions as qmod
 from ..access import observer, researcher
 from ..projects import ProjectMeta
+from ..questions import AnswerPatch, QuestionsBody
+from ..questions import summary as questions_summary
 
 router = APIRouter()
 
@@ -28,19 +31,31 @@ def _stale(st, s: dict, edits: dict) -> list | None:
         return None
 
 
-def _sections(request: Request, work: dict | None) -> list[dict]:
+def _sections(request: Request, work: dict | None, project: str | None = None) -> list[dict]:
     st = request.app.state
-    animal, edits, out = {p["id"]: p["animal"] for p in st.projects.all()}, st.results.edits(), []
-    for s in st.sections.all():
+    if project is not None:
+        p = st.projects.get(project)
+        animal = {project: p["animal"]}
+        items = st.sections.by_project(project)
+    else:
+        animal = {p["id"]: p["animal"] for p in st.projects.all()}
+        items = st.sections.all()
+    edits, out = st.results.edits(), []
+    for s in items:
         w = None if work is None else work.get(s["id"], {"done": None, "open": 0, "failed": None})
+        done_id = None
+        done_stale = None
         if w and w["done"] and not st.results.matches(w["done"]["id"], s):
-            w["done"] = None
+            w = {**w, "done": None}
         if w and w["done"]:
-            w["done"]["stale"] = st.results.stale(w["done"]["id"], s, edits)
+            done_id = w["done"]["id"]
+            done_stale = st.results.stale(done_id, s, edits)
+            w = {**w, "done": {**w["done"], "stale": done_stale}}
         if s["conclusion"]:
             c = s["conclusion"]
-            why = st.results.exclusion(c["job"], s, c.get("level"), edits)
-            s = {**s, "conclusion": {**c, "stale": _stale(st, s, edits), "excluded": why}}
+            c_stale = done_stale if done_id and c["job"] == done_id else _stale(st, s, edits)
+            why = st.results.exclusion(c["job"], s, c.get("level"), edits, stale=c_stale)
+            s = {**s, "conclusion": {**c, "stale": c_stale, "excluded": why}}
         out.append({**s, "animal": animal.get(s["project"], ""), "work": w})
     return out
 
@@ -53,8 +68,15 @@ def _count(rows: list[dict]) -> dict:
 
 @router.get("/projects", dependencies=[Depends(observer)])
 async def projects(request: Request):
+    st = request.app.state
     rows = await run_in_threadpool(_sections, request, await _work(request))
-    return [{**p, "counts": _count(mine := [s for s in rows if s["project"] == p["id"]]), "covers": [s["id"] for s in mine[:3]]} for p in request.app.state.projects.all()]
+    out = []
+    for p in st.projects.all():
+        mine = [s for s in rows if s["project"] == p["id"]]
+        uids = {s["uid"] for s in mine}
+        qsum = questions_summary(st.projects.questions(p["id"]), uids)
+        out.append({**p, "counts": _count(mine), "covers": [s["id"] for s in mine[:3]], "questions": qsum})
+    return out
 
 
 @router.post("/projects", status_code=201)
@@ -64,9 +86,59 @@ def add(request: Request, meta: ProjectMeta, user: dict = Depends(researcher)):
 
 @router.get("/projects/{pid}", dependencies=[Depends(observer)])
 async def project(request: Request, pid: str):
-    p = request.app.state.projects.get(pid)
-    rows = [s for s in await run_in_threadpool(_sections, request, await _work(request)) if s["project"] == pid]
-    return {**p, "counts": _count(rows), "sections": rows}
+    st = request.app.state
+    p = st.projects.get(pid)
+    rows = await run_in_threadpool(_sections, request, await _work(request), pid)
+    qdata = st.projects.questions(pid)
+    uids = {s["uid"] for s in rows}
+    qsum = questions_summary(qdata, uids)
+    enriched = [{**s, "questions": qmod.section_summary(qdata, s["uid"])} for s in rows]
+    return {**p, "counts": _count(rows), "questions": qsum, "sections": enriched}
+
+
+@router.get("/projects/{pid}/questions", dependencies=[Depends(observer)])
+def get_questions(request: Request, pid: str):
+    st = request.app.state
+    st.projects.get(pid)
+    data = st.projects.questions(pid)
+    secs = st.sections.by_project(pid)
+    by_uid = {s["uid"]: s for s in secs}
+    resolved = []
+    for entry in data.get("sections") or []:
+        sec = by_uid.get(entry.get("section_uid"))
+        if sec is not None:
+            resolved.append({**entry, "section_id": sec["id"], "section_name": sec["name"]})
+    return {**data, "sections": resolved, "summary": questions_summary(data, set(by_uid))}
+
+
+@router.put("/projects/{pid}/questions")
+def put_questions(request: Request, pid: str, body: QuestionsBody, user: dict = Depends(researcher)):
+    st = request.app.state
+    saved = st.projects.save_questions(pid, body, user["name"])
+    secs = st.sections.by_project(pid)
+    by_uid = {s["uid"]: s for s in secs}
+    resolved = [{**e, "section_id": by_uid[e["section_uid"]]["id"], "section_name": by_uid[e["section_uid"]]["name"]} for e in saved["sections"] if e["section_uid"] in by_uid]
+    return {**saved, "sections": resolved, "summary": questions_summary(saved, set(by_uid))}
+
+
+@router.patch("/projects/{pid}/questions/answers")
+def patch_question_answers(request: Request, pid: str, body: AnswerPatch, user: dict = Depends(researcher)):
+    st = request.app.state
+    saved = st.projects.answer_questions(pid, body, user["name"])
+    secs = st.sections.by_project(pid)
+    by_uid = {s["uid"]: s for s in secs}
+    resolved = [{**e, "section_id": by_uid[e["section_uid"]]["id"], "section_name": by_uid[e["section_uid"]]["name"]} for e in saved["sections"] if e["section_uid"] in by_uid]
+    return {**saved, "sections": resolved, "summary": questions_summary(saved, set(by_uid))}
+
+
+@router.post("/projects/{pid}/questions/template", status_code=201)
+def create_questions_template(request: Request, pid: str, overwrite: bool = Query(False), user: dict = Depends(researcher)):
+    st = request.app.state
+    saved = st.projects.init_questions(pid, user["name"], overwrite=overwrite)
+    secs = st.sections.by_project(pid)
+    by_uid = {s["uid"]: s for s in secs}
+    resolved = [{**e, "section_id": by_uid[e["section_uid"]]["id"], "section_name": by_uid[e["section_uid"]]["name"]} for e in saved["sections"] if e["section_uid"] in by_uid]
+    return {**saved, "sections": resolved, "summary": questions_summary(saved, set(by_uid))}
 
 
 @router.put("/projects/{pid}", dependencies=[Depends(researcher)])
@@ -75,5 +147,5 @@ def update(request: Request, pid: str, meta: ProjectMeta):
 
 
 @router.delete("/projects/{pid}", dependencies=[Depends(researcher)], status_code=204)
-def delete(request: Request, pid: str):
-    request.app.state.projects.delete(pid)
+def delete(request: Request, pid: str, cascade: bool = Query(False)):
+    request.app.state.projects.delete(pid, cascade=cascade)

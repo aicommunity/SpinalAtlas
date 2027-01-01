@@ -23,7 +23,7 @@ from ...core.pipeline import turned
 from ...core.regions import ORDER
 from ...core.segments import about
 from ...orchestrator.store import QueueError, inside
-from ...tasks.builtin import RESEARCH_VERSION
+from ...tasks.builtin import MAP_VERSION, RESEARCH_VERSION
 from .. import view
 from ..access import RANK, observer, researcher
 from ..projects import AGES
@@ -67,7 +67,7 @@ async def jobs(request: Request):
 
 @router.post("/jobs", status_code=201)
 async def submit(request: Request, body: Submit, user: dict = Depends(researcher)):
-    if any((item.type in ("section.myelin", "section.neurons", "section.borders") and item.params.get("map_version", 1) is None)
+    if any((item.type in ("section.myelin", "section.neurons", "section.borders") and item.params.get("map_version", MAP_VERSION) != MAP_VERSION)
            or (item.type == "section.myelin" and item.params.get("research_version", RESEARCH_VERSION) != RESEARCH_VERSION) for item in body.items):
         raise HTTPException(422, "прежняя версия расчёта доступна только при повторе замороженных входов")
     return await request.app.state.queue.call("POST", "/jobs", {**body.model_dump(), "created_by": user["name"]})
@@ -190,6 +190,10 @@ async def _again_item(st, job_id: str, body: Again, *, check: bool = False) -> d
     p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot(), "specimen": specimen}
     if myelin:
         p["age_group"] = project_age or (body.params.get("age_group") if supported else None)
+        if supported and specimen.get("age_days") is not None:
+            p["age_days"] = int(specimen["age_days"])
+        elif not supported:
+            p.pop("age_days", None)
     item = {"type": j["type"], "title": st.sections.title(s, j["type"]), "section": s["id"]}
     if j["type"] == "section.neurons":
         if (body.source or ("points" if j["params"].get("points") else "cells")) == "points":
@@ -368,11 +372,17 @@ def compare(request: Request, a: str, b: str):
 async def delete(request: Request, job_id: str, user: dict = Depends(researcher)):
     st = request.app.state
     await _own(request, job_id, user)
-    j = await st.queue.call("GET", f"/jobs/{job_id}")
-    s = next((q for q in st.sections.all() if q["id"] == j["section"]), None)
-    if (s and s["conclusion"] and s["conclusion"]["job"] == job_id) or st.sections.trashed_conclusion(job_id):
-        raise HTTPException(409, "эта карта принята: сначала отзовите заключение по срезу")
-    await st.queue.call("DELETE", f"/jobs/{job_id}")
+    async with st.conclusion_lock:
+        j = await st.queue.call("GET", f"/jobs/{job_id}")
+
+        def check_unused():
+            with st.sections.lock:
+                s = next((q for q in st.sections.all() if q["id"] == j["section"]), None)
+                if (s and s["conclusion"] and s["conclusion"]["job"] == job_id) or st.sections.trashed_conclusion(job_id):
+                    raise HTTPException(409, "эта карта принята: сначала отзовите заключение по срезу")
+
+        await run_in_threadpool(check_unused)
+        await st.queue.call("DELETE", f"/jobs/{job_id}")
 
 
 @router.get("/jobs/{job_id}/log", dependencies=[Depends(observer)])

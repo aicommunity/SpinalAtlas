@@ -53,7 +53,7 @@ def evaluate(cfg: dict, run) -> dict:
             for _ in range(cfg["repeats"]):
                 h = random_warp(gm, rng, strength)
                 target = Polygon(h(np.array(gm.segmentize(0.02).exterior.coords))).buffer(0)
-                t = register.fit(gm, target)
+                t = register.fit(gm, target, anchor_canal=False, version=2)
                 w = target.bounds[2] - target.bounds[0]
                 err.append(np.linalg.norm(t(inner) - h(inner), axis=1) / w)
                 base.append(np.linalg.norm(t.linear(inner) - h(inner), axis=1) / w)
@@ -67,7 +67,7 @@ def evaluate(cfg: dict, run) -> dict:
         for src, dst in ((a, b), (b, a)):
             ra, rb = regions.load(src), regions.load(dst)
             ga, gb = (regions.main_body(at[k]["gray_matter"], r) for k, r in ((src, ra), (dst, rb)))
-            t = register.fit(ga, gb)
+            t = register.fit(ga, gb, anchor_canal=True, version=2)
             got = regions.warp(ra, t)
             for store, names in ((a1 if main else {}, regions.A1.get), (lam if main else {}, lambda n: n if n != "?" else None)):
                 x, y = regions.group(got, names), regions.group(rb, names)

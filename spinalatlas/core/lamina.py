@@ -1,6 +1,6 @@
 """Оцифровка пластин и ядер: притягивание линий к пунктиру схемы и сборка областей с общими границами.
 
-Правка хранится в atlas/edits/<позиция>.json: линии и подписи в мм, в системе координат атласа.
+Правка хранится в atlas_edits/<позиция>.json: линии и подписи в мм, в системе координат атласа.
 Условные линии (virtual) — это границы, которых в атласе нет: они замыкают области, не разделённые автором.
 Имя «?» означает, что область в атласе не подписана.
 Области собираются из линий заново, поэтому соседние пластины не имеют ни щелей, ни перекрытий.
@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -104,7 +105,10 @@ def regions(gray: Polygon, lines: list[np.ndarray], labels: list[tuple[str, tupl
         else:
             names.setdefault(k, set()).add(name)
     for k in [k for k, f in enumerate(fs) if k not in names and f.area < sliver]:
-        near = max((j for j in range(len(fs)) if j != k and fs[j] is not None), key=lambda j: fs[j].buffer(1e-6).intersection(fs[k].exterior).length)
+        near = max((j for j in range(len(fs)) if j != k and fs[j] is not None),
+                   key=lambda j: fs[j].buffer(1e-6).intersection(fs[k].exterior).length, default=None)
+        if near is None:
+            continue
         merged = unary_union([fs[near].buffer(1e-6), fs[k].buffer(1e-6)]).buffer(-1e-6)
         if merged.geom_type == "Polygon":
             fs[near], fs[k] = merged, None
@@ -117,7 +121,7 @@ def regions(gray: Polygon, lines: list[np.ndarray], labels: list[tuple[str, tupl
         elif len(names[k]) > 1:
             problems.append(f"в одной области подписи {', '.join(sorted(names[k]))}: граница не замкнута")
     lost = gray.area - sum(f.area for f in fs)
-    if lost > 0.01 * gray.area:
+    if gray.area > 0 and lost > 0.01 * gray.area:
         problems.append(f"не покрыто областями {100 * lost / gray.area:.1f} % серого вещества")
     return [{"name": "/".join(sorted(names.get(k, {"?"}))), "polygon": f} for k, f in enumerate(fs)], problems
 
@@ -159,7 +163,8 @@ def save(pid: str, pos: dict, lines: list[np.ndarray], labels: list, status: str
 
 def rebuild(folder=None) -> dict[str, list[str]]:
     """Собирает области заново по сохранённым линиям. Нужно после изменения контура A0. folder — папка атласа, иначе правки пользователя."""
-    at, out = atlas.load(), {}
+    at = atlas.load(str(folder)) if (folder is not None and (Path(folder) / "atlas.json").is_file()) else atlas.load()
+    out = {}
     for p in sorted((resolve("atlas_edits") if folder is None else folder / "edits").glob("*.json")):
         e = json.loads(p.read_text(encoding="utf-8"))
         out[p.stem] = save(p.stem, at[p.stem], [np.array(q) for q in e["lines"]], [(n, tuple(xy)) for n, xy in e["labels"]],

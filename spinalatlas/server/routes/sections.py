@@ -15,6 +15,7 @@ from ...core.segment import NotFound
 from ...tasks.builtin import Segment
 from ..access import observer, researcher
 from ..archive_choices import version_key
+from ..questions import section_summary as questions_section_summary
 from ..sections import Meta
 
 router = APIRouter()
@@ -76,7 +77,8 @@ def sections(request: Request):
 
 def _view(st, s: dict) -> dict:
     p = st.projects.get(s["project"])
-    return {**s, "animal": p["animal"], "species": p.get("species", ""), "age_group": p.get("age_group", ""), "project_name": p["name"]}
+    q = questions_section_summary(st.projects.questions(s["project"]), s["uid"])
+    return {**s, "animal": p["animal"], "species": p.get("species", ""), "age_group": p.get("age_group", ""), "project_name": p["name"], "questions": q}
 
 
 def _place(st, meta: Meta, user: dict) -> Meta:
@@ -96,6 +98,8 @@ async def add(request: Request, file: UploadFile = File(...), meta: str = Form("
         parsed = Meta.model_validate(data)
     except (ValueError, ValidationError) as e:
         raise HTTPException(422, f"описание среза: {e}") from e
+    if parsed.project:
+        st.projects.get(parsed.project)
     folder = st.workspace / "state" / "uploads"
     folder.mkdir(parents=True, exist_ok=True)
     tmp, size = folder / uuid.uuid4().hex, 0
@@ -106,8 +110,10 @@ async def add(request: Request, file: UploadFile = File(...), meta: str = Form("
                 if size > st.settings.max_upload_mb << 20:
                     raise HTTPException(413, f"файл больше {st.settings.max_upload_mb} МБ")
                 await run_in_threadpool(f.write, block)
-        placed = _place(st, parsed, user)
-        return _view(st, await run_in_threadpool(st.sections.add, tmp, file.filename or "срез.jpg", placed, user["name"]))
+        created = await run_in_threadpool(
+            lambda: st.sections.add(tmp, file.filename or "срез.jpg", parsed, user["name"], resolve_project=lambda m: _place(st, m, user))
+        )
+        return _view(st, created)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -137,6 +143,19 @@ def image(request: Request, sid: str, width: Optional[int] = Query(None, ge=32, 
     if width is None and turns == 0 and d["file"].endswith((".jpg", ".jpeg", ".png")):
         return FileResponse(s.ws / d["image"])
     return FileResponse(s.view(sid, width or 4000, turns), headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.get("/sections/{sid}/tiles/info", dependencies=[Depends(observer)])
+def tiles_info(request: Request, sid: str, turns: int = Query(0, ge=0, le=3)):
+    """Геометрия пирамиды тайлов для крупных снимков (> 4096 px)."""
+    return request.app.state.tiles.info(sid, turns)
+
+
+@router.get("/sections/{sid}/tiles/{z}/{x}/{y}.jpg", dependencies=[Depends(observer)])
+async def tile_image(request: Request, sid: str, z: int, x: int, y: int, turns: int = Query(0, ge=0, le=3)):
+    """Один тайл 512×512 уровня z с кэшированием на диске и single-flight."""
+    path = await run_in_threadpool(request.app.state.tiles.tile, sid, z, x, y, turns)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/sections/{sid}/gray", dependencies=[Depends(observer)])
@@ -171,6 +190,12 @@ def save_control(request: Request, sid: str, body: Points, user: dict = Depends(
     return request.app.state.sections.save_annotation(sid, "control", body.model_dump(exclude={"base"}), user["name"], body.base)
 
 
+@router.delete("/sections/{sid}/{kind}", status_code=204)
+def delete_annotation(request: Request, sid: str, kind: Literal["gray", "points", "control", "borders"], user: dict = Depends(researcher)):
+    """Сбрасывает ручную разметку, сохранив её копию в истории версий."""
+    request.app.state.sections.delete_annotation(sid, kind, user["name"])
+
+
 @router.get("/sections/{sid}/score", dependencies=[Depends(observer)])
 async def scored(request: Request, sid: str, job: Optional[str] = None, tol: float = Query(15.0, gt=0, le=200)):
     """Точность, полнота и F1 поиска нейронов на размеченных участках. Без job — по последнему поиску."""
@@ -190,25 +215,27 @@ async def scored(request: Request, sid: str, job: Optional[str] = None, tol: flo
 @router.put("/sections/{sid}/conclusion")
 async def conclude(request: Request, sid: str, body: Conclusion, user: dict = Depends(researcher)):
     st = request.app.state
-    if body.job:
-        j = await st.queue.call("GET", f"/jobs/{body.job}") if body.job.isalnum() else {}
-        if j.get("section") != sid or j.get("state") != "done" or not j.get("type", "").startswith("section."):
-            raise HTTPException(422, "принять можно только готовую карту этого среза")
-        if body.level is None:
-            raise HTTPException(422, "укажите окончательный сегмент")
-        if (j.get("result") or {}).get("refused"):
-            raise HTTPException(409, "отказ от карты: исправьте входы и повторите расчёт")
-    def save():
-        with st.sections.lock:
-            current = st.sections.get(sid)
-            if body.job and (why := st.results.exclusion(body.job, current, body.level)):
-                raise HTTPException(409, why)
-            data = body.model_dump(exclude={"base"})
-            if body.job:
-                run = st.results.folder(st.results.base(j))
-                data["source_snapshot"] = st.sources.freeze(run, st.results.specimen(current)["species"])
-            return st.sections.save_annotation(sid, "conclusion", data, user["name"], body.base)
-    return await run_in_threadpool(save)
+    async with st.conclusion_lock:
+        if body.job:
+            j = await st.queue.call("GET", f"/jobs/{body.job}") if body.job.isalnum() else {}
+            if j.get("section") != sid or j.get("state") != "done" or not j.get("type", "").startswith("section."):
+                raise HTTPException(422, "принять можно только готовую карту этого среза")
+            if body.level is None:
+                raise HTTPException(422, "укажите окончательный сегмент")
+            if (j.get("result") or {}).get("refused"):
+                raise HTTPException(409, "отказ от карты: исправьте входы и повторите расчёт")
+
+        def save():
+            with st.sections.lock:
+                current = st.sections.get(sid)
+                if body.job and (why := st.results.exclusion(body.job, current, body.level)):
+                    raise HTTPException(409, why)
+                data = body.model_dump(exclude={"base"})
+                if body.job:
+                    run = st.results.folder(st.results.base(j))
+                    data["source_snapshot"] = st.sources.freeze(run, st.results.specimen(current)["species"])
+                return st.sections.save_annotation(sid, "conclusion", data, user["name"], body.base)
+        return await run_in_threadpool(save)
 
 
 @router.get("/sections/{sid}/contour", dependencies=[Depends(observer)])
@@ -253,9 +280,9 @@ def pipelines():
         return {**s, "properties": {k: v for k, v in s["properties"].items() if k not in hidden}, "required": [k for k in s.get("required", []) if k not in hidden]}
     base = ("name", "image", "specimen", "um_per_px", "level_from", "level_to", "position")
     n = form("section.neurons", (*base, "cells", "points", "gray", "atlas", "quarter_turns"))
-    return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns", "age_group")), "cells": None},
+    return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns", "age_group", "age_days")), "cells": None},
             {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем сегмент, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
-             "params": n, "cells": form("cells.segment", ("image", "specimen"))},
+             "params": n, "cells": form("cells.segment", ("image", "specimen", "um_per_px"))},
             {"name": "neurons-from-cells", "title": "Нейроны по пластинам, клетки уже найдены", "stain": "neun", "about": "Повторяет расчёт на готовом результате поиска нейронов", "params": n, "cells": None},
             {"name": "neurons-from-points", "title": "Нейроны по пластинам, отмеченные человеком", "stain": "neun", "about": "Считает нейроны, которые вы отметили на снимке сами. Спорные точки не входят", "params": n, "cells": None}]
 
@@ -271,9 +298,14 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
     title = lambda kind: {"type": kind, "title": st.sections.title(s, kind), **common}
     if body.pipeline == "myelin":  # возраст из проекта главнее: выбрать его для одного расчёта можно, только если в проекте он не назван
         base["age_group"] = st.results.age(s) or (base.get("age_group") if st.results.supported(s) else None)
+        proj_days = st.results.age_days(s)
+        if proj_days is not None:
+            base["age_days"] = proj_days
+        elif not st.results.supported(s):
+            base.pop("age_days", None)
         items = [{**title("section.myelin"), "params": base}]
     elif body.pipeline == "neurons":
-        items = [{**title("cells.segment"), "params": {**body.cells, "image": s["image"], "specimen": base["specimen"]}},
+        items = [{**title("cells.segment"), "params": {**body.cells, "image": s["image"], "um_per_px": s["um_per_px"], "specimen": base["specimen"]}},
                  {**title("section.neurons"), "params": {**base, "cells": "@0/cells.npz"}, "after": [0]}]
     elif body.pipeline == "neurons-from-points":
         items = [{**title("section.neurons"), "params": {**base, "points": st.sections.marked(sid)}}]
