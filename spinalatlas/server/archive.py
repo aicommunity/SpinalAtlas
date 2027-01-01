@@ -403,11 +403,13 @@ def _place_copy(st, a: Unpacked, author: str, *, preview: bool, resolutions: dic
         out["notes"].append("Старый формат архива. Постоянные номера восстановлены по исходным записям.")
     where: dict[str, str] = {}
     uid_map: dict[str, str] = {}  # старый section_uid → новый section_uid
+    project_uid_map: dict[str, str] = {}  # старый project_uid → новый project_uid
     homes: dict[str, str] = {}
     job_map: dict[str, str] = {j["id"]: uuid.uuid4().hex[:16] for j in a.m["jobs"]}
     custom_name = (copy_name or "").strip() if len(a.m["projects"]) == 1 else ""
     for p in a.m["projects"]:
         d = a.json(f"{p['path']}/project.json")
+        old_puid = p.get("uid") or d.get("uid") or identity("project", p["id"], d)
         title = name = custom_name or d["name"].strip()
         n = 1
         while name.casefold() in names:
@@ -418,6 +420,9 @@ def _place_copy(st, a: Unpacked, author: str, *, preview: bool, resolutions: dic
         meta = ProjectMeta.model_validate({**{k: d[k] for k in ProjectMeta.model_fields if k in d}, "name": name})
         created = st.projects.add(meta, author, time.time(), uid=uuid.uuid4().hex)
         homes[p["id"]] = created["id"]
+        project_uid_map[old_puid] = created["uid"]
+        if d.get("uid"):
+            project_uid_map[d["uid"]] = created["uid"]
         out["projects"].append({"id": created["id"], "name": created["name"], "state": "new"})
     for s in a.m["sections"]:
         d = a.json(f"{s['path']}/снимок/section.json")
@@ -456,7 +461,7 @@ def _place_copy(st, a: Unpacked, author: str, *, preview: bool, resolutions: dic
         if SNAPSHOT.match(name) and hashlib.sha256(text).hexdigest()[:16] == name[:16] and not to.exists():
             to.parent.mkdir(parents=True, exist_ok=True)
             to.write_bytes(text)
-    rows = _runs_copy(st, a, where, uid_map, job_map, author, out)
+    rows = _runs_copy(st, a, where, uid_map, project_uid_map, job_map, author, out)
     for e in a.m["atlas"]:
         out["atlas"].append({"id": e["id"], "state": st.atlas.adopt(e["id"], a.json(e["path"]), choices.atlas)})
     choices.finish(out, preview)
@@ -466,25 +471,42 @@ def _place_copy(st, a: Unpacked, author: str, *, preview: bool, resolutions: dic
 def _marks_copy(st, a: Unpacked, s: dict, sid: str, job_map: dict[str, str], notes: list[str]) -> list[str]:
     files, done = a.under(f"{s['path']}/разметка"), []
     folder = st.workspace / "annotations" / sid
-    for kind, model in KINDS.items():
-        if f"{kind}.json" not in files:
-            continue
-        d = a.json(f"{s['path']}/разметка/{kind}.json")
+
+    def remap_mark(kind: str, d: dict) -> dict:
         if kind in ("conclusion", "borders") and isinstance(d.get("job"), str) and d["job"] in job_map:
             d = {**d, "job": job_map[d["job"]]}
         if kind == "borders" and isinstance(d.get("base"), str) and d["base"] in job_map:
             d = {**d, "base": job_map[d["base"]]}
-        try:
-            model.model_validate(content(d))
-        except ValidationError:
-            notes.append(f"{s['name']}: разметка «{kind}» в архиве испорчена, пропущена")
+        return d
+
+    for kind, model in KINDS.items():
+        if f"{kind}.json" in files:
+            d = remap_mark(kind, a.json(f"{s['path']}/разметка/{kind}.json"))
+            try:
+                model.model_validate(content(d))
+            except ValidationError:
+                notes.append(f"{s['name']}: разметка «{kind}» в архиве испорчена, пропущена")
+            else:
+                write_json(folder / f"{kind}.json", d)
+                done.append(kind)
+    hist_prefix = f"{s['path']}/разметка/history"
+    for rel_name in sorted(a.under(hist_prefix)):
+        if not rel_name.endswith(".json") or "/" in rel_name or "\\" in rel_name:
             continue
-        write_json(folder / f"{kind}.json", d)
-        done.append(kind)
+        kind = rel_name.partition("-")[0]
+        model = KINDS.get(kind)
+        if model is None:
+            continue
+        try:
+            hd = remap_mark(kind, a.json(f"{hist_prefix}/{rel_name}"))
+            model.model_validate(content(hd))
+        except (SectionError, ValidationError, ValueError, TypeError):
+            continue
+        write_json(folder / "history" / rel_name, hd)
     return done
 
 
-def _runs_copy(st, a: Unpacked, where: dict[str, str], uid_map: dict[str, str], job_map: dict[str, str], author: str, out: dict) -> list[dict]:
+def _runs_copy(st, a: Unpacked, where: dict[str, str], uid_map: dict[str, str], project_uid_map: dict[str, str], job_map: dict[str, str], author: str, out: dict) -> list[dict]:
     def remap_val(v):
         if not isinstance(v, str):
             return v
@@ -498,8 +520,13 @@ def _runs_copy(st, a: Unpacked, where: dict[str, str], uid_map: dict[str, str], 
 
     def remap_params(params: dict) -> dict:
         res = {k: remap_val(v) for k, v in params.items()}
-        if isinstance(res.get("specimen"), dict) and res["specimen"].get("uid") in uid_map:
-            res["specimen"] = {**res["specimen"], "uid": uid_map[res["specimen"]["uid"]]}
+        if isinstance(res.get("specimen"), dict):
+            sp = dict(res["specimen"])
+            if sp.get("uid") in uid_map:
+                sp["uid"] = uid_map[sp["uid"]]
+            if sp.get("project_uid") in project_uid_map:
+                sp["project_uid"] = project_uid_map[sp["project_uid"]]
+            res["specimen"] = sp
         return res
 
     rows = []

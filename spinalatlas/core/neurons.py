@@ -205,18 +205,27 @@ def pairs(c: np.ndarray, points: np.ndarray, sure: np.ndarray, tol: float, insid
     return np.asarray(out_i, int)[order], np.asarray(out_j, int)[order]
 
 
-def by_areas(c: np.ndarray, marked: list[dict], areas: list[dict], tol: float = 15.0) -> dict:
+def by_areas(c: np.ndarray, marked: list[dict], areas: list[dict], tol: float = 15.0,
+             labels: np.ndarray | None = None, ids: np.ndarray | None = None) -> dict:
     """Насколько найденные клетки c совпали с разметкой человека внутри участков, которые он разметил целиком.
 
     Клетки ищутся и чуть за краем участка: иначе пара, разделённая его границей, считалась бы и пропуском, и ошибкой.
+    Если передана карта масок labels (и соответствующие номера ids), точка внутри тела крупной клетки тоже засчитывается.
     """
     pts, sure = np.array([[p["x"], p["y"]] for p in marked], float).reshape(-1, 2), np.array([p["sure"] for p in marked], bool)
+    if labels is not None and ids is None:
+        ids = np.arange(1, len(c) + 1, dtype=np.int64)
+    pt_lab = None
+    if labels is not None and len(pts):
+        xy_i = np.clip(np.round(pts).astype(int), 0, np.array(labels.shape[::-1]) - 1)
+        pt_lab = labels[xy_i[:, 1], xy_i[:, 0]]
     rows, missed, extra = [], [], []
     for a in areas:
         def within(q, by=0.0, a=a):
             return (q[:, 0] >= a["x"] - by) & (q[:, 0] < a["x"] + a["width"] + by) & (q[:, 1] >= a["y"] - by) & (q[:, 1] < a["y"] + a["height"] + by)
         k, n = np.where(within(c, tol))[0], np.where(within(pts, tol))[0]
-        i, j = pairs(c[k], pts[n], sure[n], tol)
+        inside = (pt_lab[n][None] == ids[k][:, None]) if (pt_lab is not None and ids is not None and len(k) and len(n)) else None
+        i, j = pairs(c[k], pts[n], sure[n], tol, inside=inside)
         real = np.zeros(len(pts), bool)
         real[n[j]] = True
         paired = np.zeros(len(c), bool)

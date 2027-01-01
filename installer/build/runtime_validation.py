@@ -29,12 +29,21 @@ def python_build() -> str:
     return sys.version.split()[0]
 
 
-def versions(lock: Path, manifest: dict) -> str:
+def versions(lock: Path, manifest: dict, removed: list[str] | None = None) -> str:
     want = {**locked(lock), "spinalatlas": manifest["product_version"]}
     bad = [f"{n}: {metadata.version(n)} вместо {v}" for n, v in want.items() if metadata.version(n) != v]
+    if removed:
+        still = []
+        for pkg in removed:
+            try:
+                ver = metadata.version(pkg)
+                still.append(f"{pkg}=={ver} не удалён")
+            except metadata.PackageNotFoundError:
+                pass
+        bad.extend(still)
     if bad:
         raise RuntimeError("; ".join(bad))
-    return f"пакетов {len(want)}"
+    return f"пакетов {len(want)}" + (f", удалено {len(removed)}" if removed else "")
 
 
 def data() -> str:
@@ -166,9 +175,11 @@ def main() -> int:
     p.add_argument("--lock", type=Path, required=True)
     p.add_argument("--manifest", type=Path, required=True)
     p.add_argument("--old-runtime", type=Path)
+    p.add_argument("--removed", default="", help="Удалённые пакеты (через запятую), которых не должно остаться")
     p.add_argument("--output", type=Path)
     a = p.parse_args()
     manifest = json.loads(a.manifest.read_text(encoding="utf-8"))
+    removed_pkgs = [x.strip() for x in a.removed.split(",") if x.strip()]
     checks = []
 
     def check(name, action):
@@ -184,7 +195,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="spinalatlas-check-", ignore_cleanup_errors=True) as t:
         os.environ.update(SPINALATLAS_HOME=str(Path(t) / "ws"), SPINALATLAS_LEARN=str(Path(t) / "learn"), SPINALATLAS_CONFIG=str(Path(t) / "config"))
         check("Python", python_build)
-        check("версии пакетов", lambda: versions(a.lock, manifest))
+        check("версии пакетов", lambda: versions(a.lock, manifest, removed_pkgs))
         check("команда spinalatlas", lambda: scripts_check(a.old_runtime))
         from spinalatlas.core.paths import init_workspace
         init_workspace()

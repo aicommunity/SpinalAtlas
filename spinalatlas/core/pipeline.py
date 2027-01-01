@@ -345,7 +345,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     hint = orient.from_ring(ring, list(ref.values()))
     traced, skipped, weights, total = pick(order, prob, cfg, edits)
     if issue := position_issue(cfg, lev, traced[0], s["doubts"]):
-        return stop(map_quality.conflict(lev["best_segment"], traced[0]), lev, issue)
+        return stop(map_quality.conflict(lev["best_segment"], traced[0]), lev, issue, with_sides=sides)
 
     gm_px = _largest_poly(Polygon(trace["xy"]).buffer(0)) if trace else mask_polygon(s["gm"], k)
     cord_px = mask_polygon(s["cord"], k)

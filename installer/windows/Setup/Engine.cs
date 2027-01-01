@@ -317,6 +317,11 @@ namespace SpinalAtlas.Setup
                 validationArgs.Add("--old-runtime");
                 validationArgs.Add(existing.RuntimeDir);
             }
+            if (incremental != null && incremental.RemovedPackages.Count > 0)
+            {
+                validationArgs.Add("--removed");
+                validationArgs.Add(string.Join(",", incremental.RemovedPackages));
+            }
             int validationRc = Proc.Run(python, validationArgs, runtime, log.Write, 45 * 60 * 1000, python, environment, cancel);
             if (validationRc != 0)
                 throw new RuntimeValidationException(plan.ComputeProfile,

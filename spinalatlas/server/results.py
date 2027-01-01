@@ -138,7 +138,7 @@ class Results:
         if d["resources"] != used_resources(d["type"], p):
             out.append({"what": "resources"})
         current = self.specimen(section)
-        for key in ("project_uid", "animal", "species", "age_group", "age", "stain"):
+        for key in ("project_uid", "animal", "species", "age_group", "stain"):
             if before.get(key) != current[key]:
                 out.append({"what": key, "was": before.get(key), "now": current[key]})
         if d["type"] == "section.borders":
@@ -229,8 +229,9 @@ class Results:
                            "borders": self.sections.freeze(s["id"], "borders")}}
 
     def score(self, cells_job: str, control: dict, tol: float) -> dict:
-        xy, _ = neurons.centers(np.load(self.folder(cells_job) / "cells.npz")["labels"].astype(np.int32))
-        return neurons.by_areas(xy, control["points"], control["areas"], tol)
+        lab = np.load(self.folder(cells_job) / "cells.npz")["labels"].astype(np.int32)
+        xy, _, ids = neurons.labeled_centers(lab)
+        return neurons.by_areas(xy, control["points"], control["areas"], tol, labels=lab, ids=ids)
 
     def compare(self, a: str, b: str) -> dict:
         for i in (a, b):

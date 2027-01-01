@@ -39,6 +39,7 @@ namespace SpinalAtlas.Setup
         CancellationTokenSource cts;
         bool busy;
         bool committed;
+        string updateCompatError;
         CheckBox chkLegacy;
         TextBox cleanupDir;
 
@@ -416,7 +417,13 @@ namespace SpinalAtlas.Setup
             busy = true;
             cts = new CancellationTokenSource();
             var token = cts.Token;
-            Task.Run(() => s.Analyze(token), token).ContinueWith(t =>
+            Task.Run(() =>
+            {
+                s.Analyze(token);
+                updateCompatError = s.Payload.IsUpdate && s.Report != null
+                    ? IncrementalPlanner.CheckUpdateCompatibility(s.Payload, s.Report.Existing, token)
+                    : null;
+            }, token).ContinueWith(t =>
             {
                 EndOperation();
                 if (t.IsCanceled || t.Exception?.InnerException is OperationCanceledException)
@@ -438,6 +445,7 @@ namespace SpinalAtlas.Setup
             if (r.Existing == null) return false;
             if (!s.Payload.HasProfile(r.Existing.ComputeProfile)) return false;
             if (s.Payload.IsUpdateCuda && !r.CudaSupported) return false;
+            if (!string.IsNullOrEmpty(updateCompatError)) return false;
             return true;
         }
 
@@ -501,9 +509,11 @@ namespace SpinalAtlas.Setup
                     return string.Join("\n", lines);
                 }
                 lines.Add("• Найдена версия SpinalAtlas " + r.Existing.Version + " (" + r.ExistingDir + ") — будет обновлена до " + s.Payload.Version + ", данные сохранятся.");
+                if (!string.IsNullOrEmpty(updateCompatError))
+                    lines.Add("• Несовместимая база обновления: " + updateCompatError);
                 if (s.Payload.IsUpdateCuda) lines.Add("• Видеокарта: " + r.GpuSummary + ". " + r.CudaReason);
                 lines.Add("");
-                lines.Add(CanProceedAfterAnalysis(r) ? "Всё готово к обновлению." : "Обновление на этом компьютере невозможно.");
+                lines.Add(CanProceedAfterAnalysis(r) ? "Всё готово к обновлению." : "Обновление этим пакетом на данном компьютере невозможно.");
                 return string.Join("\n", lines);
             }
             if (r.Existing != null)

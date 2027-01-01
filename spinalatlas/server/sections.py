@@ -117,6 +117,10 @@ class Sections:
 
     def _thumb_lock(self, key: str) -> threading.Lock:
         with self._thumb_guard:
+            if len(self._thumb_locks) > 512:
+                idle = [k for k, lk in self._thumb_locks.items() if k != key and not lk.locked()]
+                for k in idle[:len(idle) // 2 + 1]:
+                    self._thumb_locks.pop(k, None)
             lock = self._thumb_locks.get(key)
             if lock is None:
                 lock = threading.Lock()
@@ -308,7 +312,13 @@ class Sections:
     def delete(self, sid: str) -> None:
         """Срез уходит в корзину рабочего пространства, а не удаляется безвозвратно."""
         folder = self.folder(sid)
-        trash = self.ws / "state" / "trash" / f"{int(time.time())}-{sid}"
+        trash_root = self.ws / "state" / "trash"
+        base_name = f"{int(time.time())}-{sid}"
+        trash = trash_root / base_name
+        suffix = 2
+        while trash.exists():
+            trash = trash_root / f"{base_name}-{suffix}"
+            suffix += 1
         trash.mkdir(parents=True)
         os.replace(folder, trash / "image")
         try:
@@ -323,8 +333,15 @@ class Sections:
 
     @synchronized
     def trashed_conclusion(self, job_id: str) -> bool:
-        return any(json.loads(p.read_text(encoding="utf-8")).get("job") == job_id
-                   for p in (self.ws / "state" / "trash").glob("*/annotations/conclusion.json"))
+        trash_root = self.ws / "state" / "trash"
+        for pattern in ("*/annotations/conclusion.json", "*/sections/*/annotations/conclusion.json"):
+            for p in trash_root.glob(pattern):
+                try:
+                    if json.loads(p.read_text(encoding="utf-8")).get("job") == job_id:
+                        return True
+                except (OSError, ValueError):
+                    continue
+        return False
 
     def view(self, sid: str, width: int, turns: int = 0) -> Path:
         """Уменьшенная копия снимка. Считается один раз (single-flight) и хранится в LRU-кэше."""

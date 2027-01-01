@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -189,7 +190,8 @@ class Agent:
                 ws, out = init_workspace(tmp / "ws"), tmp / "out"
                 out.mkdir()
                 try:
-                    self._download(base, ws)
+                    with self._transfer_heartbeat(base, "Получение входных файлов"):
+                        self._download(base, ws)
                 except httpx.HTTPStatusError as e:
                     self._post(f"{base}/finish", {"ok": False, "error": f"не удалось получить входные файлы: {e.response.text[:300]}"}, 60)
                     return
@@ -218,7 +220,8 @@ class Agent:
                 end = {"ok": False, "error": "превышено время, отведённое задаче"}
             elif answer.get("ok"):
                 if not self.local:
-                    self._upload(base, out)
+                    with self._transfer_heartbeat(base, "Передача результатов"):
+                        self._upload(base, out)
                 end = {"ok": True, "result": answer["result"]}
             elif answer:
                 end = {"ok": False, "error": answer["error"]}
@@ -277,6 +280,37 @@ class Agent:
                 raise LeaseLost(r.text)
             r.raise_for_status()
             sent = r.json()["offset"]
+
+    @contextmanager
+    def _transfer_heartbeat(self, base: str, stage: str):
+        """Продлевает аренду при долгой пересылке крупных снимков и результатов по сети."""
+        done = threading.Event()
+        lost = threading.Event()
+
+        def beat() -> None:
+            while not done.wait(min(10.0, max(2.0, BEAT_S * 5))):
+                if self.stopping.is_set():
+                    return
+                try:
+                    ans = self._post(f"{base}/heartbeat", {"stage": stage}, 10)
+                    if ans.get("cancel") or ans.get("timeout"):
+                        lost.set()
+                        return
+                except LeaseLost:
+                    lost.set()
+                    return
+                except (httpx.TransportError, httpx.HTTPStatusError):
+                    pass
+
+        t = threading.Thread(target=beat, daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            done.set()
+            t.join(timeout=2.0)
+        if lost.is_set():
+            raise LeaseLost("аренда потеряна во время передачи файлов")
 
     # --- файлы при работе на другой машине ---
     def _download(self, base: str, ws: Path) -> None:

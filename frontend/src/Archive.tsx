@@ -4,6 +4,7 @@ import { ApiError, call, del, get, post, sendChunk, url, type ArchiveTask } from
 import { bytes, day, percent, useT, type Key } from './i18n';
 import { useSession } from './session';
 import { Button, Dialog, Field, errorText, useNotice } from './ui';
+import { announce } from './windows';
 
 type Side = 'current' | 'incoming';
 type ImportMode = 'merge' | 'copy';
@@ -187,10 +188,10 @@ export function ImportDialog({
         let offset = session.offset;
         setUploadProgress({ done: offset, total: session.size });
         while (offset < session.size) {
-          const end = Math.min(session.size, offset + session.chunk_size);
-          const slice = input.slice(offset, end);
           let sent = false;
           for (let attempt = 0; attempt < 3 && !sent; attempt++) {
+            const end = Math.min(session.size, offset + session.chunk_size);
+            const slice = input.slice(offset, end);
             try {
               const res = await sendChunk<{ offset: number; size: number; complete: boolean }>(
                 `/archive/uploads/${uid}?offset=${offset}`, slice, ac.signal,
@@ -200,6 +201,12 @@ export function ImportDialog({
               sent = true;
             } catch (err) {
               if ((err as Error).name === 'AbortError' || (err instanceof ApiError && err.status >= 400 && err.status !== 409)) throw err;
+              if (err instanceof ApiError && err.status === 409) {
+                const synced = await get<{ offset: number; size: number }>(`/archive/uploads/${uid}`, ac.signal);
+                offset = synced.offset;
+                setUploadProgress({ done: offset, total: synced.size });
+                if (offset >= session.size) { sent = true; break; }
+              }
               if (attempt === 2) throw err;
               await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
             }
@@ -302,9 +309,17 @@ export function ImportDialog({
     : '';
   const mentionsTrash = Boolean(inlineError?.message && /корзин/i.test(inlineError.message));
 
+  const cancelAndClose = () => {
+    abortRef.current?.abort();
+    if (uploadId && (!bgTask || bgTask.state !== 'running')) {
+      void del(`/archive/uploads/${uploadId}`).catch(() => undefined);
+    }
+    onClose();
+  };
+
   return <Dialog title={t('archive.import')} onClose={() => { if (!busy || canMinimize) onClose(); }} actions={<>
     {canMinimize && <Button onClick={onClose}>{t('archive.background')}</Button>}
-    <Button disabled={busy && !uploadProgress} onClick={() => { abortRef.current?.abort(); onClose(); }}>{t('cancel')}</Button>
+    <Button disabled={busy && !uploadProgress} onClick={cancelAndClose}>{t('cancel')}</Button>
     <Button kind="main" disabled={!preview || busy || pending > 0 || legacyMerge} onClick={() => void load(file)}>{t(busy ? preview ? 'archive.loading' : 'archive.checking' : 'archive.load')}</Button>
   </>}>
     <p>{t('archive.importAbout')}</p>
@@ -371,6 +386,8 @@ export function ArchiveBackgroundBar() {
   const [openTask, setOpenTask] = useState<ArchiveTask | null>(null);
   const allowed = can('researcher');
 
+  const seenDone = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     if (!allowed) return;
     let alive = true, timer = 0;
@@ -378,6 +395,12 @@ export function ArchiveBackgroundBar() {
       try {
         const list = await get<ArchiveTask[]>('/archive/tasks');
         if (!alive) return;
+        for (const item of list) {
+          if (item.state === 'done' && !item.preview && !seenDone.current.has(item.task_id)) {
+            seenDone.current.add(item.task_id);
+            announce('/archive');
+          }
+        }
         setTasks(list);
         timer = window.setTimeout(() => void poll(), list.some((x) => x.state === 'running') ? 1500 : 12000);
       } catch {
