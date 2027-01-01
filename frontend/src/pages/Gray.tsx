@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { del, get, put, type Section, type XY } from '../api';
 import { Canvas, type Pointer } from '../Canvas';
 import { appendOpenStroke, dist, nearest, path, selfCrossing, simplify, spliceClosedContour, strokeLength, trimClosingLoop } from '../geometry';
+import { ImageAdjustments } from '../ImageAdjustments';
 import { useProject, useProjectTrail } from '../here';
 import { useHistory } from '../history';
 import { useT, type Key } from '../i18n';
@@ -69,6 +70,7 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
   const [showFill, setShowFill] = useState(() => localStorage.getItem(FILL_KEY) === '1');
   const [brightness, setBrightness] = useState(100);
   const [contrast, setContrast] = useState(100);
+  const [pencilMiss, setPencilMiss] = useState(false);
   const [pick, setPick] = useState<number | null>(null);
   const [hover, setHover] = useState<XY>();
   const [stroke, setStroke] = useState<XY[] | null>(null);
@@ -110,7 +112,8 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
 
   const onKey = useRef((_: KeyboardEvent) => {});
   onKey.current = (e: KeyboardEvent) => {
-    if ((e.target as HTMLElement).closest('input,select,textarea,dialog')) return;
+    const evTarget = e.target as HTMLElement | null;
+    if (evTarget && typeof evTarget.closest === 'function' && evTarget.closest('input,select,textarea,dialog')) return;
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && e.code === 'KeyZ') { e.preventDefault(); setPick(null); cancelStroke(); if (e.shiftKey) h.redo(); else h.undo(); return; }
     if (ctrl && e.code === 'KeyY') { e.preventDefault(); setPick(null); cancelStroke(); h.redo(); return; }
@@ -187,22 +190,22 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
       const openStroke = simplify(raw, eps, false).map(roundXY);
       const patched = spliceClosedContour(line, openStroke, snapDist);
       if (patched) {
+        setPencilMiss(false);
         change(() => ({ ring: patched.map(roundXY), closed: true }));
         setPick(null);
         return;
       }
       if (raw.length >= 3 && dist(raw[0], raw[raw.length - 1]) <= closeDist && strokeLength(raw) * p.k >= 50) {
         const clean = trimClosingLoop(simplify(raw, eps, true)).map(roundXY);
-        if (clean.length >= 3) { change(() => ({ ring: clean, closed: true })); setPick(null); }
+        if (clean.length >= 3) { setPencilMiss(false); change(() => ({ ring: clean, closed: true })); setPick(null); }
         return;
       }
-      if (strokeLength(raw) * p.k >= 40 && openStroke.length >= 2) {
-        change(() => ({ ring: openStroke, closed: false }));
-        setPick(null);
-      }
+      // На замкнутом контуре случайный промах карандаша мимо границы не стирает весь контур.
+      setPencilMiss(true);
       return;
     }
 
+    setPencilMiss(false);
     const openStroke = simplify(raw, eps, false).map(roundXY);
     const next = appendOpenStroke(line, openStroke, closeDist);
     const finalRing = (next.closed ? trimClosingLoop(simplify(next.ring, eps, true)) : next.ring).map(roundXY);
@@ -268,7 +271,6 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
       {closedSnap && <circle cx={closedSnap[0]} cy={closedSnap[1]} r={5.5 / v.k} className="vertex vertex-snap" />}
       {drawing && stroke && stroke.length > 0 && <><path d={path(stroke, false)} className={`border border-${k} drafting`} /><circle cx={stroke[0][0]} cy={stroke[0][1]} r={4.5 / v.k} className="vertex vertex-start" /><circle cx={stroke[stroke.length - 1][0]} cy={stroke[stroke.length - 1][1]} r={4.5 / v.k} className="vertex picked" /></>}</g>;
   };
-  const viewChanged = brightness !== 100 || contrast !== 100;
   return <Page work fit title={t('gray.title')} trail={trail} actions={<><Link className="btn btn-plain" to={reviewPid ? `/projects/${reviewPid}/review?at=${section.id}` : back ? `/jobs/${back}?fix=1` : `/sections/${section.id}`}>{t(reviewPid ? 'questions.backToQuestions' : back ? 'backResult' : 'back')}</Link>
     {edit && <Button kind="main" disabled={busy || open || bad || (!h.dirty && revision > 0)} onClick={() => void save()}>{t('save')}</Button>}</>}>
     <Workspace canvas={
@@ -298,10 +300,9 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
             </div>
           </div>}
           <label className="check"><input type="checkbox" checked={showFill} onChange={(e) => toggleFill(e.target.checked)} /> {t('gray.fill')}</label>
-          <label className="field"><span className="field-label">{t('gray.brightness')}: {brightness}%</span><input type="range" min={50} max={200} value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} /></label>
-          <label className="field"><span className="field-label">{t('gray.contrast')}: {contrast}%</span><input type="range" min={50} max={200} value={contrast} onChange={(e) => setContrast(Number(e.target.value))} /></label>
-          {viewChanged && <Button small kind="quiet" onClick={() => { setBrightness(100); setContrast(100); }}>{t('gray.resetView')}</Button>}
+          <ImageAdjustments brightness={brightness} contrast={contrast} onBrightness={setBrightness} onContrast={setContrast} />
         </fieldset>
+        {pencilMiss && <p className="warning">{t('gray.pencilMiss')}</p>}
         {!h.now.gray.closed && h.now.gray.ring.length > 0 && <p className="warning">{t('gray.open')}</p>}{bad && <p className="problem">{t('gray.cross')}</p>}
         {why ? <p className="warning">{why}</p> : <p className="hint">{t(h.now.own[target] ? 'gray.mine' : 'gray.found')}</p>}
         {edit && <details className="tools-help"><summary>{t('tool.help')}</summary><p className="hint">{t(target === 'canal' ? 'gray.canalHelp' : tool === 'pan' ? 'gray.panHelp' : tool === 'pencil' ? 'gray.pencilHelp' : 'gray.help')}</p></details>}

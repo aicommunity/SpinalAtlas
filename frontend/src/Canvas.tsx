@@ -50,6 +50,8 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
   const place = useLocation(), href = useHref(place.pathname + place.search);
   const seen = useRef({ width: 0, height: 0, whole: true }); // whole — снимок показан целиком, и при смене размера окна таким и останется
   const press = useRef<{ start: XY; view: View; mode: 'pan' | 'tool'; moved: boolean; pointerId: number; panLock: boolean } | null>(null);
+  const touches = useRef<Map<number, XY>>(new Map());
+  const pinch = useRef<{ dist: number; mid: XY } | null>(null);
 
   const show = () => {
     const box = ref.current!.getBoundingClientRect();
@@ -99,15 +101,37 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
     return () => el.removeEventListener('wheel', wheel);
   }, []);
 
+  const isTextInput = (el: EventTarget | null) => {
+    const node = el as HTMLElement | null;
+    if (!node || typeof node.closest !== 'function') return false;
+    if (node.closest('textarea,select,dialog,[contenteditable="true"]')) return true;
+    const inp = node.closest('input') as HTMLInputElement | null;
+    return !!inp && inp.type !== 'checkbox' && inp.type !== 'radio' && inp.type !== 'range' && inp.type !== 'button';
+  };
+
   useEffect(() => {
+    // Горячие клавиши холста (Space, H, +/-, 0, Alt+Стрелки) работают даже после клика по кнопке боковой панели.
     const down = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.closest('input,select,textarea,button,a,dialog')) return;
-      if (e.code === 'Space' && !e.repeat) {
-        e.preventDefault(); space.current = true; setPanKey(true);
-      } else if (interactive && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyH') {
+      if (isTextInput(e.target)) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!e.repeat) { space.current = true; setPanKey(true); }
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) return;
+      if (interactive && !e.repeat && !e.altKey && e.code === 'KeyH') {
         e.preventDefault();
         if (onPanChange) onPanChange(!(pan ?? false));
         else setPanToggle((v) => !v);
+      } else if (!e.altKey && (e.key === '+' || e.key === '=')) {
+        e.preventDefault(); by(1.25);
+      } else if (!e.altKey && (e.key === '-' || e.key === '_')) {
+        e.preventDefault(); by(1 / 1.25);
+      } else if (!e.altKey && e.key === '0') {
+        e.preventDefault(); again.current();
+      } else if (e.altKey) {
+        const step = ({ ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] } as Record<string, XY>)[e.key];
+        if (step) { e.preventDefault(); seen.current.whole = false; setView((v) => ({ ...v, x: v.x + step[0], y: v.y + step[1] })); }
       }
     };
     const up = (e: KeyboardEvent) => { if (e.code === 'Space') { space.current = false; setPanKey(false); } };
@@ -134,17 +158,7 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
   const local = (e: RPointer<SVGSVGElement>): XY => { const b = ref.current!.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
   const pointer = (e: RPointer<SVGSVGElement>): Pointer => { const [x, y] = local(e), v = now.current; return { at: [(x - v.x) / v.k, (y - v.y) / v.k], k: v.k, event: e }; };
   const by = (f: number) => { seen.current.whole = false; const b = ref.current!.getBoundingClientRect(); setView((v) => zoomAt(v, [b.width / 2, b.height / 2], f)); };
-  const onKeyDown = (e: RKeyboard<SVGSVGElement>) => {
-    if ((e.target as HTMLElement)?.closest('input,select,textarea,button,a,dialog')) return;
-    if (e.ctrlKey || e.metaKey) return;
-    if (e.key === '+' || e.key === '=') { e.preventDefault(); by(1.25); }
-    else if (e.key === '-' || e.key === '_') { e.preventDefault(); by(1 / 1.25); }
-    else if (e.key === '0') { e.preventDefault(); show(); }
-    else if (e.altKey) {
-      const step = ({ ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] } as Record<string, XY>)[e.key];
-      if (step) { e.preventDefault(); seen.current.whole = false; setView((v) => ({ ...v, x: v.x + step[0], y: v.y + step[1] })); }
-    }
-  };
+  const onKeyDown = (_e: RKeyboard<SVGSVGElement>) => { /* обработано глобально на window без фокус-ловушки кнопок */ };
 
   const imgFilter = brightness !== 100 || contrast !== 100 ? `brightness(${brightness}%) contrast(${contrast}%)` : undefined;
   const activeCursor = panning ? 'grabbing' : (panKey || panMode) ? 'grab' : cursor ?? 'grab';
@@ -153,6 +167,19 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
     <svg ref={ref} style={{ cursor: activeCursor }} tabIndex={0} role="application" onKeyDown={onKeyDown}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
+        if (e.pointerType === 'touch') {
+          touches.current.set(e.pointerId, local(e));
+          if (touches.current.size === 2) {
+            // Двухпальцевый pinch-to-zoom отменяет текущий штрих инструмента и переходит в масштабирование.
+            if (press.current?.mode === 'tool') onCancel?.();
+            press.current = null;
+            setPanning(false);
+            const [a, b] = [...touches.current.values()];
+            pinch.current = { dist: Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1])), mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
+            ref.current!.setPointerCapture?.(e.pointerId);
+            return;
+          }
+        }
         if (e.isPrimary === false) return;
         if (e.button === 1 || e.button === 2) e.preventDefault();
         if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
@@ -163,7 +190,25 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
         if (!tool) setPanning(true);
       }}
       onPointerMove={(e) => {
-        const p = press.current, at = local(e);
+        const at = local(e);
+        if (e.pointerType === 'touch' && touches.current.has(e.pointerId)) {
+          touches.current.set(e.pointerId, at);
+          if (touches.current.size === 2 && pinch.current) {
+            const [a, b] = [...touches.current.values()];
+            const d = Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1]));
+            const mid: XY = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+            const ratio = d / pinch.current.dist;
+            const dx = mid[0] - pinch.current.mid[0], dy = mid[1] - pinch.current.mid[1];
+            pinch.current = { dist: d, mid };
+            seen.current.whole = false;
+            setView((v) => {
+              const shifted = { ...v, x: v.x + dx, y: v.y + dy };
+              return zoomAt(shifted, mid, ratio);
+            });
+            return;
+          }
+        }
+        const p = press.current;
         if (p) {
           if (p.pointerId !== e.pointerId) return;
           if (!p.moved && Math.hypot(at[0] - p.start[0], at[1] - p.start[1]) > 4) p.moved = true;
@@ -172,6 +217,10 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
         if (!p || p.mode === 'tool') onMove?.(pointer(e));
       }}
       onPointerUp={(e) => {
+        if (e.pointerType === 'touch') {
+          touches.current.delete(e.pointerId);
+          if (touches.current.size < 2) pinch.current = null;
+        }
         const p = press.current;
         if (!p || p.pointerId !== e.pointerId) return;
         press.current = null;
@@ -180,6 +229,10 @@ export function Canvas({ width, height, image, tiles, children, overlay, cursor,
         if (!p.moved && !p.panLock && e.button === 0) onClick?.(pointer(e));
       }}
       onPointerCancel={(e) => {
+        if (e.pointerType === 'touch') {
+          touches.current.delete(e.pointerId);
+          if (touches.current.size < 2) pinch.current = null;
+        }
         const p = press.current;
         if (!p || p.pointerId !== e.pointerId) return;
         press.current = null;

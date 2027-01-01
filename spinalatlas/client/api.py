@@ -19,6 +19,9 @@ import httpx
 from ..core.paths import workspace
 from . import connections
 
+_CHUNK_THRESHOLD = 16 << 20
+
+
 
 class ApiError(RuntimeError):
     def __init__(self, message: str, status: int = 0):
@@ -91,20 +94,77 @@ class Api:
                 temp.replace(out)
         return Path(out)
 
+    def _load_chunked(self, archive_path: Path, *, preview: bool, resolutions: dict[str, str] | None, inspect: str | None, mode: str, copy_name: str | None) -> dict | None:
+        """Чанковая возобновляемая загрузка архива с ресинхронизацией 409 и опросом фоновой задачи."""
+        st = archive_path.stat()
+        fp = f"{archive_path.name}:{st.st_size}:{int(st.st_mtime)}"
+        try:
+            sess = self.post("/archive/uploads", {"filename": archive_path.name, "size": st.st_size, "fingerprint": fp})
+        except ApiError as exc:
+            if exc.status in (404, 405):
+                return None  # старый сервер без чанкового API
+            raise
+        uid = sess["upload_id"]
+        offset = int(sess["offset"])
+        chunk_size = int(sess.get("chunk_size") or (8 << 20))
+        with open(archive_path, "rb") as f:
+            while offset < st.st_size:
+                f.seek(offset)
+                block = f.read(chunk_size)
+                if not block:
+                    break
+                for attempt in range(3):
+                    try:
+                        res = self.call("PATCH", f"/archive/uploads/{uid}", params={"offset": offset}, content=block,
+                                        headers={"Content-Type": "application/octet-stream"}, timeout=120)
+                        offset = int(res["offset"])
+                        break
+                    except ApiError as exc:
+                        if exc.status == 409 and attempt < 2:
+                            synced = self.get(f"/archive/uploads/{uid}")
+                            offset = int(synced["offset"])
+                            f.seek(offset)
+                            block = f.read(chunk_size)
+                            if offset >= st.st_size or not block:
+                                break
+                            continue
+                        raise
+        body: dict = {"preview": preview, "mode": mode}
+        if copy_name:
+            body["copy_name"] = copy_name
+        if resolutions:
+            body["resolutions"] = resolutions
+        if inspect:
+            body["inspect"] = inspect
+        task = self.post(f"/archive/uploads/{uid}/run", body)
+        tid = task["task_id"]
+        while True:
+            snap = self.get(f"/archive/tasks/{tid}")
+            if snap["state"] == "done":
+                return snap["result"]
+            if snap["state"] == "failed":
+                raise ApiError(snap.get("error") or "ошибка загрузки архива", int(snap.get("status_code") or 500))
+            time.sleep(0.35)
+
     def load(self, archive: str | Path, *, preview: bool = False, resolutions: dict[str, str] | None = None, inspect: str | None = None, mode: str = "merge", copy_name: str | None = None) -> dict:
         """Preview or import. Each resolution refers to one pair of revisions in the preview."""
         if inspect and not preview:
             raise ValueError("сравнение доступно только при предварительной проверке")
         if resolutions is not None and (preview or not resolutions or any(v not in ("current", "incoming") for v in resolutions.values())):
             raise ValueError("для каждой пары укажите current или incoming при загрузке")
+        archive_path = Path(archive)
         if not preview:
             # Older servers silently ignore unknown form fields. Never send a choice to one.
-            report = self.load(archive, preview=True, mode=mode, copy_name=copy_name)
+            report = self.load(archive_path, preview=True, mode=mode, copy_name=copy_name)
             if "conflicts" not in report and (resolutions or any(s["state"] == "known" and s["marks"] for s in report["sections"])
                                               or any(a["state"] == "taken" for a in report["atlas"])):
                 raise ApiError("обновите сервер перед объединением разметки", 409)
             if set(resolutions or {}) != {c["key"] for c in report.get("conflicts", [])}:
                 raise ApiError("проверьте конфликты с --preview и укажите выбор через --resolutions", 409)
+        if archive_path.stat().st_size >= _CHUNK_THRESHOLD:
+            chunked = self._load_chunked(archive_path, preview=preview, resolutions=resolutions, inspect=inspect, mode=mode, copy_name=copy_name)
+            if chunked is not None:
+                return chunked
         params = {"preview": True} if preview else {}
         if inspect:
             params["inspect"] = inspect
@@ -115,8 +175,8 @@ class Api:
             data["mode"] = mode
         if copy_name:
             data["copy_name"] = copy_name
-        with open(archive, "rb") as f:
-            return self.call("POST", "/archive", params=params, data=data, files={"file": (Path(archive).name, f, "application/zip")}, timeout=None)
+        with open(archive_path, "rb") as f:
+            return self.call("POST", "/archive", params=params, data=data, files={"file": (archive_path.name, f, "application/zip")}, timeout=None)
 
     def process(self, section: str, pipeline: str, *, cells: dict | None = None, cells_job: str | None = None, priority: int = 0, **params) -> list[dict]:
         body: dict = {"pipeline": pipeline, "params": {k: v for k, v in params.items() if v is not None}}

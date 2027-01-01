@@ -267,6 +267,7 @@ export function ReviewPage() {
   const [saving, setSaving] = useState(false);
   const [editingQuestions, setEditingQuestions] = useState(false);
   const [exportingZip, setExportingZip] = useState(false);
+  const [pendingOnly, setPendingOnly] = useState(false);
 
   useEffect(() => { setVerdicts(readStore(pid)); }, [pid]);
   useEffect(() => { if (qLoad.data) setQState(qLoad.data); }, [qLoad.data]);
@@ -403,8 +404,16 @@ export function ReviewPage() {
 
   const exportProtocol = (p: FullProject, fmt: 'json' | 'csv') => {
     const qBySecId = new Map<string, SectionQuestionsEntry>();
+    const extraQuestionIds: string[] = [];
+    const seenExtra = new Set<string>(['segment', 'contour', 'borders']);
     for (const e of qData?.sections ?? []) {
       if (e.section_id) qBySecId.set(e.section_id, e);
+      for (const q of e.questions ?? []) {
+        if (!seenExtra.has(q.id)) {
+          seenExtra.add(q.id);
+          extraQuestionIds.push(q.id);
+        }
+      }
     }
     const rows = p.sections.map((s) => {
       const v = verdicts[s.id] ?? EMPTY_VERDICT;
@@ -415,7 +424,12 @@ export function ReviewPage() {
       const expertSeg = qMap.segment?.answer || v.segment;
       const expertContour = qMap.contour?.answer || v.contour;
       const expertBorders = qMap.borders?.answer || v.borders;
-      const comment = [qMap.segment?.note, qMap.contour?.note, qMap.borders?.note, v.comment].filter(Boolean).join('; ');
+      const comment = [...Object.values(qMap).map((q) => q.note), v.comment].filter(Boolean).join('; ');
+      const extraCols: Record<string, string> = {};
+      for (const qid of extraQuestionIds) {
+        const q = qMap[qid];
+        extraCols[`q_${qid}`] = q ? [q.answer, q.note && `(${q.note})`].filter(Boolean).join(' ') : '';
+      }
       return {
         section_id: s.id,
         section_uid: s.uid ?? '',
@@ -431,7 +445,8 @@ export function ReviewPage() {
         comment,
         questions_status: qe?.status ?? '',
         updated_at: v.updated_at ?? '',
-      };
+        ...extraCols,
+      } as Record<string, string>;
     });
     const safeName = p.name.replace(/[\\/:*?"<>|]+/g, '_') || p.id;
     if (fmt === 'json') {
@@ -444,8 +459,19 @@ export function ReviewPage() {
       saveAs(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' }), `review-${safeName}.json`);
       return;
     }
-    const header = ['section_id', 'name', 'stain', 'program_level', 'research_v4', 'accepted_level', 'expert_segment', 'expert_confidence', 'contour', 'borders', 'comment', 'questions_status'];
-    const lines = [header.join(','), ...rows.map((r) => header.map((k) => csvCell(String(r[k as keyof typeof r] ?? ''))).join(','))];
+    const header = [
+      'section_id', 'name', 'stain', 'program_level', 'research_v4', 'accepted_level',
+      'expert_segment', 'expert_confidence', 'contour', 'borders', 'comment', 'questions_status',
+      ...extraQuestionIds.map((id) => `q_${id}`),
+    ];
+    const lines = [header.join(','), ...rows.map((r) => header.map((k) => csvCell(String(r[k] ?? ''))).join(','))];
+    if (qData?.general?.length) {
+      lines.push('');
+      lines.push(['general_question_id', 'prompt', 'answer', 'confidence', 'note'].join(','));
+      for (const gq of qData.general) {
+        lines.push([gq.id, gq.prompt, gq.answer ?? '', gq.confidence ?? '', gq.note ?? ''].map((x) => csvCell(String(x))).join(','));
+      }
+    }
     saveAs(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), `review-${safeName}.csv`);
   };
 
@@ -490,6 +516,9 @@ export function ReviewPage() {
 
       {hasQuestions && qData && <>
         {qData.intro && <p className="note">{qData.intro}</p>}
+        <div className="actions" style={{ marginBottom: '.45rem' }}>
+          <label className="check"><input type="checkbox" checked={pendingOnly} onChange={(e) => setPendingOnly(e.target.checked)} /> {t('questions.pendingOnly')}</label>
+        </div>
         <nav className="question-steps" aria-label={t('questions.title')}>
           {p.sections.map((s) => {
             const e = entryBySecId.get(s.id);
@@ -498,6 +527,7 @@ export function ReviewPage() {
             const done = e?.status === 'done' || (total > 0 && ans === total);
             const pending = total > 0 && !done && e?.status !== 'skipped';
             const active = !isGeneral && currentSection?.id === s.id;
+            if (pendingOnly && !pending && !active) return null;
             const cls = `question-step${active ? ' question-step-active' : done ? ' question-step-done' : pending ? ' question-step-pending' : ''}`;
             return <button key={s.id} type="button" className={cls} aria-current={active ? 'step' : undefined} onClick={() => void goTarget(s.id)}>
               <span>{s.name}</span>
@@ -552,7 +582,10 @@ export function ReviewPage() {
           <span className="grow" />
           <div className="actions">
             {can('researcher') && <Link className="btn btn-plain btn-small" to={`/sections/${currentSection.id}/gray?review=${p.id}`}>{t('questions.editContour')}</Link>}
-            {currentSection.stain === 'neun' && can('researcher') && <Link className="btn btn-plain btn-small" to={`/sections/${currentSection.id}/control`}>{t('questions.checkNeurons')}</Link>}
+            {can('researcher') && currentSection.work?.done && !(currentSection.work.done.result as Record<string, unknown> | undefined)?.refused && (
+              <Link className="btn btn-plain btn-small" to={`/jobs/${currentSection.work.done.id}/borders?review=${p.id}`}>{t('questions.editBorders')}</Link>
+            )}
+            {currentSection.stain === 'neun' && can('researcher') && <Link className="btn btn-plain btn-small" to={`/sections/${currentSection.id}/control?review=${p.id}`}>{t('questions.checkNeurons')}</Link>}
           </div>
         </div>
 
