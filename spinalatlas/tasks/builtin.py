@@ -121,6 +121,7 @@ def run_myelin(p: MyelinParams, ctx: Context) -> dict:
 
 
 class NeuronParams(LevelParams):
+    research_version: SkipJsonSchema[Optional[int]] = Field(RESEARCH_VERSION, strict=True, ge=4, le=RESEARCH_VERSION)
     cells: Optional[str] = Field(None, title="Найденные нейроны", description="Файл cells.npz задачи «Поиск нейронов»", json_schema_extra={"format": "workspace-path"})
     points: Optional[str] = Field(None, title="Разметка нейронов", description="Нейроны, отмеченные человеком. Заменяют найденные программой", json_schema_extra={"format": "workspace-path"})
     gray: Optional[str] = Field(None, **GRAY)
@@ -139,14 +140,15 @@ def run_neurons(p: NeuronParams, ctx: Context) -> dict:
     notes = [*NEUN_NOTES, *([p.note] if p.note else [])]
     if not p.um_per_px:
         notes.append("Масштаб снимка неизвестен, размеры в микрометрах не приводятся.")
-    r = pipeline.run_config({"id": p.name, "specimen": p.specimen, "map_version": p.map_version, "image": str(ctx.path(p.image)), "stain": "neun", "um_per_px": p.um_per_px,
+    r = pipeline.run_config({"id": p.name, "specimen": p.specimen, "map_version": p.map_version, "research_version": p.research_version, "image": str(ctx.path(p.image)), "stain": "neun", "um_per_px": p.um_per_px,
                              "cells": str(ctx.path(p.cells)) if p.cells else None, "points": str(ctx.path(p.points)) if p.points else None,
                              "gray": str(ctx.path(p.gray)) if p.gray else None, "atlas": str(ctx.path(p.atlas)) if p.atlas else None, "quarter_turns": p.quarter_turns, "level": p.level(),
                              "candidates": p.candidates, "min_agreement": p.min_agreement, "position": p.position, "notes": notes, "name_atlas": True}, ctx.out, ctx.say)
     print(r["text"])
     q = r["result"]
     return {"report": "report.html", "text": r["text"], "level": q["level"]["best_segment"], "refused": q["level"]["refused"],
-            "neurons": q["neurons"], "inside": q["inside"], "sure_share": q["sure_share"], **_said(q)}
+            "neurons": q["neurons"], "inside": q["inside"], "sure_share": q["sure_share"],
+            **({"research": q["level"]["research"]} if "research" in q["level"] else {}), **_said(q)}
 
 
 FILE = {"format": "workspace-path"}
@@ -174,7 +176,8 @@ def run_borders(p: BorderParams, ctx: Context) -> dict:
     print(r["text"])
     q = r["result"]
     return {"report": "report.html", "text": r["text"], "level": q["level"]["best_segment"], "refused": q["level"]["refused"], "sure_share": q["sure_share"], "manual_share": q["manual"]["share"],
-            **({"neurons": q["neurons"], "inside": q["inside"]} if p.neurons else {}), **_said(q)}
+            **({"neurons": q["neurons"], "inside": q["inside"]} if p.neurons else {}),
+            **({"research": q["level"]["research"]} if "research" in q["level"] else {}), **_said(q)}
 
 
 class CellParams(ImageParams):
@@ -190,6 +193,7 @@ class CellParams(ImageParams):
     overlap: float = Field(0.2, ge=0, le=1, title="Допустимое перекрытие с клетками Cellpose")
     min_area: int = Field(60, ge=1, title="Наименьшая площадь клетки, пиксели")
     min_area_um2: Optional[float] = Field(None, gt=1, le=50000, title="Наименьшая площадь клетки, мкм²", description="При известном масштабе пересчитывается в пиксели")
+    split_merged: bool = Field(False, title="Разделять слипшиеся клетки по StarDist", description="Заменяет слипшийся объект Cellpose на отдельные ядра StarDist. Полезно в плотных скоплениях мелких клеток; крупные мотонейроны могут дробиться")
 
 
 def run_cells(p: CellParams, ctx: Context) -> dict:

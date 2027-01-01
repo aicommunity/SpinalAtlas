@@ -76,7 +76,7 @@ function SectionResult({ job, section, fix, setFix, reload }: { job: Job; sectio
     if (L.refused) return <>
       <p className="verdict"><strong>{t('work.refused')}</strong> {m.reason ?? t('result.notMapped')}</p>
       {L.zone && <p className="hint">{t('result.zone', { v: L.zone.name, p: percent(L.zone.mass) })}</p>}
-      {L.research?.version === 4 && <ResearchEstimate level={L} />}
+      {ready && L.research?.version === 4 && <ResearchEstimate level={L} />}
       <Warnings map={m} species={section.species} inputs={inputs.data} onFix={can('researcher') ? () => setFix(true) : undefined} />
       <p>{t('result.diagnostic')}</p>
       <img src={url(`/sections/${section.id}/image?width=1400&turns=${m.quarter_turns}`)} alt={section.name} style={{ maxWidth: '100%', maxHeight: '55vh' }} />

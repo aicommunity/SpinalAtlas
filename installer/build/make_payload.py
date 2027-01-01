@@ -319,7 +319,7 @@ def build(version: str, wheel: Path, docs_dir: Path, tools: list[Path], work: Pa
                 "python_version": target_py,
                 "profiles": {
                     profile: {
-                        "base_lock_sha256s": [b["locks"][profile] for b in bases],
+                        "base_lock_sha256s": list(dict.fromkeys(b["locks"][profile] for b in bases)),
                         "changed_wheels": sorted(changed_wheels),
                         "removed_packages": sorted(removed_pkgs),
                     }

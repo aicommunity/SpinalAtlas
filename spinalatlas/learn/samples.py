@@ -49,6 +49,8 @@ SCENES = {
     "cat6-1": Scene("L5_M", "myelin", 41, seam=14),
     "cat7-1": Scene("L5_M", "neun", 11, um=2.0, specks=4),
     "cat8-1": Scene("L6_M", "myelin", 8),
+    # При зерне 8 на калибровке 0.0.4 форма L6_M смещается к C7. Новое имя отделяет рисунок от кэша прежних учебных копий.
+    "cat8-1b": Scene("L6_M", "myelin", 11),
     **SERIES,
     **{f"cat{10 + a}-{n}": Scene(p, "neun", 100 + 10 * a + n, thinned=t) for a, t in ((0, 0.0), (1, 0.0), (2, 0.45), (3, 0.45)) for n, p in ((1, "L5_M"), (2, "L6_M"))},
     "cat14-1": Scene("C7_M", "neun", 12, um=2.0, specks=3),

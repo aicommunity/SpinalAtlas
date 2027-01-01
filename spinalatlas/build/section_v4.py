@@ -26,6 +26,7 @@ from ..core.paths import RESOURCES
 from ..core.segments import CAT
 
 OUT = RESOURCES / "section" / "v4.json"
+OUT_GM = RESOURCES / "section" / "v4_gm.json"
 DONORS = RESOURCES / "evidence" / "donors.npz"
 N_SEG = len(CAT)
 HOLDOUTS = (1, 3, 5)
@@ -282,6 +283,7 @@ def build(out: Path | None = OUT) -> dict:
 
     # Продуктовая модель использует все открытые субъекты (0, 1, 3, 5 — включая SPARC CatSpine5)
     prod_horn = _fit_horn16(h16_all, subjects, labels)
+
     artifact = {
         "schema": 1,
         "version": 4,
@@ -301,21 +303,142 @@ def build(out: Path | None = OUT) -> dict:
     return artifact
 
 
+def build_gm(out: Path | None = OUT_GM) -> dict:
+    """Строит отдельный ресурс v4_gm.json (GM-only для NeuN), не меняя хэш миелинового v4.json."""
+    data, sha = _load_donors()
+    gm_only = _build_gm_only(data)
+    artifact = {
+        "schema": 1,
+        "version": 4,
+        "mode": "gm_only",
+        "levels": list(CAT),
+        "donors_sha256": sha,
+        "gm_only": gm_only,
+    }
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(artifact, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return artifact
+
+
+def _balance_logw(subjects: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    keys, inv, cnt = np.unique(np.column_stack([subjects, labels]), axis=0, return_inverse=True, return_counts=True)
+    animals = np.bincount(keys[:, 1], minlength=N_SEG)
+    return -np.log(cnt[inv.ravel()]) - np.log(animals[labels])
+
+
+def _fit_gm_morph23(f23: np.ndarray, subjects: np.ndarray, labels: np.ndarray, shrink: float = 0.35) -> dict:
+    at = subjects == 0
+    x_at, y_at = f23[at], labels[at]
+    mu = x_at.mean(0)
+    sd = np.maximum(x_at.std(0), 1e-4)
+    xs = (f23 - mu) / sd
+    resids = [xs[labels == k] - xs[labels == k].mean(0) for k in range(N_SEG) if (labels == k).sum() > 1]
+    r = np.vstack(resids)
+    cov = (r.T @ r) / len(r)
+    cov_s = (1.0 - shrink) * cov + shrink * np.diag(np.diag(cov)) + 0.08 * np.eye(f23.shape[1])
+    chol = np.linalg.cholesky(np.linalg.inv(cov_s))
+    return {
+        "mu": mu.tolist(),
+        "sd": sd.tolist(),
+        "chol": chol.tolist(),
+        "ref_x": xs[at].tolist(),
+        "ref_y": y_at.astype(int).tolist(),
+    }
+
+
+def fuse_gm_probabilities(p_at: np.ndarray, p_donor: np.ndarray, ll_m: np.ndarray, params: list[float] | np.ndarray) -> np.ndarray:
+    w_d, w_m, temp = params
+    w_a = max(0.20, 1.0 - w_d - w_m)
+    log_p = w_a * np.log(np.clip(p_at, 1e-6, 1.0)) + w_d * np.log(np.clip(p_donor, 1e-6, 1.0)) + w_m * ll_m
+    return softmax(log_p / temp, axis=1)
+
+
+def _fit_gm_fusion_params(train_folds: list[tuple]) -> list[float]:
+    x0 = np.array([0.25, 0.20, 1.0], dtype=float)
+    bounds = [(0.05, 0.45), (0.05, 0.35), (0.95, 2.0)]
+
+    def objective(p: np.ndarray) -> float:
+        losses = []
+        for f in train_folds:
+            pr = fuse_gm_probabilities(f[1], f[2], f[3], p)
+            y = f[4]
+            losses.append(float(-np.mean(np.log(np.clip(pr[np.arange(len(y)), y], 1e-9, 1.0)))))
+        reg = 0.20 * float(np.sum((p[:2] - x0[:2]) ** 2) + 0.4 * (p[2] - 1.0) ** 2)
+        return float(np.mean(losses)) + reg
+
+    res = minimize(objective, x0, bounds=bounds, method="L-BFGS-B")
+    return [round(float(v), 6) for v in res.x]
+
+
+def _build_gm_only(data: dict) -> dict:
+    """Строит и калибрует GM-only подмодель v4 (для NeuN без контура белого вещества) по строгому nested LOAO."""
+    subjects, labels = data["subject"], data["label"]
+    halves = data["halves"]
+    gm = data["masks"][:, 0]
+    at_mask = subjects == 0
+
+    f23_all = morphology.gm_only_features(gm)
+    ref_all = [{"shape": h} for h in halves[:, 0]]
+    q_all = [{"shape": h} for h in halves.reshape(-1, level.H, level.W)]
+    d_iou_all = level.distance(q_all, ref_all, "iou_stretch").reshape(len(halves), 2, len(halves))
+
+    tau_at, tau_donor, tau_morph = 0.075, 0.080, 12.0
+    folds = []
+    holdout_morph: dict[str, dict] = {}
+    for ho in HOLDOUTS:
+        tr, te = subjects != ho, subjects == ho
+        da = d_iou_all[te][:, :, at_mask]
+        med_at = np.maximum(np.median(da, axis=2, keepdims=True), 1e-8)
+        p_at = softmax(-(da / med_at) / tau_at, axis=2).mean(axis=1) @ np.eye(N_SEG)[labels[at_mask]]
+        lw = _balance_logw(subjects[tr], labels[tr])
+        p_donor = softmax(lw[None, None, :] - (d_iou_all[te][:, :, tr] / med_at) / tau_donor, axis=2).mean(axis=1) @ np.eye(N_SEG)[labels[tr]]
+        mm = _fit_gm_morph23(f23_all[tr], subjects[tr], labels[tr])
+        holdout_morph[str(ho)] = mm
+        ll_m = _horn16_ll(f23_all[te], mm, tau=tau_morph)
+        folds.append((ho, p_at, p_donor, ll_m, labels[te]))
+
+    truth = np.concatenate([f[4] for f in folds])
+    probs_loao = []
+    for i, f in enumerate(folds):
+        inner = [g for j, g in enumerate(folds) if j != i]
+        p_fold = _fit_gm_fusion_params(inner)
+        probs_loao.append(fuse_gm_probabilities(f[1], f[2], f[3], p_fold))
+
+    overall = _metrics(np.vstack(probs_loao), truth)
+    by_holdout = {str(f[0]): _metrics(p, f[4]) for f, p in zip(folds, probs_loao)}
+    params = _fit_gm_fusion_params(folds)
+    prod_morph = _fit_gm_morph23(f23_all, subjects, labels)
+    return {
+        "feature_names": list(morphology.GM_ONLY_NAMES),
+        "param_names": ["w_donor_iou", "w_morph", "temp"],
+        "params": params,
+        "tau_atlas": tau_at,
+        "tau_donor": tau_donor,
+        "tau_morph": tau_morph,
+        "morph23": {"production": prod_morph, "holdout": holdout_morph},
+        "validation": {"protocol": "nested_loao", "loao": overall, "by_holdout": by_holdout},
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Проверить совпадение сохранённого v4.json с детерминированной сборкой")
+    parser.add_argument("--check", action="store_true", help="Проверить совпадение сохранённых v4.json и v4_gm.json с детерминированной сборкой")
     parser.add_argument("--out", type=Path, default=OUT)
+    parser.add_argument("--out-gm", type=Path, default=OUT_GM)
     args = parser.parse_args()
     built = build(None if args.check else args.out)
+    built_gm = build_gm(None if args.check else args.out_gm)
     if args.check:
-        if not args.out.is_file():
-            sys.exit(f"файл не найден: {args.out}")
-        saved = json.loads(args.out.read_text(encoding="utf-8"))
-        if saved != built:
-            sys.exit("v4.json расходится с детерминированной сборкой: запустите python -m spinalatlas.build.section_v4")
-        print("OK:", args.out, "LOAO:", built["validation"]["loao"])
+        for path, expected, name in ((args.out, built, "v4.json"), (args.out_gm, built_gm, "v4_gm.json")):
+            if not path.is_file():
+                sys.exit(f"файл не найден: {path}")
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            if saved != expected:
+                sys.exit(f"{name} расходится с детерминированной сборкой: запустите python -m spinalatlas.build.section_v4")
+        print("OK:", args.out, "LOAO:", built["validation"]["loao"], "| GM-only:", built_gm["gm_only"]["validation"]["loao"])
     else:
-        print("Записано:", args.out, "LOAO:", built["validation"]["loao"], "Stress+20%:", built["validation"]["stress_20pct"])
+        print("Записано:", args.out, "и", args.out_gm, "LOAO:", built["validation"]["loao"], "GM-only:", built_gm["gm_only"]["validation"]["loao"])
 
 
 if __name__ == "__main__":

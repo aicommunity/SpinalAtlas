@@ -300,7 +300,8 @@ def test_accept_compare_and_draw(local, page, tmp_path):
     page.get_by_role("button", name="Принять карту").click(timeout=60000)
     expect(page.get_by_label("Окончательный сегмент")).to_have_value("L4")
     page.get_by_label("Окончательный сегмент").select_option("L5")
-    expect(page.get_by_role("button", name="Принять карту")).to_be_disabled()
+    expect(page.get_by_role("button", name="Пересчитать для L5")).to_be_visible()
+    expect(page.get_by_role("button", name=re.compile("Принять карту"))).to_have_count(0)
     page.get_by_label("Окончательный сегмент").select_option("L4")
     page.get_by_label("Замечание").fill("проверено по протоколу")
     page.get_by_role("button", name="Принять карту").click()
@@ -410,7 +411,7 @@ def test_series_of_ten_to_the_summary(local, page, tmp_path):
     near = [abs(SEGMENTS.index(q["joint"]) - SEGMENTS.index(p.split("_")[0])) <= 1 for q, p in zip(r, levels)]
     assert sum(near) >= 9, [(q["own"], q["joint"], p) for q, p in zip(r, levels)]
     for q in r:
-        if q["joint"] != q["own"]:
+        if q["joint"] != q["own"] or q.get("refused"):
             params = {"level_from": q["joint"], "level_to": q["joint"], "candidates": 1}
             q["job"] = api.post(f"/jobs/{q['job']}/again", json={"params": params}).json()["id"]
             wait(lambda j=q["job"]: api.get(f"/jobs/{j}").json()["state"] == "done", 60)
@@ -678,8 +679,8 @@ def test_trash_and_help(local, page, tmp_path):
     s = httpx.post(f"{url}/api/v1/sections", files={"file": ("t.png", (tmp_path / "t.png").read_bytes())}, data={"meta": '{"name": "Удалённый зря", "stain": "myelin"}'}).json()
     page.goto(f"{url}/sections/{s['id']}")
     page.get_by_role("button", name="Изменить сведения").click()
-    page.once("dialog", lambda d: d.accept())
     page.get_by_role("dialog").get_by_role("button", name="Удалить").click()
+    page.get_by_role("dialog").last.get_by_role("button", name="Удалить", exact=True).click()
     page.get_by_text("Управление", exact=True).click()
     page.get_by_role("link", name="Корзина").click()
     page.get_by_role("row", name=re.compile("Удалённый зря")).get_by_role("button", name="Вернуть").click()
@@ -1117,7 +1118,8 @@ def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
     expect(page.locator(".sources")).to_contain_text("Придуманные пулы")
     expect(page.locator(".sources")).to_contain_text("входит в программу")
     page.goto(f"{url}/jobs/{j}")
-    page.get_by_label("Где лежат мотонейроны").check(timeout=60_000)  # встроенный слой, файл для него не нужен
+    motor_layer = page.locator(".known > label.check").get_by_label("Где лежат мотонейроны")
+    motor_layer.check(timeout=60_000)  # встроенный слой, файл для него не нужен
     expect(page.locator(".canvas .motor-zone")).to_have_count(2)
     shot(page, "motor")
     # область изогнута, её середина может лежать снаружи: берём любую точку внутри
@@ -1125,12 +1127,13 @@ def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
         for (let i = 1; i < 20; i++) for (let j = 1; j < 20; j++) { const p = s.createSVGPoint(); p.x = b.x + b.width * i / 20; p.y = b.y + b.height * j / 20; if (e.isPointInFill(p)) { const q = p.matrixTransform(m); return [q.x, q.y]; } } }""")
     page.mouse.click(x, y)
     expect(page.locator(".about-spot")).to_contain_text("лежат мотонейроны")
-    page.get_by_label("Где лежат мотонейроны").uncheck()
-    page.get_by_label("Источник наложения").select_option("made-up")
+    motor_layer.uncheck()
+    # В 0.0.4 все источники активны одновременно через чекбоксы в .known-sources
+    expect(page.get_by_role("group", name="Активные источники наложения").get_by_label("Придуманные пулы")).to_be_checked()
     page.get_by_label("Мотонейронные пулы").check()
     expect(page.locator(".canvas .pool")).to_have_count(2)
     expect(page.locator(".canvas .pool-name").first).to_have_text("1")  # не римская: римскими подписаны пластины
-    page.get_by_label("Придуманные пулы").check()
+    page.get_by_label("Второй атлас: Придуманные пулы").check()
     expect(page.locator(".canvas .border-second")).to_have_count(2)
     page.get_by_label("Какие пулы показать").select_option("m:m. ficta")
     expect(page.locator(".canvas .pool")).to_have_count(2)
@@ -1145,7 +1148,7 @@ def test_pools_layer_from_a_loaded_source(local, page, tmp_path):
     page.get_by_label("Файл источника").set_input_files(tmp_path / "разброс.json")  # источник с разбросом между животными
     expect(page.locator(".sources")).to_contain_text("Пулы с разбросом")
     page.goto(f"{url}/jobs/{j}")
-    page.get_by_label("Источник наложения").select_option("made-spread", timeout=60_000)
+    expect(page.get_by_role("group", name="Активные источники наложения").get_by_label("Пулы с разбросом")).to_be_checked(timeout=60_000)
     page.get_by_label("Мотонейронные пулы").check(timeout=60_000)
     expect(page.locator(".canvas .pool-wide")).to_have_count(0)  # у групп одна область
     page.get_by_label("Какие пулы показать").select_option(label="придуманная — у 70 % кошек")

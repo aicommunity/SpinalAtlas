@@ -248,7 +248,7 @@ def species_issue(cfg: dict) -> str:
 
 
 def refuse(cfg: dict, out: Path, gray: Polygon, origin: str, reason: str, lev: dict | None = None, extra: tuple = (), count: int | None = None, hint: int | None = None,
-           issue: dict | None = None, doubts: list[str] | None = None, *, upright: dict | None = None, sides: dict | None = None, section: dict | None = None) -> dict:
+           issue: dict | None = None, doubts: list[str] | None = None, *, upright: dict | None = None, sides: dict | None = None, section: dict | None = None, after_init=None) -> dict:
     """Сохранить только наблюдения и объяснение, не строя атласную карту."""
     from .section_research import integration
     data = {"refused": True, "best_segment": None, "mass_within_1": 0.0, "positions": {}, "segments": {}}
@@ -266,6 +266,8 @@ def refuse(cfg: dict, out: Path, gray: Polygon, origin: str, reason: str, lev: d
     # В v4 независимая оценка и данные для серии считаются даже при отказе основной карты (если контур валиден).
     if lev is not None and upright is not None and sides is not None and section is not None:
         integration.attach(result, cfg, upright, sides, section)
+    if after_init is not None:
+        after_init(result)
     io.write_json(out / "result.json", result)
     features = [feat(gray, name="gray_matter", origin=origin), *extra]
     io.write_json(out / "contours.geojson", {"type": "FeatureCollection", "units": "px", "quarter_turns": cfg.get("quarter_turns", 0), "features": features})

@@ -4,7 +4,7 @@
     Реестр и меню «Пуск» не меняются. -Old и -New могут быть одной и той же версии: сборки различаются датой и коммитом.
 #>
 param([Parameter(Mandatory)][string]$Old, [Parameter(Mandatory)][string]$New, [Parameter(Mandatory)][ValidateSet('cpu','cuda')][string]$Profile,
-      [string]$Scratch = "$env:TEMP\sa_setup", [switch]$Keep, [switch]$ExpectIncremental)
+      [string]$Scratch = "$env:TEMP\sa_setup", [switch]$Keep, [switch]$ExpectIncremental, [switch]$ExpectSameResources)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $root = Join-Path $Scratch ('u' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
@@ -150,8 +150,20 @@ try {
             } else {
                 $m = Get-Json "$jobUrl/map"
                 Check ($m.level.best_segment -eq $first.result.level) "прежняя карта открывается, уровень $($m.level.best_segment)"
-                $r = Done $a.url (Post "$jobUrl/repeat" @{}).id
-                Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.numbers) 'точный повтор прежнего расчёта дал те же числа'
+                $oldInputs = Get-Json "$jobUrl/inputs"
+                $resChanged = @($oldInputs.stale | Where-Object { $_.what -eq 'resources' }).Count -gt 0
+                if ($ExpectSameResources) {
+                    Check (-not $resChanged) 'встроенные ресурсы 0.0.4 не инвалидированы при обновлении'
+                    $sum = Get-Json "$($a.url)/projects/$($s.project)/summary"
+                    Check ($sum.rows.Count -eq 1 -and $sum.excluded.Count -eq 0) "принятая карта прежней версии осталась в сводке (rows=$($sum.rows.Count), excluded=$($sum.excluded.Count))"
+                }
+                if ($resChanged) {
+                    Confirm-Unverified "$jobUrl/repeat" 'POST'
+                    Write-Output '  + при обновлении встроенных ресурсов повтор прежней версии корректно отклонён (HTTP 409)'
+                } else {
+                    $r = Done $a.url (Post "$jobUrl/repeat" @{}).id
+                    Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.numbers) 'точный повтор прежнего расчёта дал те же числа'
+                }
                 $again = Done $a.url (Post "$jobUrl/again" @{}).id
             }
         }

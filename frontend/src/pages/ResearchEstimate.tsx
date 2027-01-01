@@ -9,7 +9,7 @@ const FALLBACK_SEGMENTS = new Set([
   'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'S1', 'S2', 'S3', 'Co1', 'Co2',
 ]);
 
-function validSegment(s?: string | null): s is string {
+function validSegment(s?: unknown): s is string {
   if (typeof s !== 'string' || !s) return false;
   return atlas.segments.length > 0 ? atlas.segments.includes(s) : FALLBACK_SEGMENTS.has(s);
 }
@@ -62,7 +62,7 @@ export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
       <details>
         <summary>
           <span className="estimate-line">
-            <strong>{t('research.v4Title')} <b>{r.segment}</b></strong>
+            <strong>{t(r.mode === 'gm_only' ? 'research.v4GmTitle' : 'research.v4Title')} <b>{r.segment}</b></strong>
             {iv && <span className="hint">{t('research.interval')}: {iv[0] === iv[1] ? iv[0] : `${iv[0]}–${iv[1]}`}</span>}
             <span>{level.refused ? t('research.refusedPrimary') : different ? t('research.differs', { level: level.best_segment }) : t('research.same')}</span>
             {review && <span className="mark mark-waiting">{t('research.review')}</span>}
@@ -136,7 +136,10 @@ export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
         {t(ventral.changed ? 'research.hornsChanged' : 'research.hornsSame')}{ventral.review && ' ' + t('research.hornsReview')}
       </p>}
       <div className="estimate-line">
-        {researchLevels.map((k) => !(profile && k === 'baseline') && validSegment(r[k]) && <span key={k}>{t(`research.${k}`)} <strong>{r[k]}</strong></span>)}
+        {researchLevels.map((k) => {
+          const v = r[k];
+          return !(profile && k === 'baseline') && validSegment(v) && <span key={k}>{t(`research.${k}`)} <strong>{v}</strong></span>;
+        })}
       </div>
       {weights.length > 0 && weights.every(({ value }) => typeof value === 'number' && value >= 0 && value <= 1) && <>
         <p>{t(profile ? 'research.newWeights' : 'research.weights')}</p>

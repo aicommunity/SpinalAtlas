@@ -105,8 +105,8 @@ class Drawn:
         c, s = at(torch.cos(turn)), at(torch.sin(turn))
         qx = ((self.xx * c - self.yy * s) * at(zoom[:, 0]) + bend[:, 0] + at(move[:, 0])) * at(flip)
         qy = (self.xx * s + self.yy * c) * at(zoom[:, 1]) + bend[:, 1] + at(move[:, 1])
-        # у детёнышей серого больше: бабочка растёт вокруг канала, но занимает не больше двух третей среза
-        grow = torch.maximum(torch.exp(-0.62 * u(n) * (u(n) < 0.65)), torch.sqrt(self.share[i] / 0.66).clamp(max=1))
+        # у детёнышей (вплоть до P0/P7) серого значительно больше: бабочка растёт вокруг канала вплоть до 0.82 площади среза
+        grow = torch.maximum(torch.exp(-0.80 * u(n) * (u(n) < 0.70)), torch.sqrt(self.share[i] / 0.82).clamp(max=1))
         gx, gy = cx + (qx - cx) * at(grow) * at(torch.exp(0.06 * r(n))), cy + (qy - cy) * at(grow)
         shape = self.shape[i].float() / 255
         cord = F.grid_sample(shape[:, 1:], torch.stack([qx, qy], -1), align_corners=True)
@@ -138,7 +138,10 @@ class Drawn:
         grays = torch.where(dark, white + 0.07 + (0.04 + 0.6 * u(n, 1)) * (0.7 + 0.5 * u(n, 3)), color[:, 2])
         glass = torch.where((u(n) < 0.65)[:, None], 0.78 + 0.22 * u(n, 1) + 0.02 * r(n, 3), color[:, 0])
         glass = torch.where((u(n) < 0.2)[:, None], grays + 0.05 * r(n, 1), glass)  # серое светлое, как стекло
-        grays = torch.where(((grays - white).abs().mean(1) < 0.07)[:, None], white + 0.12, grays)
+        # слабоконтрастный неонатальный миелин (P0–P14): в 20% случаев допускаем малую разницу яркости серого и белого
+        low_contrast = (u(n) < 0.20)[:, None]
+        grays = torch.where(low_contrast, white + (0.025 + 0.045 * u(n, 1)) * torch.where(dark, 1.0, -1.0), grays)
+        grays = torch.where((~low_contrast) & ((grays - white).abs().mean(1) < 0.07)[:, None], white + 0.12, grays)
         diff = (grays - white)[:, :, None, None]
 
         wide = F.avg_pool2d(gray[:, None], 25, 1, 12)[:, 0]
@@ -242,10 +245,19 @@ class Drawn:
             img = over(img, m * on(n, 0.3) * at(0.3 + 0.7 * u(n)), self.pick(n, white * 0.25, white * 0.4, glass, white, (grays + glass) / 2))
         img = over(img, ((self.field(n, 70)[:, 0] - 2.3) * 4).clamp(0, 1) * on(n, 0.3) * at(u(n)), self.pick(n, white * 0.4, glass, white, grays))
         img = img * (1 + 0.10 * self.field(n, 3) * u(n)[:, None, None, None]) + 0.05 * r(n, 3)[:, :, None, None]
+        # разрыв ткани / клиновидная трещина от края среза (артефакт криорезки)
+        tear_ang = (2 * u(n) - 1) * PI
+        tear_dx = self.xx * at(torch.cos(tear_ang)) + self.yy * at(torch.sin(tear_ang))
+        tear_dy = -self.xx * at(torch.sin(tear_ang)) + self.yy * at(torch.cos(tear_ang))
+        tear_start = at(0.20 + 0.35 * u(n))
+        tear_w = at(0.010 + 0.035 * u(n) ** 1.5) * ((tear_dx - tear_start).clamp(min=0) / 0.5).clamp(0, 1)
+        tear = ((1 - (tear_dy + 0.02 * self.field(n, 10)[:, 0]).abs() / tear_w.clamp(min=1e-4)) * 5).clamp(0, 1) * (tear_dx > tear_start) * cord
+        img = over(img, tear * on(n, 0.18), glass[:, :, None, None])
+        # чёрные/белые поля склейки по углам и кромкам панорамы
         q = torch.where(u(n) < 0.5, 1.0, -1.0) * (0.05 + 0.14 * u(n))
         a, b = (self.xx * at(torch.cos(q)) - self.yy * at(torch.sin(q))).abs(), (self.xx * at(torch.sin(q)) + self.yy * at(torch.cos(q))).abs()
-        corner = ((torch.maximum(a, b) > at(0.86 + 0.14 * u(n))) & (cord < 0.01)).float() * on(n, 0.2)
-        img = over(img, corner, torch.where((u(n) < 0.7)[:, None], 1.0, 0.0)[:, :, None, None])
+        corner = ((torch.maximum(a, b) > at(0.84 + 0.14 * u(n))) & (cord < 0.01)).float() * on(n, 0.25)
+        img = over(img, corner, torch.where((u(n) < 0.55)[:, None], 1.0, 0.0)[:, :, None, None])
         img = torch.where((u(n) < 0.12)[:, None, None, None], img.mean(1, keepdim=True).expand_as(img), img)
         blur = float(u(1)) * 1.6
         if blur > 0.35:

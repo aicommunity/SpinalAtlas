@@ -71,7 +71,8 @@ def research(level: dict) -> str:
     if level.get("refused") and ver < 4:
         return ""
     name = data.get("segment")
-    title = "Дополнительная оценка" + (f" — {escape(str(name))}" if name else " недоступна")
+    base_title = "Дополнительная оценка (по серому веществу)" if data.get("mode") == "gm_only" else "Дополнительная оценка"
+    title = base_title + (f" — {escape(str(name))}" if name else " недоступна")
     message = escape(str(data.get("message", "")))
     if name:
         if level.get("refused"):
@@ -361,7 +362,7 @@ def neun(out, cfg, res, img, pts, rows, maps, traced, weights, gm) -> str:
 <style>{BASE_CSS}</style>
 <h1>{escape(cfg['id'])}: нейроны по пластинам</h1>
 <p class="lead">Учтено {res['neurons']} профилей, из них {res['assigned']} отнесено к областям, {res['unassigned']} без области внутри серого вещества, {res['outside']} вне контура. Доля уверенных среди отнесённых — {pct(res['sure_share'])}. {head}</p>
-{said}<figure>{_img(pale, 'Нейроны по пластинам')}<figcaption>Каждая точка — нейрон, цвет — пластина. Кольцо вместо точки: варианты уровня расходятся, метка неуверенная. Зелёная линия — край серого вещества ({'обведён вручную' if res['auto_contour_dice'] is not None else 'найден автоматически'}), серые — границы лучшего варианта, {pos_name(traced[0])}. Снимок повёрнут дорсальной стороной вверх; какая сторона животного слева, неизвестно.</figcaption></figure>
+{said}{research(L)}<figure>{_img(pale, 'Нейроны по пластинам')}<figcaption>Каждая точка — нейрон, цвет — пластина. Кольцо вместо точки: варианты уровня расходятся, метка неуверенная. Зелёная линия — край серого вещества ({'обведён вручную' if res['auto_contour_dice'] is not None else 'найден автоматически'}), серые — границы лучшего варианта, {pos_name(traced[0])}. Снимок повёрнут дорсальной стороной вверх; какая сторона животного слева, неизвестно.</figcaption></figure>
 <table><tr><th>Область<th>Нейронов<th>Слева<th>Справа<th>Доля площади{'<th>Площадь, мм²<th>Плотность, на мм²' if scale else ''}<th>Уверенная метка{tr}</table>
 {candidate_measurements(res)}
 <h2>Сегмент</h2><table><tr><th>Сегмент<th>Вероятность{''.join(f'<tr><td>{k}<td>{pct(v)}' for k, v in seg)}</table><p>По левой половине {L['by_side']['left']}, по правой {L['by_side']['right']}. Использована только форма: внешний контур среза обрезан.</p>

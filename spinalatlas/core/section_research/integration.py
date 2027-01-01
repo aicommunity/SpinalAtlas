@@ -345,3 +345,91 @@ def attach(res: dict, cfg: dict, upright: dict, sides: dict, section: dict) -> N
         except INVALID:
             LOG.warning("Площади сечения для серии недоступны", exc_info=True)
             note["series_unavailable"] = True
+
+
+def attach_neun(res: dict, cfg: dict, halves_shapes: np.ndarray, gm_mask: np.ndarray) -> None:
+    """Добавляет GM-only вероятностную оценку v4 для среза NeuN взрослой кошки (без внешнего контура).
+
+    Работает и при отказе основной оценки, чтобы NeuN-срезы получали калиброванный 90 % интервал
+    и участвовали в байесовском декодировании серии. Для котят (young / < 180 дней) и старых повторов
+    (research_version=None) не применяется.
+    """
+    level = res.get("level")
+    version = cfg.get("research_version", VERSION)
+    if (
+        not isinstance(level, dict)
+        or version != VERSION
+        or not map_quality.checked(cfg)
+        or cfg.get("atlas_dir", segments.BUILTIN) != segments.BUILTIN
+    ):
+        return
+
+    spec = cfg.get("specimen") or {}
+    lev_cfg = cfg.get("level") or {}
+    age = spec.get("age_group") or lev_cfg.get("age") or ""
+    age_days = spec.get("age_days") if spec.get("age_days") is not None else lev_cfg.get("age_days")
+    if age == "young" or (age_days is not None and int(age_days) < 180) or age not in ("", "adult"):
+        return
+
+    try:
+        out = v4.predict_gm(halves_shapes, gm_mask)
+    except INVALID:
+        LOG.warning("GM-only оценка v4 для NeuN недоступна", exc_info=True)
+        return
+
+    proposed = int(out["segment"][0])
+    reg_idx = int(out["region"][0])
+    name = segments.CAT[proposed]
+    alt_idx = int(out["alternative"][0])
+    alt_name = segments.CAT[alt_idx]
+    lo_idx, hi_idx = int(out["interval"][0, 0]), int(out["interval"][0, 1])
+    mass1 = float(out["mass_within_1"][0])
+    ent = float(out["entropy"][0])
+    probs = out["probs"][0]
+    reg_w = out["region_weights"][0]
+
+    reasons: list[str] = ["gm_only"]
+    notes: list[str] = ["Оценка построена только по форме серого вещества (без внешнего контура среза)."]
+    if not age and age_days is None:
+        reasons.append("age_unknown")
+        notes.append("Возраст не указан. Метод рассчитан на взрослую кошку.")
+    if level.get("refused"):
+        reasons.append("primary_refused")
+        notes.append("Основная оценка отказалась от карты; приведена вероятностная оценка для сверки и серии.")
+    elif name != level.get("best_segment"):
+        reasons.append("differs")
+        primary = level.get("best_segment")
+        if primary in segments.CAT and abs(segments.CAT.index(primary) - proposed) >= 4:
+            reasons.append("large_disagreement")
+            notes.append(f"Оценки {primary} и {name} расходятся минимум на четыре сегмента. Сверьте контур и положение в серии.")
+    if mass1 < 0.50 or ent > 0.55:
+        reasons.append("low_confidence")
+        notes.append(f"Широкий доверительный интервал ({segments.CAT[lo_idx]}–{segments.CAT[hi_idx]}, ±1 сегмент: {round(100 * mass1)} %). Проверьте по соседним срезам.")
+    fixed = (cfg.get("position") or "").split("_", 1)[0]
+    if fixed and fixed != name:
+        reasons.append("manual_position")
+        notes.append(f"Для карты сохранена заданная позиция {cfg['position']}.")
+    if limit := (cfg.get("level") or {}).get("limit"):
+        if name not in segments.allowed(segments.CAT, limit):
+            reasons.append("outside_limit")
+            notes.append("Дополнительная оценка выходит за заданный диапазон. Для карты сохраняется диапазон из протокола.")
+    if alt_name != name:
+        reasons.append("boundary")
+        notes.append(f"Есть конкурирующая гипотеза — {alt_name}.")
+
+    level["research"] = {
+        "version": 4,
+        "mode": "gm_only",
+        "status": "review" if len(reasons) > 1 else "research_only",
+        "segment": name,
+        "region": morphology.REGIONS[reg_idx],
+        "interval": [segments.CAT[lo_idx], segments.CAT[hi_idx]],
+        "mass_within_1": round(mass1, 4),
+        "entropy": round(ent, 4),
+        "region_weights": {r: round(float(w), 4) for r, w in zip(morphology.REGIONS, reg_w)},
+        "profile": {s: round(float(p), 6) for s, p in zip(segments.CAT, probs)},
+        "local_changes": [],
+        "reasons": reasons,
+        "message": " ".join(notes),
+        **({"alternative": alt_name} if alt_name != name else {}),
+    }

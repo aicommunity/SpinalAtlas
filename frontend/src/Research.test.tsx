@@ -166,3 +166,34 @@ it('три оценки серии отделены от пересчёта и �
   rerender(<SeriesResearch row={{ ...row, research: { status: 'unavailable', reason: 'Нет масштаба' } }} />);
   expect(container.textContent).toBe('Нет масштаба');
 });
+
+it('показывает v4 и GM-only v4_gm для NeuN включая отказ основной оценки', () => {
+  const v4Gm: SectionResearch = {
+    version: 4,
+    mode: 'gm_only',
+    status: 'research_only',
+    segment: 'L5',
+    alternative: 'L6',
+    mass_within_1: 0.74,
+    interval: ['L4', 'L6'],
+    region_weights: { C: 0, T: 0.05, L: 0.9, S: 0.05, Co: 0 },
+    message: 'Оценка построена только по форме серого вещества.',
+    reasons: ['gm_only'],
+  };
+  const { rerender } = render(<ResearchEstimate level={{ ...level, best_segment: 'L5', research: v4Gm }} />);
+  const block = screen.getByRole('region', { name: 'Дополнительная оценка' });
+  expect(block.textContent).toContain('Вероятностная оценка v4 (по серому веществу)');
+  expect(block.textContent).toContain('L5');
+  expect(block.textContent).toContain('L4–L6');
+  expect(block.textContent).toContain('Совпадает с основной оценкой');
+
+  // При отказе основной оценки v4_gm всё равно отображается с пометкой «Проверить»
+  rerender(<ResearchEstimate level={{ ...level, refused: true, research: { ...v4Gm, status: 'review' } }} />);
+  expect(block.textContent).toContain('Вероятностная оценка v4 (по серому веществу)');
+  expect(block.textContent).toContain('Проверить');
+
+  // Полноценная миелиновая v4 без mode='gm_only' использует обычный заголовок
+  rerender(<ResearchEstimate level={{ ...level, best_segment: 'L5', research: { ...v4Gm, mode: undefined } }} />);
+  expect(block.textContent).toContain('Вероятностная оценка v4 L5');
+  expect(block.textContent).not.toContain('по серому веществу');
+});

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from functools import lru_cache
 from pathlib import Path
 
@@ -200,7 +201,7 @@ class Results:
         if d["type"] in ("section.myelin", "section.neurons", "section.borders"):
             # Версию определяют фактические входы, в том числе у повторов, а не вновь провалидированная заявка очереди.
             params.setdefault("map_version", None)
-        if d["type"] == "section.myelin":
+        if d["type"] in ("section.myelin", "section.neurons"):
             params.setdefault("research_version", None)
         if job.get("section") and (not params.get("specimen") or not d.get("resources")):
             raise QueueError("у старого расчёта не подтверждены условия. Выберите новый расчёт", 409)
@@ -244,9 +245,40 @@ class Results:
                            "borders": self.sections.freeze(s["id"], "borders")}}
 
     def score(self, cells_job: str, control: dict, tol: float) -> dict:
-        lab = np.load(self.folder(cells_job) / "cells.npz")["labels"].astype(np.int32)
+        try:
+            with np.load(self.folder(cells_job) / "cells.npz") as npz:
+                lab = npz["labels"].astype(np.int32)
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
+            raise QueueError("файл масок cells.npz недоступен или повреждён", 409) from e
         xy, _, ids = neurons.labeled_centers(lab)
         return neurons.by_areas(xy, control["points"], control["areas"], tol, labels=lab, ids=ids)
+
+    def calibrate(self, cells_job: str, section: dict, control: dict, tol: float, params: dict | None = None) -> dict:
+        p = params or {}
+        try:
+            with np.load(self.folder(cells_job) / "cells.npz") as npz:
+                lab = npz["labels"].astype(np.int32)
+                dark_mean = npz["dark_mean"].astype(np.float32) if "dark_mean" in npz else None
+                dark_scale = float(npz["dark_scale"]) if "dark_scale" in npz else None
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
+            raise QueueError("файл масок cells.npz недоступен или повреждён", 409) from e
+        img_path = self.ws / section["image"] if dark_mean is None else None
+        cur_min_dark = float(p.get("min_dark", 0.0))
+        cur_min_area = int(p.get("min_area", 60))
+        job_um = p.get("um_per_px")
+        if job_um and float(job_um) > 0 and p.get("min_area_um2"):
+            cur_min_area = max(4, int(round(float(p["min_area_um2"]) / (float(job_um) * float(job_um)))))
+        return neurons.calibrate_thresholds(
+            lab,
+            control,
+            dark_mean=dark_mean,
+            dark_scale=dark_scale,
+            image_path=img_path,
+            tol=tol,
+            current_min_dark=cur_min_dark,
+            current_min_area=cur_min_area,
+            um_per_px=section.get("um_per_px"),
+        )
 
     def compare(self, a: str, b: str) -> dict:
         for i in (a, b):

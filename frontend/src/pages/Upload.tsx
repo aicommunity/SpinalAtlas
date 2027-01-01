@@ -104,7 +104,7 @@ export function Upload({ project, onClose, onDone }: { project: ProjectMeta & { 
         onDragOver={(e) => { e.preventDefault(); setOver(true); }}
         onDragLeave={() => setOver(false)}
         onDrop={(e) => { e.preventDefault(); setOver(false); if (!at) pick(e.dataTransfer.files); }}>
-        <input ref={input} className="visually-hidden" type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.bmp" onChange={(e) => pick(e.target.files)} />
+        <input ref={input} className="visually-hidden" type="file" aria-label={t('section.file')} multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.bmp" onChange={(e) => pick(e.target.files)} />
         <p className="hint" style={{ margin: '0 0 .5rem' }}>{t('section.dropHint')}</p>
         <span className="picker"><Button disabled={at > 0} onClick={() => input.current?.click()}>{t('section.pick')}</Button><span className="hint">{files.length > 1 ? t('section.picked', { n: files.length }) : files[0]?.file.name}</span></span>
         <p className="hint" style={{ margin: '.45rem 0 0' }}>{t('section.fileHint')}</p>

@@ -330,15 +330,15 @@ class Neurons:
 class Conclude:
     @staticmethod
     def prepare(c: Copy) -> dict:
-        p = c.project("Кошка 8", animal="8", um_per_px=4)
-        s = c.section("cat8-1", p, "Срез для статьи", stain="myelin", um_per_px=4)
+        p = c.project("Кошка 8", animal="8", age_group="adult", um_per_px=4)
+        s = c.section("cat8-1b", p, "Срез для статьи", stain="myelin", um_per_px=4)
         ids = c.compute(s, candidates=2)
         c.wait(ids, "Считаю учебный срез")
         return links(project=p, section=s["id"], result=ids[-1], summary=p)
 
     @staticmethod
     def check(c: Copy) -> list[dict]:
-        s, seen = c.find("cat8-1"), c.seen()
+        s, seen = c.find("cat8-1b") or c.find("cat8-1"), c.seen()
         e = c.get(f"/sections/{s['id']}")["conclusion"] if s else None
         return [line(e, "Карта принята.", "Примите карту: блок «Заключение» под картой."),
                 line(e and near(e["level"], "L6"), "Сегмент в заключении верный.", "Сегмент в заключении далёк от настоящего."),

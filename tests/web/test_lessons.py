@@ -106,8 +106,9 @@ class Learner:
         expect(self.p.locator(".verdict")).to_be_visible(timeout=SLOW)
 
     def accept(self):
-        self.button("Принять карту").click()
-        self.button("Принять карту").click()
+        btn = self.main.get_by_role("button", name=re.compile(r"^Принять карту"))
+        btn.click()
+        btn.click()
         expect(self.p.locator(".conclusion")).to_contain_text("Отозвать")
 
     # --- холст ---
@@ -434,7 +435,7 @@ def test_m11_trust(page, base):
             box = c
             break
     assert box is not None
-    expect(page.locator(".canvas svg image")).to_be_visible()
+    expect(page.locator(".canvas svg image").first).to_be_visible()
     a, b = w.screen(box - size / 2), w.screen(box + size / 2)
     page.mouse.move(*a)
     page.mouse.down()
@@ -475,8 +476,8 @@ def test_m12_atlas(page, base):
     w.fails("Верните встроенную обводку")
     assert w.dock.locator(".line-ok").count() == 2, w.dock.locator(".check-lines").inner_text()
     w.go("позицию", 1)
-    page.once("dialog", lambda d: d.accept())
     w.button("Вернуть встроенную").click()
+    w.dialog().get_by_role("button", name="Вернуть встроенную", exact=True).click()
     expect(w.button("Вернуть встроенную")).to_have_count(0)
     w.passes()
 
@@ -529,7 +530,7 @@ def test_m14_final(page, base):
             expect(w.dialog()).to_have_count(0)
         if n == 3:
             w.main.get_by_role("link", name="Контуры", exact=True).click()
-            expect(page.locator(".canvas svg image")).to_be_visible(timeout=SLOW)
+            expect(page.locator(".canvas svg image").first).to_be_visible(timeout=SLOW)
             w.draw(ring_of(w.truth("final-3b")))
             w.save()
             w.main.get_by_role("link", name="Назад", exact=True).click()

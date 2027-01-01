@@ -111,6 +111,7 @@ export function KnownPanel({ known, variant, title, young }: { known: Known; var
     {known.data.accepted && <Button small onClick={() => known.setCurrent(known.data?.mode !== 'current')}>{t(known.data.mode === 'current' ? 'known.restore' : 'known.compare')}</Button>}
     <p className="hint">{t(known.data.mode === 'saved' ? 'known.saved' : known.data.mode === 'missing' ? 'known.missing' : 'known.current')}</p>
     {known.choices.length > 1 && <div className="known-sources" role="group" aria-label={t('known.sources')}>
+      <span className="hint">{t('known.sources')}</span>
       {known.choices.map((s) => {
         const covers = s.positions.includes(variant);
         return <label key={s.id} className="check" title={`${s.source} · ${s.sha256.slice(0, 10)}`}>

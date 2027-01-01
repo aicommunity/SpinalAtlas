@@ -1,20 +1,23 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { get, url, type Project } from '../api';
+import { get, getBlob, url, type Project } from '../api';
 import { ExportDialog } from '../Archive';
 import { Plot, tick, ticks } from '../chart';
 import { useProject, useProjectTrail } from '../here';
 import { num, percent, useT, type Key } from '../i18n';
-import { Button, Loaded, Page, useLoad } from '../ui';
+import { saveAs } from '../png';
+import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 
 export type Metric = 'density' | 'neurons' | 'area_mm2' | 'share';
 interface Cell { region: string; group: string; neurons: number | null; area_mm2: number | null; share: number | null; density: number | null; manual: boolean }
 interface Row { section: string; name: string; order: number | null; level: string; stain: string; job: string; stale: boolean; scaled: boolean; manual_share: number | null; regions: Cell[] }
 interface Data { excluded?: { section: string; name: string; reason: string }[]; rows: Row[]; regions: string[]; all: number }
 
+const FIGURE_FLAGS = ['photo', 'fill', 'names', 'cells', 'scale', 'legend'] as const;
+
 export const showValue = (m: Metric, v: number) => (m === 'share' ? percent(v) : m === 'area_mm2' ? num(v, 3) : num(v, v < 10 && !Number.isInteger(v) ? 1 : 0));
 
-/** Сводка принятых результатов: срез × область, ход показателя вдоль серии, выгрузка. */
+/** Сводка принятых результатов: срез × область, ход показателя вдоль серии, выгрузка отчётов и рисунков. */
 export function SummaryPage() {
   const { pid = '' } = useParams();
   const t = useT();
@@ -22,6 +25,7 @@ export function SummaryPage() {
   const state = useLoad((s) => get<Data>(`/projects/${pid}/summary`, s), [pid]);
   const [metric, setMetric] = useState<Metric>();
   const [exporting, setExporting] = useState(false);
+  const [batchFigures, setBatchFigures] = useState(false);
   useProject(project.data?.id, project.data?.name);
   const trail = useProjectTrail(project.data?.id, project.data?.name);
   return <Loaded state={state}>{(d) => {
@@ -30,8 +34,15 @@ export function SummaryPage() {
     const value = (r: Row, region: string) => r.regions.find((c) => c.region === region);
     const total = (r: Row) => r.regions.reduce((s, c) => s + (c[now] ?? 0), 0);
     const rows = d.rows.filter((r) => r.regions.some((c) => c[now] != null));
-    return <Page title={t('nav.summary')} trail={trail} wide actions={d.rows.length > 0 && <><Button onClick={() => setExporting(true)}>{t('summary.archive')}</Button><a className="btn btn-main" href={url(`/projects/${pid}/summary.csv`)}>{t('summary.csv')}</a></>}>
+    return <Page title={t('nav.summary')} trail={trail} wide actions={d.rows.length > 0 && <>
+      <Button onClick={() => setExporting(true)}>{t('summary.archive')}</Button>
+      <Button onClick={() => setBatchFigures(true)}>{t('summary.figures')}</Button>
+      <a className="btn btn-plain" href={url(`/projects/${pid}/summary.html`)} target="_blank" rel="noreferrer">{t('summary.html')}</a>
+      <a className="btn btn-plain" href={url(`/projects/${pid}/summary.xlsx`)}>{t('summary.xlsx')}</a>
+      <a className="btn btn-main" href={url(`/projects/${pid}/summary.csv`)}>{t('summary.csv')}</a>
+    </>}>
       {exporting && <ExportDialog project={pid} name={project.data?.name ?? pid} onClose={() => setExporting(false)} />}
+      {batchFigures && <BatchFiguresDialog project={pid} name={project.data?.name ?? pid} count={d.rows.length} onClose={() => setBatchFigures(false)} />}
       <p className="lead">{t('summary.about', { n: d.rows.length, of: d.all })}</p>
       {!!d.excluded?.length && <div className="warning"><strong>{t('summary.excluded', { n: d.excluded.length })}</strong>
         <ul>{d.excluded.map((r) => <li key={r.section}><Link to={`/sections/${r.section}`}>{r.name}</Link> — {r.reason}</li>)}</ul></div>}
@@ -46,6 +57,48 @@ export function SummaryPage() {
         {rows.length > 1 && <Along rows={rows} regions={d.regions} metric={now} />}</>}
     </Page>;
   }}</Loaded>;
+}
+
+function BatchFiguresDialog({ project, name, count, onClose }: { project: string; name: string; count: number; onClose: () => void }) {
+  const t = useT();
+  const { fail } = useNotice();
+  const [on, setOn] = useState<Record<string, boolean>>(() => Object.fromEntries(FIGURE_FLAGS.map((k) => [k, true])));
+  const [width, setWidth] = useState(170);
+  const [lang, setLang] = useState<'ru' | 'en'>('ru');
+  const [crop, setCrop] = useState<'gray' | 'cord'>('gray');
+  const [busy, setBusy] = useState(false);
+  const qs = new URLSearchParams({
+    width_mm: String(width),
+    lang,
+    crop,
+    ...Object.fromEntries(FIGURE_FLAGS.map((k) => [k, String(on[k])])),
+  });
+  const apiPath = `/projects/${project}/figures.zip?${qs}`;
+  const download = async () => {
+    setBusy(true);
+    try {
+      const blob = await getBlob(apiPath);
+      const safe = name.replace(/[\\/:*?"<>|]+/g, '_').trim() || project;
+      saveAs(blob, `${safe}-figures.zip`);
+      onClose();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <Dialog title={t('summary.figuresTitle')} onClose={onClose} actions={<>
+    <Button disabled={busy} onClick={onClose}>{t('close')}</Button>
+    <Button kind="main" disabled={busy} onClick={() => void download()}>{busy ? t('app.loading') : t('summary.figuresDownload', { n: count })}</Button>
+  </>}>
+    <p>{t('summary.figuresAbout', { n: count })}</p>
+    <div className="form-grid">
+      <Field label={t('figure.width')}><select value={width} onChange={(e) => setWidth(Number(e.target.value))}>{[85, 120, 170].map((w) => <option key={w} value={w}>{t('figure.mm', { n: w })}</option>)}</select></Field>
+      <Field label={t('figure.lang')}><select value={lang} onChange={(e) => setLang(e.target.value as 'ru' | 'en')}><option value="ru">Русский</option><option value="en">English</option></select></Field>
+      <Field label={t('figure.crop')}><select value={crop} onChange={(e) => setCrop(e.target.value as 'gray' | 'cord')}><option value="gray">{t('figure.crop.gray')}</option><option value="cord">{t('figure.crop.cord')}</option></select></Field>
+    </div>
+    <div className="checks">{FIGURE_FLAGS.map((k) => <label key={k} className="check"><input type="checkbox" checked={on[k]} onChange={(e) => setOn({ ...on, [k]: e.target.checked })} /> {t(`figure.${k}` as Key)}</label>)}</div>
+  </Dialog>;
 }
 
 /** По маленькому графику на область: общая шкала, чтобы области можно было сравнивать на глаз. */
