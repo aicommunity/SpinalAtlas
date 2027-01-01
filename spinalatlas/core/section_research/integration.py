@@ -348,14 +348,29 @@ def attach(res: dict, cfg: dict, upright: dict, sides: dict, section: dict) -> N
 
 
 def attach_neun(res: dict, cfg: dict, halves_shapes: np.ndarray, gm_mask: np.ndarray) -> None:
-    """Добавляет GM-only вероятностную оценку v4 для среза NeuN (без внешнего контура белого вещества).
+    """Добавляет GM-only вероятностную оценку v4 для среза NeuN взрослой кошки (без внешнего контура).
 
     Работает и при отказе основной оценки, чтобы NeuN-срезы получали калиброванный 90 % интервал
-    и участвовали в байесовском декодировании серии.
+    и участвовали в байесовском декодировании серии. Для котят (young / < 180 дней) и старых повторов
+    (research_version=None) не применяется.
     """
     level = res.get("level")
-    if not isinstance(level, dict) or not map_quality.checked(cfg) or cfg.get("atlas_dir", segments.BUILTIN) != segments.BUILTIN:
+    version = cfg.get("research_version", VERSION)
+    if (
+        not isinstance(level, dict)
+        or version != VERSION
+        or not map_quality.checked(cfg)
+        or cfg.get("atlas_dir", segments.BUILTIN) != segments.BUILTIN
+    ):
         return
+
+    spec = cfg.get("specimen") or {}
+    lev_cfg = cfg.get("level") or {}
+    age = spec.get("age_group") or lev_cfg.get("age") or ""
+    age_days = spec.get("age_days") if spec.get("age_days") is not None else lev_cfg.get("age_days")
+    if age == "young" or (age_days is not None and int(age_days) < 180) or age not in ("", "adult"):
+        return
+
     try:
         out = v4.predict_gm(halves_shapes, gm_mask)
     except INVALID:
@@ -375,6 +390,9 @@ def attach_neun(res: dict, cfg: dict, halves_shapes: np.ndarray, gm_mask: np.nda
 
     reasons: list[str] = ["gm_only"]
     notes: list[str] = ["Оценка построена только по форме серого вещества (без внешнего контура среза)."]
+    if not age and age_days is None:
+        reasons.append("age_unknown")
+        notes.append("Возраст не указан. Метод рассчитан на взрослую кошку.")
     if level.get("refused"):
         reasons.append("primary_refused")
         notes.append("Основная оценка отказалась от карты; приведена вероятностная оценка для сверки и серии.")

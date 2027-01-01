@@ -45,22 +45,56 @@ def _parse_xlsx(blob: bytes) -> dict[str, list[list[str | float | bool | None]]]
 
 
 def test_xlsx_writer_handles_cyrillic_types_nan_wide_cols_and_sheet_names():
+    import numpy as np
+
     cols = [f"Колонка {i}" for i in range(1, 30)]  # > 26 -> AA, AB, AC
-    row = ["Текст <с> & \"кавычками\"\x07", 42, 3.14159, True, False, None, float("nan"), float("inf"), *range(21)]
-    long_name = "Очень/длинное:имя*листа?[с]символами_1234567890"
+    row = [
+        'Текст <с> & "кавычками"\x07\ufffe', 42, 3.14159, True, False, None,
+        float("nan"), float("inf"), np.int64(7), np.float32(2.5), np.float32("nan"), np.bool_(True),
+        *range(17),
+    ]
+    long_name = 'Срез "А"/длинное:имя*листа?[с]символами_1234567890'
+    apos_name = "A" * 30 + "'extra"
     blob = xlsx.build_workbook([
         xlsx.Sheet(long_name, cols, [row]),
         xlsx.Sheet(long_name, ["А"], [["Б"]]),
+        xlsx.Sheet(apos_name, ["Повтор"], [["Повтор"]]),
+        xlsx.Sheet("History", ["X"], [[1]]),
     ])
     parsed = _parse_xlsx(blob)
-    assert len(parsed) == 2
+    assert len(parsed) == 4
     for title in parsed:
         assert len(title) <= 31
+        assert not title.endswith("'")
+        assert title.casefold() != "history"
         assert not any(ch in title for ch in "\\/?*[]:")
     first_rows = list(parsed.values())[0]
     assert first_rows[0][0] == "Колонка 1" and first_rows[0][-1] == "Колонка 29"
-    # None, nan, inf пропускаются; проверяем первые 5 непустых значений
-    assert first_rows[1][:5] == ['Текст <с> & "кавычками"', 42, 3.14159, True, False]
+    # None, nan, inf, np.float32(nan) пропускаются; numpy-скаляры пишутся типизированно
+    assert first_rows[1][:8] == ['Текст <с> & "кавычками"', 42, 3.14159, True, False, 7, 2.5, True]
+    # Проверка ECMA-376 sst/@count >= sst/@uniqueCount при повторяющихся строках
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        sst = ET.fromstring(z.read("xl/sharedStrings.xml"))
+        assert int(sst.attrib["count"]) > int(sst.attrib["uniqueCount"])
+
+
+def test_project_report_html_handles_nullable_fields_and_a1_central_color():
+    project = {"id": "p1", "name": "Один срез", "animal": "K1", "species": "кошка"}
+    accepted = [{
+        "section": "s1", "name": "S1", "order": 1, "level": "L5", "stain": "myelin",
+        "project": "Один срез", "animal": "K1", "animal_group": "", "job": "j1", "build": "0.0.5",
+        "scaled": True, "gray_mm2": 3.0, "neurons": None, "regions": [
+            {"region": "X", "group": "центральная область", "neurons": None, "area_mm2": 0.4, "share": 0.13, "density": None, "manual": False},
+        ],
+    }]
+    html = project_report.build_html(
+        project, accepted,
+        questions_doc={"general": [{"id": "g1", "prompt": None, "answer": None, "note": None, "answered_by": None}], "sections": [{"section_uid": "u1", "status": None, "questions": [{"id": "q1", "prompt": "Q", "answer": None, "note": None}]}]},
+        excluded=[{"name": None, "reason": "устарел"}],
+        version="0.0.5",
+    )
+    assert "#7d6bb3" in html  # «центральная область» использует фиолетовый цвет, а не серый фолбэк
+    assert "<strong>L5</strong>" in html and "L5 — L5" not in html
 
 
 def test_project_report_xlsx_and_html_contain_all_sections(tmp_path):

@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { get, url, type Project } from '../api';
+import { get, getBlob, url, type Project } from '../api';
 import { ExportDialog } from '../Archive';
 import { Plot, tick, ticks } from '../chart';
 import { useProject, useProjectTrail } from '../here';
 import { num, percent, useT, type Key } from '../i18n';
-import { Button, Dialog, Field, Loaded, Page, useLoad } from '../ui';
+import { saveAs } from '../png';
+import { Button, Dialog, Field, Loaded, Page, useLoad, useNotice } from '../ui';
 
 export type Metric = 'density' | 'neurons' | 'area_mm2' | 'share';
 interface Cell { region: string; group: string; neurons: number | null; area_mm2: number | null; share: number | null; density: number | null; manual: boolean }
@@ -41,7 +42,7 @@ export function SummaryPage() {
       <a className="btn btn-main" href={url(`/projects/${pid}/summary.csv`)}>{t('summary.csv')}</a>
     </>}>
       {exporting && <ExportDialog project={pid} name={project.data?.name ?? pid} onClose={() => setExporting(false)} />}
-      {batchFigures && <BatchFiguresDialog project={pid} count={d.rows.length} onClose={() => setBatchFigures(false)} />}
+      {batchFigures && <BatchFiguresDialog project={pid} name={project.data?.name ?? pid} count={d.rows.length} onClose={() => setBatchFigures(false)} />}
       <p className="lead">{t('summary.about', { n: d.rows.length, of: d.all })}</p>
       {!!d.excluded?.length && <div className="warning"><strong>{t('summary.excluded', { n: d.excluded.length })}</strong>
         <ul>{d.excluded.map((r) => <li key={r.section}><Link to={`/sections/${r.section}`}>{r.name}</Link> — {r.reason}</li>)}</ul></div>}
@@ -58,22 +59,37 @@ export function SummaryPage() {
   }}</Loaded>;
 }
 
-function BatchFiguresDialog({ project, count, onClose }: { project: string; count: number; onClose: () => void }) {
+function BatchFiguresDialog({ project, name, count, onClose }: { project: string; name: string; count: number; onClose: () => void }) {
   const t = useT();
+  const { fail } = useNotice();
   const [on, setOn] = useState<Record<string, boolean>>(() => Object.fromEntries(FIGURE_FLAGS.map((k) => [k, true])));
   const [width, setWidth] = useState(170);
   const [lang, setLang] = useState<'ru' | 'en'>('ru');
   const [crop, setCrop] = useState<'gray' | 'cord'>('gray');
+  const [busy, setBusy] = useState(false);
   const qs = new URLSearchParams({
     width_mm: String(width),
     lang,
     crop,
     ...Object.fromEntries(FIGURE_FLAGS.map((k) => [k, String(on[k])])),
   });
-  const href = url(`/projects/${project}/figures.zip?${qs}`);
+  const apiPath = `/projects/${project}/figures.zip?${qs}`;
+  const download = async () => {
+    setBusy(true);
+    try {
+      const blob = await getBlob(apiPath);
+      const safe = name.replace(/[\\/:*?"<>|]+/g, '_').trim() || project;
+      saveAs(blob, `${safe}-figures.zip`);
+      onClose();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
   return <Dialog title={t('summary.figuresTitle')} onClose={onClose} actions={<>
-    <Button onClick={onClose}>{t('close')}</Button>
-    <a className="btn btn-main" href={href} onClick={onClose}>{t('summary.figuresDownload', { n: count })}</a>
+    <Button disabled={busy} onClick={onClose}>{t('close')}</Button>
+    <Button kind="main" disabled={busy} onClick={() => void download()}>{busy ? t('app.loading') : t('summary.figuresDownload', { n: count })}</Button>
   </>}>
     <p>{t('summary.figuresAbout', { n: count })}</p>
     <div className="form-grid">

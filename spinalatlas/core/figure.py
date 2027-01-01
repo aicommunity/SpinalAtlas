@@ -32,19 +32,20 @@ def _path(rings: list) -> str:
     return "".join("M" + "L".join(f"{x:.1f},{y:.1f}" for x, y in r) + "Z" for r in rings)
 
 
-def build(m: dict, img: np.ndarray, version: str, level: str = "", width_mm: float = 170, lang: str = "ru", crop: str = "gray", photo: bool = True, fill: bool = True, names: bool = True,
+def build(m: dict, img: np.ndarray | None, version: str, level: str = "", width_mm: float = 170, lang: str = "ru", crop: str = "gray", photo: bool = True, fill: bool = True, names: bool = True,
           cells: bool = True, legend: bool = True, scale: bool = True) -> str:
-    """m — карта результата (server.view.read), img — снимок в том же повороте, level — окончательный сегмент человека."""
+    """m — карта результата (server.view.read), img — снимок в том же повороте (не нужен при photo=False), level — окончательный сегмент человека."""
     w, regs, color = WORDS[lang], m["regions"][m["candidates"][0]["id"]], {n["name"]: n for n in m["names"]}
     ring = np.vstack([np.array(r) for r in (m["cord"] if crop == "cord" and m["cord"] else m["gray"])])
     pad = 0.04 * np.ptp(ring[:, 0])
+    bounds_wh = [img.shape[1], img.shape[0]] if img is not None else [int(m["width"]), int(m["height"])]
     x0, y0 = np.maximum(ring.min(0) - pad, 0).astype(int)
-    x1, y1 = np.minimum(ring.max(0) + pad, [img.shape[1], img.shape[0]]).astype(int)
+    x1, y1 = np.minimum(ring.max(0) + pad, bounds_wh).astype(int)
     pw, ph = int(x1 - x0), int(y1 - y0)
     u = pw / width_mm  # пикселей снимка в миллиметре рисунка
     size = 2.5 * u  # высота букв, 7 пунктов
     out = []
-    if photo:
+    if photo and img is not None:
         need = (pw / u) / INCH_MM * 300
         part = img[y0:y1, x0:x1]
         if need < pw:

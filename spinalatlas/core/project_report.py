@@ -15,7 +15,7 @@ _A1_COLORS = {
     "дорсальный рог": "#2f7f6f",
     "промежуточная зона": "#d9a441",
     "вентральный рог": "#c0392b",
-    "вокруг канала": "#7d6bb3",
+    "центральная область": "#7d6bb3",
 }
 _STAIN_RU = {"myelin": "миелин", "neun": "NeuN", "other": "другая", "": "не указана"}
 _AGE_RU = {"adult": "взрослое", "young": "котёнок / детёныш", "": "не указан"}
@@ -86,28 +86,32 @@ def _flat_questions(questions_doc: dict | None, section_names: dict[str, str]) -
         return []
     rows: list[dict] = []
     for q in questions_doc.get("general") or []:
+        ans = str(q.get("answer") or "")
+        note = str(q.get("note") or "")
         rows.append({
             "scope": "Общий вопрос по проекту",
-            "prompt": q.get("prompt", ""),
-            "status": "отвечен" if (q.get("answer") or q.get("note")) else "ожидает",
-            "answer": q.get("answer", ""),
-            "confidence": q.get("confidence", ""),
-            "note": q.get("note", ""),
-            "author": q.get("answered_by", ""),
+            "prompt": str(q.get("prompt") or ""),
+            "status": "отвечен" if (ans or note) else "ожидает",
+            "answer": ans,
+            "confidence": str(q.get("confidence") or ""),
+            "note": note,
+            "author": str(q.get("answered_by") or ""),
         })
     for sec in questions_doc.get("sections") or []:
-        uid = sec.get("section_uid", "")
-        label = section_names.get(uid, uid)
-        st = sec.get("status", "pending")
+        uid = str(sec.get("section_uid") or "")
+        label = str(section_names.get(uid) or uid)
+        st = str(sec.get("status") or "pending")
         for q in sec.get("questions") or []:
+            ans = str(q.get("answer") or "")
+            note = str(q.get("note") or "")
             rows.append({
                 "scope": label,
-                "prompt": q.get("prompt", ""),
-                "status": "отвечен" if (q.get("answer") or q.get("note")) else st,
-                "answer": q.get("answer", ""),
-                "confidence": q.get("confidence", ""),
-                "note": q.get("note", ""),
-                "author": q.get("answered_by", ""),
+                "prompt": str(q.get("prompt") or ""),
+                "status": "отвечен" if (ans or note) else st,
+                "answer": ans,
+                "confidence": str(q.get("confidence") or ""),
+                "note": note,
+                "author": str(q.get("answered_by") or ""),
             })
     return rows
 
@@ -337,7 +341,9 @@ def build_xlsx(
                 p["section_name"], p["level"], p["source_title"], p["muscle_title"], p["group_title"],
                 _r(p.get("chance"), 3),
                 p["core_left"], p["core_right"], p["core_total"],
-                p["wide_left"], p["wide_right"], p["wide_total"],
+                p["wide_left"] if p.get("has_wide", True) else None,
+                p["wide_right"] if p.get("has_wide", True) else None,
+                p["wide_total"] if p.get("has_wide", True) else None,
             ]
             for p in pools_rows
         ]
@@ -459,7 +465,12 @@ def build_html(
     mean_gray = sum(gray_areas) / len(gray_areas) if gray_areas else None
     neuron_counts = [int(s["neurons"]) for s in accepted_rows if s.get("neurons") is not None]
     total_neurons = sum(neuron_counts) if neuron_counts else None
-    levels_span = f"{accepted_rows[0]['level']} — {accepted_rows[-1]['level']}" if accepted_rows else "—"
+    if not accepted_rows:
+        levels_span = "—"
+    elif accepted_rows[0]["level"] == accepted_rows[-1]["level"]:
+        levels_span = str(accepted_rows[0]["level"])
+    else:
+        levels_span = f"{accepted_rows[0]['level']} — {accepted_rows[-1]['level']}"
 
     age_parts = []
     if project.get("age_group"):
@@ -491,7 +502,7 @@ def build_html(
 
     excl_html = ""
     if excluded:
-        items = "".join(f"<li><strong>{escape(e['name'])}</strong> — {escape(e['reason'])}</li>" for e in excluded)
+        items = "".join(f"<li><strong>{escape(str(e.get('name') or ''))}</strong> — {escape(str(e.get('reason') or ''))}</li>" for e in excluded)
         excl_html = f'<div class="warn"><strong>Исключено из итогов ({len(excluded)}):</strong><ul>{items}</ul></div>'
 
     # Миниатюры карт принятых срезов
@@ -545,16 +556,16 @@ def build_html(
     # Таблица A2–A3
     lam_html = ""
     if accepted_rows:
-        seen_regs = [reg for reg in ORDER if any(any(c["region"] == reg for c in s["regions"]) for s in accepted_rows)]
-        has_d = any(c.get("density") is not None for s in accepted_rows for c in s["regions"])
-        has_n = any(c.get("neurons") is not None for s in accepted_rows for c in s["regions"])
-        has_a = any(c.get("area_mm2") is not None for s in accepted_rows for c in s["regions"])
+        seen_regs = [reg for reg in ORDER if any(any(c["region"] == reg for c in (s.get("regions") or [])) for s in accepted_rows)]
+        has_d = any(c.get("density") is not None for s in accepted_rows for c in (s.get("regions") or []))
+        has_n = any(c.get("neurons") is not None for s in accepted_rows for c in (s.get("regions") or []))
+        has_a = any(c.get("area_mm2") is not None for s in accepted_rows for c in (s.get("regions") or []))
         mkey = "density" if has_d else "neurons" if has_n else "area_mm2" if has_a else "share"
         mtitle = summary.METRICS[mkey]
         head_cells = "".join(f'<th><i class="sw" style="background:{report.COLORS.get(r, "#888")}"></i>{escape(r)}</th>' for r in seen_regs)
         body_tr = []
         for s in accepted_rows:
-            rmap = {c["region"]: c for c in s["regions"]}
+            rmap = {c["region"]: c for c in (s.get("regions") or [])}
             cells = []
             for reg in seen_regs:
                 c = rmap.get(reg)
@@ -606,13 +617,15 @@ def build_html(
     # Мышечные пулы
     pools_html = ""
     if pools_rows:
-        trs = [
-            f"<tr><td>{escape(p['section_name'])}</td><td>{escape(p['level'])}</td>"
-            f"<td>{escape(p['source_title'])}</td><td>{escape(p['muscle_title'])}</td><td>{escape(p['group_title'])}</td>"
-            f"<td>{p['core_total']} ({p['core_left']}/{p['core_right']})</td>"
-            f"<td>{p['wide_total']} ({p['wide_left']}/{p['wide_right']})</td></tr>"
-            for p in pools_rows
-        ]
+        trs = []
+        for p in pools_rows:
+            wide_cell = f"{p['wide_total']} ({p['wide_left']}/{p['wide_right']})" if p.get("has_wide", True) else "—"
+            trs.append(
+                f"<tr><td>{escape(str(p.get('section_name') or ''))}</td><td>{escape(str(p.get('level') or ''))}</td>"
+                f"<td>{escape(str(p.get('source_title') or ''))}</td><td>{escape(str(p.get('muscle_title') or ''))}</td><td>{escape(str(p.get('group_title') or ''))}</td>"
+                f"<td>{p['core_total']} ({p['core_left']}/{p['core_right']})</td>"
+                f"<td>{wide_cell}</td></tr>"
+            )
         pools_html = (
             "<h2>Нейроны по мышечным пулам</h2><div class=tbl><table><thead><tr>"
             "<th>Срез</th><th>Сегмент</th><th>Источник</th><th>Мышца</th><th>Группа</th><th>Ядро 50% (Л/П)</th><th>Зона 90% (Л/П)</th>"

@@ -152,6 +152,52 @@ def test_calibrate_thresholds_improves_f1_with_dark_and_area(tmp_path):
     assert res_fb["best"]["f1"] == 1.0 and res_fb["best"]["fp"] == 0
 
 
+def test_combine_uint16_no_nep50_overflow():
+    """combine не переполняет uint16, если сумма max(main) + max(extra) превышает 65535."""
+    main = np.zeros((30, 30), dtype=np.uint16)
+    extra = np.zeros((30, 30), dtype=np.uint16)
+    main[2:10, 2:10] = 65530
+    extra[15:25, 15:25] = 20
+    dark = np.where((main > 0) | (extra > 0), 100.0, 0.0).astype(np.float32)
+    lab, src = neurons.combine(main, extra, dark, scale=100.0, min_dark=0.1, overlap=0.2)
+    assert lab.dtype == np.int32
+    assert int(lab.max()) == 2
+    assert src.tolist() == [0, 1]
+    assert int((lab[2:10, 2:10] == 1).sum()) == 64
+    assert int((lab[15:25, 15:25] == 2).sum()) == 100
+
+
+def test_calibrate_overlapping_roi_uses_full_cell_and_handles_flat_image(tmp_path):
+    """Перекрывающиеся контрольные участки берут темноту по более полному окну, а плоский снимок не падает."""
+    from spinalatlas.core import io
+
+    h, w = 220, 340
+    img = np.full((h, w, 3), 220, np.uint8)
+    lab = np.zeros((h, w), np.int32)
+    # Клетка 1 (x=180..200): слева светлая кромка (180..184), справа тёмное ядро (184..200)
+    lab[80:100, 180:200] = 1
+    img[80:100, 180:184] = 215
+    img[80:100, 184:200] = 40
+    img_path = tmp_path / "overlap.png"
+    io.imwrite(img_path, img)
+
+    # При tol=15 pad=96: участок А (x+w=88 -> x1=184) цепляет только 4 светлых столбца, участок Б — всю клетку (20 столбцов)
+    areas = [
+        {"name": "А", "x": 10, "y": 50, "width": 78, "height": 100},
+        {"name": "Б", "x": 170, "y": 50, "width": 80, "height": 100},
+    ]
+    rel = neurons._cell_rel_darkness_from_image(lab, np.array([1], dtype=np.int32), areas, img_path, 15.0)
+    assert rel is not None and rel[0] > 0.7
+
+    # Однородный плоский снимок (dark_scale == 0): возвращает None и не делит на ноль
+    flat_path = tmp_path / "flat.png"
+    io.imwrite(flat_path, np.full((120, 120, 3), 200, np.uint8))
+    rel_flat = neurons._cell_rel_darkness_from_image(
+        lab[:120, :120], np.array([1], dtype=np.int32), [{"name": "Ф", "x": 0, "y": 0, "width": 120, "height": 120}], flat_path, 15.0
+    )
+    assert rel_flat is None
+
+
 def test_label_editor_changes_only_its_tile(tmp_path):
     import pytest
     pytest.importorskip("napari")

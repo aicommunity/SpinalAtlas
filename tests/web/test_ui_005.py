@@ -89,7 +89,7 @@ def test_neun_v4_gm_card_and_project_reports_html_xlsx_figures_zip(local, page, 
     dlg.get_by_label("Ширина").select_option("120")
     dlg.get_by_label("Язык подписей").select_option("en")
     with page.expect_download() as dl_zip:
-        dlg.get_by_role("link", name=re.compile(r"Скачать ZIP \(2 SVG\)")).click()
+        dlg.get_by_role("button", name=re.compile(r"Скачать ZIP \(2 SVG\)")).click()
     zip_bytes = Path(dl_zip.value.path()).read_bytes()
     with zipfile.ZipFile(stdio.BytesIO(zip_bytes)) as z:
         svgs = [n for n in z.namelist() if n.endswith(".svg")]

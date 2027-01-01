@@ -23,6 +23,17 @@ MEMMAP_PIXELS = 64_000_000
 _TILE_CACHE_LIMIT = 64
 
 
+def close_memmap(arr) -> None:
+    """Явно закрывает отображение np.memmap (критично для удаления временных файлов на Windows)."""
+    if isinstance(arr, np.memmap):
+        mm = getattr(arr, "_mmap", None)
+        if mm is not None:
+            try:
+                mm.close()
+            except OSError:
+                pass
+
+
 def _to_bgr_uint8(arr: np.ndarray, is_rgb: bool = True) -> np.ndarray:
     """Приводит 2D/3D/4-канальный тайл к uint8 BGR."""
     if arr.dtype != np.uint8:
@@ -130,18 +141,28 @@ class TiledSource:
             if p.suffix.lower() in (".tif", ".tiff"):
                 import tifffile
                 arr = tifffile.imread(p)
+                if arr.ndim == 3 and arr.shape[0] in (1, 3, 4) and arr.shape[2] not in (1, 3, 4):
+                    arr = np.moveaxis(arr, 0, -1)
                 return _to_bgr_uint8(arr, is_rgb=True)
             raise
 
     def _try_open_tiled_tiff(self, p: Path) -> bool:
+        tf = None
         try:
             import tifffile
             tf = tifffile.TiffFile(p)
             page = tf.series[0].pages[0] if tf.series else tf.pages[0]
-            # Поддерживаем потоковое декодирование для 2D/3D (H, W[, C]) с chunky-каналами
+            # Поддерживаем потоковое декодирование только для 2D/3D chunky (MINISBLACK/RGB) и доступного кодека
             ok_shape = page.ndim == 2 or (page.ndim == 3 and page.shape[2] in (1, 3, 4))
-            planar = getattr(page, "planarconfig", 1)
-            if not (page.is_tiled and ok_shape and planar == 1 and page.dtype in (np.uint8, np.uint16)):
+            raw_planar = getattr(page, "planarconfig", None)
+            planar = 1 if raw_planar is None else int(raw_planar)
+            raw_photo = getattr(page, "photometric", None)
+            photo = 2 if raw_photo is None else int(raw_photo)
+            raw_tdepth = getattr(page, "tiledepth", None)
+            tdepth = 1 if raw_tdepth is None else int(raw_tdepth)
+            offsets = getattr(page, "dataoffsets", None) or ()
+            if not (page.is_tiled and ok_shape and planar == 1 and photo in (1, 2) and tdepth == 1
+                    and len(offsets) > 0 and page.dtype in (np.uint8, np.uint16)):
                 tf.close()
                 return False
             self._tf = tf
@@ -149,8 +170,20 @@ class TiledSource:
             self.height, self.width = int(page.shape[0]), int(page.shape[1])
             self._tiled_tiff = True
             self._tiff_rgb = True
+            # Пробное декодирование первого непустого тайла: при отсутствии кодека (например LZW/JPEG без imagecodecs) откатываемся на _read_flat
+            probe_idx = next((idx for idx, cnt in enumerate(page.databytecounts) if int(cnt) > 0), 0)
+            self._decode_tiff_tile(probe_idx)
             return True
         except Exception:
+            self._tile_cache.clear()
+            self._tiled_tiff = False
+            self._page = None
+            if tf is not None:
+                try:
+                    tf.close()
+                except OSError:
+                    pass
+            self._tf = None
             return False
 
     def _decode_tiff_tile(self, index: int) -> np.ndarray:
@@ -169,7 +202,11 @@ class TiledSource:
             fh = self._tf.filehandle
             fh.seek(offset)
             raw = fh.read(count)
-            seg, _, _ = page.decode(raw, index)
+            jtables = getattr(page, "jpegtables", None)
+            if jtables is not None:
+                seg, _, _ = page.decode(raw, index, jpegtables=jtables)
+            else:
+                seg, _, _ = page.decode(raw, index)
             arr = seg[0]
             if arr.ndim == 3 and arr.shape[-1] == 1:
                 arr = arr[..., 0]
@@ -208,6 +245,8 @@ class TiledSource:
 
         assert self._arr is not None
         patch = self._arr[y0:y1, x0:x1]
+        if isinstance(self._arr, np.memmap):
+            patch = np.array(patch, copy=True)
         return _to_bgr_uint8(patch, is_rgb=self._is_rgb)
 
     def overview_bgr(self, max_side: int = 1024) -> np.ndarray:
@@ -221,19 +260,21 @@ class TiledSource:
             best = None
             for lvl in levels[1:]:
                 lshape = lvl.shape
-                if len(lshape) in (2, 3) and max(lshape[0], lshape[1]) >= max_side:
+                ok_lvl = len(lshape) == 2 or (len(lshape) == 3 and lshape[2] in (1, 3, 4))
+                if ok_lvl and max(lshape[0], lshape[1]) >= max_side:
                     if best is None or max(lshape[0], lshape[1]) < max(best.shape[0], best.shape[1]):
                         best = lvl
             if best is not None:
-                arr = _to_bgr_uint8(best.asarray(), is_rgb=self._tiff_rgb)
-                return cv2.resize(arr, (ow, oh), interpolation=cv2.INTER_AREA)
+                try:
+                    arr = _to_bgr_uint8(best.asarray(), is_rgb=self._tiff_rgb)
+                    return cv2.resize(arr, (ow, oh), interpolation=cv2.INTER_AREA)
+                except Exception:
+                    pass
 
         # 2. Небольшой снимок в памяти
         if not self._tiled_tiff and self._arr is not None and self.height * self.width <= MEMMAP_PIXELS:
-            if self._is_rgb:
-                small = cv2.resize(self._arr, (ow, oh), interpolation=cv2.INTER_AREA)
-                return _to_bgr_uint8(small, is_rgb=True)
-            return cv2.resize(self._arr, (ow, oh), interpolation=cv2.INTER_AREA)
+            small = cv2.resize(self._arr, (ow, oh), interpolation=cv2.INTER_AREA)
+            return _to_bgr_uint8(small, is_rgb=self._is_rgb)
 
         # 3. Крупный тайловый TIFF или memmap: собираем обзор полосами с INTER_AREA
         out = np.empty((oh, ow, 3), dtype=np.uint8)
@@ -268,13 +309,14 @@ class TiledSource:
             self._tf = None
             self._page = None
         if isinstance(self._arr, np.memmap):
-            try:
-                del self._arr
-            except Exception:
-                pass
+            close_memmap(self._arr)
         self._arr = None
         if self._tmp is not None:
-            self._tmp.cleanup()
+            gc.collect()
+            try:
+                self._tmp.cleanup()
+            except OSError:
+                pass
             self._tmp = None
 
     def __enter__(self) -> "TiledSource":
@@ -400,7 +442,8 @@ class IlluminationModel:
         dark_bg_small = cv2.GaussianBlur(bg_dk.astype(np.float32), (0, 0), 6)[15:-15, 15:-15].astype(np.float32)
 
         dark_ov = cv2.resize(dark_bg_small, (ow, oh), interpolation=cv2.INTER_CUBIC) - g_ov.astype(np.float32)
-        dark_scale = float(np.percentile(dark_ov[valid_ov], 99.5))
+        raw_dark_scale = float(np.percentile(dark_ov[valid_ov], 99.5))
+        dark_scale = 0.0 if raw_dark_scale < 1e-3 else raw_dark_scale
 
         return cls(
             full_h=full_h,

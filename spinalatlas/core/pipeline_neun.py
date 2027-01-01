@@ -253,29 +253,24 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         except (ValueError, ArithmeticError):
             pass
 
+    def _enrich_refused(result_dict: dict) -> None:
+        _attach_neun_v4(result_dict)
+        if ev := _neun_series_evidence(result_dict["level"]):
+            result_dict["series_evidence"] = ev
+
     extra_feats = []
     if cord_px is not None:
         extra_feats.append(feat(cord_px, name="cord", origin="manual"))
     if manual_canal is not None:
         extra_feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": list(manual_canal)}, "properties": {"name": "canal", "origin": "manual"}})
     if lev["refused"] and ("specimen" in cfg or map_quality.checked(cfg)):
-        out_ref = refuse(cfg, out, gm, trace["origin"], "Сегмент определён неуверенно. Проверьте нейроны, контур и диапазон.", lev, tuple(extra_feats), count=len(pts))
-        _attach_neun_v4(out_ref["result"])
-        if ev := _neun_series_evidence(out_ref["result"]["level"]):
-            out_ref["result"]["series_evidence"] = ev
-        io.write_json(out / "result.json", out_ref["result"])
-        return out_ref
+        return refuse(cfg, out, gm, trace["origin"], "Сегмент определён неуверенно. Проверьте нейроны, контур и диапазон.", lev, tuple(extra_feats), count=len(pts), after_init=_enrich_refused)
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     traced, skipped, share_of, _ = pick(order, prob, cfg, edits)
     doubts = []
     if issue := position_issue(cfg, lev, traced[0], doubts):
-        out_ref = refuse(cfg, out, gm, trace["origin"], map_quality.conflict(lev["best_segment"], traced[0]), lev, tuple(extra_feats), count=len(pts), issue=issue)
-        _attach_neun_v4(out_ref["result"])
-        if ev := _neun_series_evidence(out_ref["result"]["level"]):
-            out_ref["result"]["series_evidence"] = ev
-        io.write_json(out / "result.json", out_ref["result"])
-        return out_ref
+        return refuse(cfg, out, gm, trace["origin"], map_quality.conflict(lev["best_segment"], traced[0]), lev, tuple(extra_feats), count=len(pts), issue=issue, after_init=_enrich_refused)
     weights = list(share_of.values())
     hint = orient.from_ring(ring, list(ref.values()))
 

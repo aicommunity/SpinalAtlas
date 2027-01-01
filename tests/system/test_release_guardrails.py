@@ -103,13 +103,32 @@ def test_check_open_passes():
 
 
 def test_deterministic_resources_and_v4_integrity():
-    """v4.json и model_v2.json актуальны, согласованы по SHA-256 и воспроизводимы."""
-    v4 = json.loads((RESOURCES / "section" / "v4.json").read_text(encoding="utf-8"))
+    """v4.json, v4_gm.json и model_v2.json актуальны, согласованы по SHA-256 и не ломают кэш 0.0.4."""
+    v4_bytes = (RESOURCES / "section" / "v4.json").read_bytes().replace(b"\r\n", b"\n")
+    v4_sha = hashlib.sha256(v4_bytes).hexdigest()
+    # Закрепляем SHA-256 миелинового v4.json из 0.0.4, чтобы принятые миелиновые карты 0.0.4 не устаревали при обновлении
+    assert v4_sha == "d9a8f9e2741274f49f991f83356e399af601e5db60ba2edc2db3713aca4529e1"
+    v4 = json.loads(v4_bytes.decode("utf-8"))
     donors_sha = hashlib.sha256((RESOURCES / "evidence" / "donors.npz").read_bytes()).hexdigest()
     assert v4["version"] == 4
     assert v4["donors_sha256"] == donors_sha
     assert len(v4["active_horn_names"]) == 16
     assert len(v4["levels"]) == 33
+    assert "gm_only" not in v4
+
+    v4_gm = json.loads((RESOURCES / "section" / "v4_gm.json").read_text(encoding="utf-8"))
+    assert v4_gm["version"] == 4 and v4_gm["mode"] == "gm_only"
+    assert v4_gm["donors_sha256"] == donors_sha
+    assert len(v4_gm["levels"]) == 33
+
+    # Миелин не включает v4_gm.json в ресурсы; 0.0.4 NeuN (research_version=None) не включает research
+    from spinalatlas.tasks.inputs import resources, used_resources
+    myelin_r4 = resources("section.myelin", research_version=4)["research"]
+    assert "section/v4.json" in myelin_r4 and "section/v4_gm.json" not in myelin_r4
+    neun_004 = used_resources("section.neurons", {"map_version": 2})
+    assert "research" not in neun_004
+    neun_005 = used_resources("section.neurons", {"map_version": 2, "research_version": 4})
+    assert "section/v4_gm.json" in neun_005["research"]
 
     seq = json.loads((RESOURCES / "sequence" / "model_v2.json").read_text(encoding="utf-8"))
     ref_sha = hashlib.sha256((RESOURCES / "sequence" / "reference.csv").read_bytes().replace(b"\r\n", b"\n")).hexdigest()

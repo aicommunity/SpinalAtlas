@@ -9,7 +9,7 @@ const FALLBACK_SEGMENTS = new Set([
   'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'S1', 'S2', 'S3', 'Co1', 'Co2',
 ]);
 
-function validSegment(s?: string | null): s is string {
+function validSegment(s?: unknown): s is string {
   if (typeof s !== 'string' || !s) return false;
   return atlas.segments.length > 0 ? atlas.segments.includes(s) : FALLBACK_SEGMENTS.has(s);
 }
@@ -136,7 +136,10 @@ export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
         {t(ventral.changed ? 'research.hornsChanged' : 'research.hornsSame')}{ventral.review && ' ' + t('research.hornsReview')}
       </p>}
       <div className="estimate-line">
-        {researchLevels.map((k) => !(profile && k === 'baseline') && validSegment(r[k]) && <span key={k}>{t(`research.${k}`)} <strong>{r[k]}</strong></span>)}
+        {researchLevels.map((k) => {
+          const v = r[k];
+          return !(profile && k === 'baseline') && validSegment(v) && <span key={k}>{t(`research.${k}`)} <strong>{v}</strong></span>;
+        })}
       </div>
       {weights.length > 0 && weights.every(({ value }) => typeof value === 'number' && value >= 0 && value <= 1) && <>
         <p>{t(profile ? 'research.newWeights' : 'research.weights')}</p>

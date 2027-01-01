@@ -301,7 +301,7 @@ def combine(
 
     new = add[extra] & (main == 0)
     top = int(main.max())
-    out = np.where(new, extra + top, main)
+    out = np.where(new, extra.astype(np.int32) + top, main.astype(np.int32))
     ids = np.unique(out)
     ids = ids[ids > 0]
     lut = np.zeros(int(out.max()) + 1, np.int32)
@@ -328,7 +328,9 @@ def _cell_rel_darkness_from_image(
     pad = max(int(np.ceil(tol)) + 64, 96)
     with wsi.TiledSource(image_path) as src:
         model = wsi.IlluminationModel.from_source(src)
-        scale = max(float(model.dark_scale), 1e-6)
+        scale = float(model.dark_scale)
+        if scale <= 1e-6:
+            return None
         boxes = []
         for a in areas:
             x0 = max(0, int(np.floor(a["x"])) - pad)
@@ -337,21 +339,22 @@ def _cell_rel_darkness_from_image(
             y1 = min(h, int(np.ceil(a["y"] + a["height"])) + pad)
             if x1 > x0 and y1 > y0:
                 boxes.append((y0, y1, x0, x1))
-        seen = np.zeros(max_id + 1, dtype=bool)
         for y0, y1, x0, x1 in boxes:
             sub_lab = lab[y0:y1, x0:x1]
             if not sub_lab.any():
                 continue
             dark_patch = model.darkness_tile(src.read_bgr(y0, y1, x0, x1), y0, y1, x0, x1)
             flat_lab = sub_lab.ravel()
-            mask = (flat_lab > 0) & (flat_lab <= max_id) & (~seen[np.minimum(flat_lab, max_id)])
+            mask = (flat_lab > 0) & (flat_lab <= max_id)
             if not mask.any():
                 continue
             fl = flat_lab[mask]
             fd = dark_patch.ravel()[mask]
-            cnt += np.bincount(fl, minlength=max_id + 1)
-            s_dark += np.bincount(fl, weights=fd, minlength=max_id + 1)
-            seen[np.unique(fl)] = True
+            c_box = np.bincount(fl, minlength=max_id + 1)
+            d_box = np.bincount(fl, weights=fd, minlength=max_id + 1)
+            better = c_box > cnt
+            cnt[better] = c_box[better]
+            s_dark[better] = d_box[better]
     out = np.zeros(len(ids), dtype=np.float64)
     has = cnt[ids] > 0
     out[has] = (s_dark[ids[has]] / cnt[ids[has]]) / scale

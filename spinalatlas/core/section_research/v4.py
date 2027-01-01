@@ -36,6 +36,18 @@ def _load() -> dict:
     return data
 
 
+@lru_cache(maxsize=2)
+def _load_gm() -> dict:
+    path = resolve("pkg:section/v4_gm.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("version") != VERSION or data.get("mode") != "gm_only" or data.get("levels") != list(CAT):
+        raise ValueError("Несовместимая GM-only модель v4")
+    donors = resolve("pkg:evidence/donors.npz")
+    if hashlib.sha256(donors.read_bytes()).hexdigest() != data.get("donors_sha256"):
+        raise ValueError("Нарушена целостность GM-only модели v4 относительно банка доноров")
+    return data
+
+
 def _validate_inputs(pairs: np.ndarray, base: np.ndarray, learned: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     m = morphology.validate_masks(pairs)
     b = np.asarray(base, dtype=float)
@@ -219,7 +231,7 @@ def predict_gm(halves: np.ndarray, gm_masks: np.ndarray, *, holdout: int | None 
     if h_arr.ndim == 3 and h_arr.shape == (2, level.H, level.W):
         h_arr = h_arr[None]
     if h_arr.ndim != 4 or h_arr.shape[1:] != (2, level.H, level.W) or len(h_arr) == 0:
-        raise ValueError("Ожидается булев массив половинок серого вещества [n, 2, 120, 120]")
+        raise ValueError(f"Ожидается булев массив половинок серого вещества [n, 2, {level.H}, {level.W}]")
     h_arr = h_arr > 0
     g_arr = np.asarray(gm_masks)
     if g_arr.ndim == 2:
@@ -227,10 +239,10 @@ def predict_gm(halves: np.ndarray, gm_masks: np.ndarray, *, holdout: int | None 
     if g_arr.ndim != 3 or len(g_arr) != len(h_arr):
         raise ValueError("Ожидается массив масок серого вещества [n, H, W], совпадающий по длине с halves")
 
-    cfg = _load()
+    cfg = _load_gm()
     gm_cfg = cfg.get("gm_only")
     if not isinstance(gm_cfg, dict):
-        raise ValueError("В модели v4.json отсутствует блок gm_only")
+        raise ValueError("В модели v4_gm.json отсутствует блок gm_only")
     if holdout is not None:
         key = str(holdout)
         if key not in gm_cfg["morph23"]["holdout"]:

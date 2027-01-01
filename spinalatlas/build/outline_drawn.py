@@ -249,8 +249,9 @@ class Drawn:
         tear_ang = (2 * u(n) - 1) * PI
         tear_dx = self.xx * at(torch.cos(tear_ang)) + self.yy * at(torch.sin(tear_ang))
         tear_dy = -self.xx * at(torch.sin(tear_ang)) + self.yy * at(torch.cos(tear_ang))
-        tear_w = at(0.010 + 0.035 * u(n) ** 1.5) * ((tear_dx - at(0.20 + 0.35 * u(n))).clamp(min=0) / 0.5).clamp(0, 1)
-        tear = ((1 - (tear_dy + 0.02 * self.field(n, 10)[:, 0]).abs() / tear_w.clamp(min=1e-4)) * 5).clamp(0, 1) * (tear_dx > at(0.20 + 0.35 * u(n))) * cord
+        tear_start = at(0.20 + 0.35 * u(n))
+        tear_w = at(0.010 + 0.035 * u(n) ** 1.5) * ((tear_dx - tear_start).clamp(min=0) / 0.5).clamp(0, 1)
+        tear = ((1 - (tear_dy + 0.02 * self.field(n, 10)[:, 0]).abs() / tear_w.clamp(min=1e-4)) * 5).clamp(0, 1) * (tear_dx > tear_start) * cord
         img = over(img, tear * on(n, 0.18), glass[:, :, None, None])
         # чёрные/белые поля склейки по углам и кромкам панорамы
         q = torch.where(u(n) < 0.5, 1.0, -1.0) * (0.05 + 0.14 * u(n))

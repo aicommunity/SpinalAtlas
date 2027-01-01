@@ -119,10 +119,11 @@ describe('Control threshold calibration UI (0.0.5)', () => {
             cellpose_size: 45,
             min_dark: 0.2,
             min_area: 100,
-            min_area_um2: 400,
           }),
         }),
       );
+      const sentCells = (postMock.mock.calls.find((c) => c[0] === '/sections/s1/process')?.[1] as { cells?: Record<string, unknown> })?.cells;
+      expect(sentCells?.min_area_um2).toBeUndefined();
     });
   });
 });
