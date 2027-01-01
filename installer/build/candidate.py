@@ -251,12 +251,15 @@ def main() -> None:
     parser.add_argument("folder", type=Path)
     folder = parser.parse_args().folder
     data = verify_files(folder)
-    if set(data["variants"]) != set(make_payload.ALL_INSTALLERS):
+    base_set = set(make_payload.ALL_INSTALLERS)
+    full_set = base_set | set(make_payload.UPDATES)
+    got_set = set(data["variants"])
+    if got_set not in (base_set, full_set):
         raise ValueError("частичная сборка не является полным кандидатом")
     data.pop("files")
     if inspect(folder, data["variants"], data["commit"]) != data:
         raise ValueError("отчёт не соответствует коммиту и содержимому установщиков")
-    say(f"Проверен комплект {data['version']}, {data['commit']}")
+    say(f"Проверен комплект {data['version']}, {data['commit']} ({len(data['variants'])} вариантов)")
 
 
 if __name__ == "__main__":

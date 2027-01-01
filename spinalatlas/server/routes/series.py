@@ -46,14 +46,17 @@ def _observation(row: dict, result: dict | None, distance_mm: dict, project: dic
     """Извлекает наблюдение для расчёта по расстояниям (поддерживает v2/v4, NeuN, котят и legacy v1)."""
     reason = ""
     note = (result or {}).get("level", {}).get("research")
+    ev = (result or {}).get("series_evidence")
+    has_v2_ev = isinstance(ev, dict) and ev.get("version") == 2 and bool(ev.get("profile"))
+    has_v4 = isinstance(note, dict) and note.get("version") == 4 and bool(note.get("segment"))
     is_v2 = _is_v2_result(result) or row["stain"] == "neun" or project.get("age_group") == "young"
     if row["section"] not in distance_mm:
         reason = "Не указано расстояние."
     elif row.get("stale"):
         reason = "Нет пригодного расчёта."
-    elif row.get("excluded") and not (is_v2 and row["refused"] and isinstance(note, dict) and note.get("version") == 4 and note.get("segment")):
+    elif row.get("excluded") and not (is_v2 and row["refused"] and (has_v4 or has_v2_ev)):
         reason = row.get("excluded") or "Нет пригодного расчёта."
-    elif row["refused"] and not (is_v2 and isinstance(note, dict) and note.get("version") == 4 and note.get("segment")):
+    elif row["refused"] and not (is_v2 and (has_v4 or has_v2_ev)):
         reason = "Нет пригодного расчёта."
     elif project["name"] == NO_ANIMAL and not project.get("animal"):
         reason = "Объедините срезы одного животного в отдельном проекте."
@@ -224,6 +227,7 @@ async def get_series(request: Request, pid: str):
             if obs is not None:
                 order_rows.append((row, obs))
         if order_rows:
+            all_v2_order = all(_is_v2_result(_result(st, row["job"])) for row, _ in order_rows if row.get("job"))
             for (row, _), sq in zip(order_rows, sequence.decode_order([o for _, o in order_rows])):
                 row["interval"] = sq["interval"]
                 row.setdefault("sequence", {
@@ -231,7 +235,14 @@ async def get_series(request: Request, pid: str):
                     "mass_within_1": sq["mass_within_1"], "support": sq["support"], "gap": False,
                     "warnings": sq["warnings"], "reason": "", "segments": sq["segments"],
                 })
-                if not row.get("joint") and row["refused"]:
+                # Для v2-серий единый joint и interval берутся из одной модели (joint гарантированно внутри interval).
+                if all_v2_order and not row.get("conflict"):
+                    row["own"] = sq["own"]
+                    row["joint"] = sq["joint"]
+                    row["moved"] = sq["moved"]
+                    row["joint_probability"] = sq["joint_probability"]
+                    row["segments"] = sq["segments"]
+                elif not row.get("joint") and row["refused"]:
                     row["own"] = sq["own"]
                     row["joint"] = sq["joint"]
                     row["moved"] = sq["moved"]

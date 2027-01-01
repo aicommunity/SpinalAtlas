@@ -67,16 +67,29 @@ def _load_geojson_polys(path: Path) -> dict[str, Polygon]:
     return {k: unary_union(v).buffer(0) for k, v in by_name.items()}
 
 
-def _region_dice(pred_geojson: Path, gt_polys: dict[str, Polygon]) -> tuple[float | None, float | None]:
-    """Средний Dice по крупным группам A1 и отдельным пластинам/ядрам A2–A3."""
+def _region_dice(pred_geojson: Path, gt_polys: dict[str, Polygon], primary_pos: str | None = None) -> tuple[float | None, float | None]:
+    """Средний Dice по крупным группам A1 и отдельным пластинам/ядрам A2–A3 для ведущей позиции карты."""
     if not pred_geojson.is_file() or not gt_polys:
         return None, None
     data = json.loads(pred_geojson.read_text(encoding="utf-8"))
+    feats = [f for f in data.get("features", []) if (f.get("properties") or {}).get("origin") == "atlas"]
+    if not feats:
+        return None, None
+    # Фильтруем к ведущей позиции (measurement_position или кандидат с наибольшим весом), не объединяя всех 3 кандидатов.
+    if primary_pos is None:
+        by_cand: dict[str, float] = {}
+        for f in feats:
+            props = f.get("properties") or {}
+            cand = props.get("candidate")
+            if isinstance(cand, str):
+                by_cand[cand] = max(by_cand.get(cand, -1.0), float(props.get("weight") or 0.0))
+        if by_cand:
+            primary_pos = max(by_cand, key=by_cand.get)
     pred_a23: dict[str, list[Polygon]] = {}
     pred_a1: dict[str, list[Polygon]] = {}
-    for feat in data.get("features", []):
+    for feat in feats:
         props = feat.get("properties") or {}
-        if props.get("origin") != "atlas":
+        if primary_pos is not None and props.get("candidate") not in (None, primary_pos):
             continue
         name = props.get("name")
         if not name or name not in regions.A1:
@@ -113,7 +126,7 @@ def _eval_one(ws: Path, item: dict, base_dir: Path, *, map_version: int, researc
         "level": {"fraction_log_sd": 0.6, "min_mass": 0.5, "measure": "iou_stretch", "age": item.get("age_group", "adult")},
         "candidates": 3,
         "min_agreement": 0.7,
-        "contour": "rules",
+        "contour": "checked" if map_version >= 2 else "rules",
     }
     if stain == "neun":
         pts_file = item.get("points")
@@ -155,7 +168,9 @@ def _eval_one(ws: Path, item: dict, base_dir: Path, *, map_version: int, researc
     a1_dice, a23_dice = None, None
     if item.get("regions_gt"):
         gt_regs = _load_geojson_polys((base_dir / item["regions_gt"]).resolve())
-        a1_dice, a23_dice = _region_dice(out_dir / "contours.geojson", gt_regs)
+        cands = res.get("candidates")
+        primary_pos = res.get("measurement_position") or (next(iter(cands)) if isinstance(cands, dict) and cands else None)
+        a1_dice, a23_dice = _region_dice(out_dir / "contours.geojson", gt_regs, primary_pos=primary_pos)
 
     return {
         "id": item["id"],
@@ -165,7 +180,9 @@ def _eval_one(ws: Path, item: dict, base_dir: Path, *, map_version: int, researc
         "primary": pred_primary,
         "research": pred_research,
         "err_primary": _err(pred_primary),
+        "err_research": _err(pred_research),
         "err_best": _err(pred_used),
+        "region_primary_ok": (REG_OF[pred_primary] == REG_OF[gt_seg]) if (pred_primary in REG_OF and gt_seg in REG_OF) else None,
         "region_ok": (REG_OF[pred_used] == REG_OF[gt_seg]) if (pred_used in REG_OF and gt_seg in REG_OF) else None,
         "ci90_hit": ci_hit,
         "contour_dice": contour_dice,
@@ -177,7 +194,10 @@ def _eval_one(ws: Path, item: dict, base_dir: Path, *, map_version: int, researc
 def _aggregate(rows: list[dict]) -> dict:
     ok = [r for r in rows if "error" not in r]
     errs = [r["err_best"] for r in ok if r["err_best"] is not None]
+    errs_p = [r["err_primary"] for r in ok if r["err_primary"] is not None]
+    errs_r = [r["err_research"] for r in ok if r["err_research"] is not None]
     regs = [r["region_ok"] for r in ok if r["region_ok"] is not None]
+    regs_p = [r["region_primary_ok"] for r in ok if r["region_primary_ok"] is not None]
     cis = [r["ci90_hit"] for r in ok if r["ci90_hit"] is not None]
     cd = [r["contour_dice"] for r in ok if r["contour_dice"] is not None]
     a1 = [r["a1_dice"] for r in ok if r["a1_dice"] is not None]
@@ -190,6 +210,11 @@ def _aggregate(rows: list[dict]) -> dict:
         "within_1": round(float(np.mean([e <= 1 for e in errs])), 4) if errs else None,
         "within_2": round(float(np.mean([e <= 2 for e in errs])), 4) if errs else None,
         "mae": round(float(np.mean(errs)), 3) if errs else None,
+        "primary_within_1": round(float(np.mean([e <= 1 for e in errs_p])), 4) if errs_p else None,
+        "primary_mae": round(float(np.mean(errs_p)), 3) if errs_p else None,
+        "primary_region": round(float(np.mean(regs_p)), 4) if regs_p else None,
+        "research_within_1": round(float(np.mean([e <= 1 for e in errs_r])), 4) if errs_r else None,
+        "research_mae": round(float(np.mean(errs_r)), 3) if errs_r else None,
         "region": round(float(np.mean(regs)), 4) if regs else None,
         "ci90_coverage": round(float(np.mean(cis)), 4) if cis else None,
         "contour_dice": round(float(np.mean(cd)), 4) if cd else None,
@@ -312,7 +337,9 @@ def format_markdown(report: dict) -> str:
         f"| Точный сегмент | {fmt(s2['exact'])} | {fmt(s3['exact'])} |",
         f"| В пределах ±1 сегмента | {fmt(s2['within_1'])} | {fmt(s3['within_1'])} |",
         f"| В пределах ±2 сегментов | {fmt(s2['within_2'])} | {fmt(s3['within_2'])} |",
-        f"| MAE (сегментов) | {fmt(s2['mae'], False)} | {fmt(s3['mae'], False)} |",
+        f"| MAE (сегментов, итог) | {fmt(s2['mae'], False)} | {fmt(s3['mae'], False)} |",
+        f"| Основная карта ±1 / MAE | {fmt(s2['primary_within_1'])} / {fmt(s2['primary_mae'], False)} | {fmt(s3['primary_within_1'])} / {fmt(s3['primary_mae'], False)} |",
+        f"| Доп. оценка (v3 / v4) ±1 / MAE | {fmt(s2['research_within_1'])} / {fmt(s2['research_mae'], False)} | {fmt(s3['research_within_1'])} / {fmt(s3['research_mae'], False)} |",
         f"| Точность отдела (C/T/L/S/Co) | {fmt(s2['region'])} | {fmt(s3['region'])} |",
         f"| Покрытие 90 % интервала | {fmt(s2['ci90_coverage'])} | {fmt(s3['ci90_coverage'])} |",
         f"| Контур серого вещества (Dice) | {fmt(s2['contour_dice'])} | {fmt(s3['contour_dice'])} |",

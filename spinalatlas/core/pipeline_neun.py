@@ -181,9 +181,16 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
 
     say(0.1, "Контур серого вещества")
     auto = segment.neun(pts, img.shape[:2], cloud_relative=is_v2)
+    cord_px = None
+    manual_canal = None
     if cfg.get("gray"):
         trace = json.loads(io.resolve(cfg["gray"]).read_text(encoding="utf-8")) | {"origin": "manual"}
         gm = _largest_poly(Polygon(trace["xy"]).buffer(0))
+        if trace.get("cord"):
+            cord_px = _largest_poly(Polygon(trace["cord"]).buffer(0)).union(gm).buffer(0)
+            cord_px = _largest_poly(cord_px)
+        if trace.get("canal") is not None and len(trace["canal"]) == 2:
+            manual_canal = (float(trace["canal"][0]), float(trace["canal"][1]))
         m = np.zeros_like(auto["gm"])
         cv2.fillPoly(m, [np.round(np.array(gm.exterior.coords) * auto["scale"]).astype(np.int32)], 1)
         denom = float(m.sum() + auto["gm"].sum())
@@ -192,23 +199,64 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         trace = {"origin": "image", "status": "найден автоматически по расположению нейронов"}
         gm, auto_dice = mask_polygon(auto["gm"], auto["scale"]), None
 
+    age_group = (cfg.get("specimen") or {}).get("age_group") or (cfg.get("level") or {}).get("age") or ""
+
+    def _neun_series_evidence(lev_dict: dict) -> dict | None:
+        if not (is_v2 and cfg.get("um_per_px") and lev_dict.get("segments")):
+            return None
+        px_mm = float(cfg["um_per_px"]) / 1000.0
+        g_mm2 = float(gm.area * px_mm * px_mm)
+        w_mm2 = float(max(0.0, cord_px.area - gm.area) * px_mm * px_mm) if cord_px is not None else None
+        vec = [float(lev_dict["segments"].get(s, 0.0)) for s in segments.CAT]
+        tot = sum(vec)
+        if tot <= 0 or g_mm2 <= 0:
+            return None
+        return {
+            "version": 2, "profile": [v / tot for v in vec], "gray_mm2": g_mm2,
+            "white_mm2": w_mm2 if w_mm2 and w_mm2 > 0 else None,
+            "um_per_px": float(cfg["um_per_px"]), "stain": "neun", "age_group": age_group,
+        }
+
     if issue := species_issue(cfg):
         return refuse(cfg, out, gm, trace["origin"], issue, count=len(pts))
     say(0.25, "Сегмент среза")
     ring = np.array(gm.segmentize(20).exterior.coords)
     frames = {k: AxisFrame(ring, k) for k in ("left", "right")}
+    if is_v2 and manual_canal is not None:
+        # Якорим начало кадра (канал) по ручной отметке пользователя, сохраняя ось симметрии.
+        mc = np.asarray(manual_canal, float) * [1, -1]
+        for fr in frames.values():
+            fr.d = (mc - fr.o) * fr.u @ fr.m
+        fr0 = frames["right"]
+        ring_upright = (np.asarray(ring, float) * [1, -1] - fr0.o) * fr0.u @ fr0.m - fr0.d
+        poly_shifted = Polygon(ring_upright).buffer(0)
+        if not poly_shifted.is_empty:
+            frames["left"].poly = frames["right"].poly = poly_shifted
     halves = harnie.halves(frames["left"].poly)
     at = atlas.load(atlas_dir)
     ref = {i: level.from_atlas(v) for i, v in at.items()}
     lev = estimate_level({k: level.from_polygon(h) for k, h in halves.items()}, ref, cfg["level"], v2=is_v2)
+    extra_feats = []
+    if cord_px is not None:
+        extra_feats.append(feat(cord_px, name="cord", origin="manual"))
+    if manual_canal is not None:
+        extra_feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": list(manual_canal)}, "properties": {"name": "canal", "origin": "manual"}})
     if lev["refused"] and ("specimen" in cfg or map_quality.checked(cfg)):
-        return refuse(cfg, out, gm, trace["origin"], "Сегмент определён неуверенно. Проверьте нейроны, контур и диапазон.", lev, count=len(pts))
+        out_ref = refuse(cfg, out, gm, trace["origin"], "Сегмент определён неуверенно. Проверьте нейроны, контур и диапазон.", lev, tuple(extra_feats), count=len(pts))
+        if ev := _neun_series_evidence(lev):
+            out_ref["result"]["series_evidence"] = ev
+            io.write_json(out / "result.json", out_ref["result"])
+        return out_ref
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
     traced, skipped, share_of, _ = pick(order, prob, cfg, edits)
     doubts = []
     if issue := position_issue(cfg, lev, traced[0], doubts):
-        return refuse(cfg, out, gm, trace["origin"], map_quality.conflict(lev["best_segment"], traced[0]), lev, count=len(pts), issue=issue)
+        out_ref = refuse(cfg, out, gm, trace["origin"], map_quality.conflict(lev["best_segment"], traced[0]), lev, tuple(extra_feats), count=len(pts), issue=issue)
+        if ev := _neun_series_evidence(lev):
+            out_ref["result"]["series_evidence"] = ev
+            io.write_json(out / "result.json", out_ref["result"])
+        return out_ref
     weights = list(share_of.values())
     hint = orient.from_ring(ring, list(ref.values()))
 
@@ -255,7 +303,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         w = csv.DictWriter(f, list(rows[0]))
         w.writeheader()
         w.writerows(rows)
-    fs = [{"type": "Feature", "geometry": mapping(gm), "properties": {"name": "gray_matter", "origin": trace["origin"], "status": trace["status"]}}]
+    fs = [{"type": "Feature", "geometry": mapping(gm), "properties": {"name": "gray_matter", "origin": trace["origin"], "status": trace["status"]}}, *extra_feats]
     fs += [{"type": "Feature", "geometry": mapping(r["polygon"]), "properties": {"name": r["name"], "origin": "atlas", "side": r["side"], "candidate": i, "weight": w}}
            for i, w in zip(traced, weights) for r in maps[i]]
     fs += [feat(poly_map(halves[side], fr.to_image), name="half", side=side) for side, fr in frames.items()]
@@ -266,14 +314,8 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
            "level": {"best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]), "refused": bool(lev["refused"]),
                      "by_side": lev["sides"], "segments": lev["segments"], "positions": prob, **lev["extra"]},
            "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, **told(cfg, hint, doubts)}
-    if is_v2 and cfg.get("um_per_px") and res.get("gray_mm2") and lev.get("segments"):
-        vec = [float(lev["segments"].get(s, 0.0)) for s in segments.CAT]
-        tot = sum(vec)
-        if tot > 0:
-            res["series_evidence"] = {
-                "version": 2, "profile": [v / tot for v in vec], "gray_mm2": float(res["gray_mm2"]),
-                "white_mm2": None, "um_per_px": float(cfg["um_per_px"]), "stain": "neun", "age_group": "",
-            }
+    if ev := _neun_series_evidence(lev):
+        res["series_evidence"] = ev
     io.write_json(out / "result.json", res)
     io.write_json(out / "transforms.json", moves)
     page = report.neun(out, cfg, res, img, pts, rows, maps, traced, weights, gm)

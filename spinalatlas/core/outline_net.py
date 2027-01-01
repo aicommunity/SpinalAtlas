@@ -97,5 +97,5 @@ def find(img: np.ndarray) -> dict | None:
     if not 0.93 * side <= near <= 1.05 * side:  # срез занимает малую часть снимка или выходит к краям: второй взгляд, поближе
         p, at, sure = _look(img, (xs.min() + xs.max() - near) / 2, (ys.min() + ys.max() - near) / 2, near)
         cord = _tissue(p)
-    gm = _largest((p[..., 2] > p[..., 1]) & (cord > 0))
+    gm = _largest((p[..., 2] > p[..., 1]) & (p[..., 2] > p[..., 0]) & (cord > 0))
     return {"cord": cord, "gm": gm, "canal": at, "sure": sure} if gm.any() else None

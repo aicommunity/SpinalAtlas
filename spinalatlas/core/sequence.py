@@ -310,8 +310,8 @@ def decode_distance(distances_mm: list[float], observations: list[Observation], 
 
     # Сетка гипотез (начало s0, продольный масштаб sc, региональная гибкость flex)
     starts_l, speeds_l, flex_l = [], [], []
-    # У котят спинной мозг короче взрослого атласа — расширяем сетку масштаба в сторону растяжения к атласу
-    speed_grid = np.linspace(0.70, 2.20, 19) if is_young else np.linspace(0.68, 1.32, 13)
+    # У котят спинной мозг заметно короче взрослого атласа (в 1.5–3 раза) — расширяем сетку масштаба до 3.2x
+    speed_grid = np.linspace(0.85, 3.20, 25) if is_young else np.linspace(0.68, 1.32, 13)
     flex_grid = (-1.0, 0.0, 1.0)
     for sc in speed_grid:
         residual = total_mm - sc * span
@@ -369,23 +369,26 @@ def decode_distance(distances_mm: list[float], observations: list[Observation], 
             ev[sl] = score
 
         eff = min(24.0, max(2.0, span / 7.0), n / 1.8)
-        prior_sc = -0.5 * (np.log(speeds) / (0.45 if is_young else 0.16)) ** 2
+        prior_sc = -0.5 * ((np.log(speeds) - (np.log(1.6) if is_young else 0.0)) / (0.55 if is_young else 0.16)) ** 2
         prior_fl = -0.5 * (flexes / 1.2) ** 2
         log_votes = ev * eff + prior_sc + prior_fl
         votes = np.exp(log_votes - logsumexp(log_votes))
+        expected_speed = float(np.sum(votes * speeds))
         marg = np.array([np.bincount(j, weights=votes, minlength=N_SEG) for j in levels.T])
         marg = np.clip(marg, 1e-6, 1.0)
         marg /= marg.sum(1, keepdims=True)
+        # Не умножаем profiles повторно поверх marg (который уже интегрировал ll_morph): лишь мягко смешиваем на коротких сериях
         strength = float(np.clip((span - 4.0) / 18.0, 0.0, 1.0) * np.clip((n - 1) / 3.0, 0.0, 1.0))
-        fused_log = (1.0 - 0.55 * strength) * np.log(np.clip(0.98 * profiles + 0.02 / N_SEG, 1e-9, 1.0)) + (0.45 + 0.85 * strength) * np.log(marg)
+        fused_log = (1.0 - strength) * np.log(np.clip(0.98 * profiles + 0.02 / N_SEG, 1e-9, 1.0)) + strength * np.log(marg)
     else:
+        expected_speed = 1.0
         fused_log = np.log(np.clip(0.98 * profiles + 0.02 / N_SEG, 1e-9, 1.0))
 
     fused_log -= logsumexp(fused_log, axis=1, keepdims=True)
 
-    # Переходы с учётом физического интервала (разрывы > 8 мм допускают широкий шаг, но не обратный ход)
+    # Переходы с учётом физического интервала и продольного масштаба (у котят сегменты короче взрослого атласа)
     delta = K[None, :] - K[:, None]
-    mean_len = float(np.median(m["lengths"]))  # ~9–10 мм
+    mean_len = float(np.median(m["lengths"])) / max(expected_speed, 0.5)
     trans_steps = []
     for g in gaps:
         exp_jump = max(1.0, g / max(mean_len * 0.55, 1.0))

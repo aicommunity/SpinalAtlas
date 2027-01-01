@@ -86,10 +86,18 @@ def relocate_text_file(path: Path, old_runtime: str, new_runtime: str) -> bool:
     return True
 
 
+def _site_packages(scripts_dir: Path, venv_dir: Path | None) -> Path | None:
+    root = venv_dir if venv_dir is not None else scripts_dir.parent
+    sp = root / "Lib" / "site-packages"
+    return sp if sp.is_dir() else None
+
+
 def find_stale_references(scripts_dir: Path, old_runtime: str, venv_dir: Path | None = None) -> list[str]:
-    """Проверяет, что после релокации не осталось .exe или скриптов, указывающих на старый runtime."""
+    """Проверяет, что после релокации не осталось .exe, скриптов или .pth, указывающих на старый runtime."""
     stale: list[str] = []
     old_prefix = _norm(old_runtime).rstrip("\\/") + os.sep
+    old_win = str(Path(old_runtime)).lower()
+    old_posix = Path(old_runtime).as_posix().lower()
     if scripts_dir.is_dir():
         for exe in sorted(scripts_dir.glob("*.exe")):
             data = exe.read_bytes()
@@ -102,17 +110,27 @@ def find_stale_references(scripts_dir: Path, old_runtime: str, venv_dir: Path | 
             parsed = _parse_shebang(data[spos:zpos])
             if parsed and _norm(parsed[0]).startswith(old_prefix):
                 stale.append(exe.name)
+        for script in sorted(scripts_dir.glob("*-script.py*")):
+            txt = script.read_text(encoding="utf-8", errors="ignore").lower()
+            if old_win in txt or old_posix in txt:
+                stale.append(script.name)
+    sp = _site_packages(scripts_dir, venv_dir)
+    if sp is not None:
+        for pth in sorted(sp.glob("*.pth")):
+            txt = pth.read_text(encoding="utf-8", errors="ignore").lower()
+            if old_win in txt or old_posix in txt:
+                stale.append(f"site-packages/{pth.name}")
     if venv_dir is not None:
         cfg = venv_dir / "pyvenv.cfg"
         if cfg.is_file():
-            txt = cfg.read_text(encoding="utf-8", errors="ignore")
-            if old_runtime.lower() in txt.lower():
+            txt = cfg.read_text(encoding="utf-8", errors="ignore").lower()
+            if old_win in txt or old_posix in txt:
                 stale.append("pyvenv.cfg")
     return stale
 
 
 def relocate_runtime(old_runtime: Path, new_runtime: Path, new_python: Path, *, venv_dir: Path | None = None) -> dict[str, int]:
-    """Выполняет полную релокацию Scripts/*.exe, активаторов и pyvenv.cfg внутри нового runtime."""
+    """Выполняет полную релокацию Scripts/*.exe, скриптов, .pth и pyvenv.cfg внутри нового runtime."""
     scripts_dir = new_python.parent / "Scripts"
     if not scripts_dir.is_dir() and new_python.parent.name.lower() == "scripts":
         scripts_dir = new_python.parent
@@ -126,6 +144,14 @@ def relocate_runtime(old_runtime: Path, new_runtime: Path, new_python: Path, *, 
         for name in ("activate", "activate.bat", "Activate.ps1", "deactivate.bat"):
             p = scripts_dir / name
             if p.is_file() and relocate_text_file(p, str(old_runtime), str(new_runtime)):
+                texts += 1
+        for script in sorted(scripts_dir.glob("*-script.py*")):
+            if relocate_text_file(script, str(old_runtime), str(new_runtime)):
+                texts += 1
+    sp = _site_packages(scripts_dir, venv_dir)
+    if sp is not None:
+        for pth in sorted(sp.glob("*.pth")):
+            if relocate_text_file(pth, str(old_runtime), str(new_runtime)):
                 texts += 1
     if venv_dir is not None:
         cfg = venv_dir / "pyvenv.cfg"

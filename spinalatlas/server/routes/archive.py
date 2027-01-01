@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -22,7 +23,7 @@ from .. import archive
 from ..access import observer, researcher
 from ..archive_choices import MAX_CHOICES
 from ..atlas_edit import EditError
-from ..sections import SectionError
+from ..sections import SectionError, write_json
 from .series import _accepted
 
 router = APIRouter()
@@ -99,13 +100,66 @@ def _resolve_staged(ws: Path, staging_id: str, username: str) -> tuple[Path, Pat
     return z, meta
 
 
+def _tasks_dir(ws: Path, *, create: bool = False) -> Path:
+    d = _staged_dir(ws, create=create) / "tasks"
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _upload_lock(st, upload_id: str) -> threading.Lock:
+    if not hasattr(st, "upload_locks_guard"):
+        st.upload_locks_guard = threading.Lock()
+        st.upload_locks = {}
+    with st.upload_locks_guard:
+        if len(st.upload_locks) > 256:
+            idle = [k for k, lk in st.upload_locks.items() if k != upload_id and not lk.locked()]
+            for k in idle[:len(idle) // 2 + 1]:
+                st.upload_locks.pop(k, None)
+        lock = st.upload_locks.get(upload_id)
+        if lock is None:
+            lock = threading.Lock()
+            st.upload_locks[upload_id] = lock
+        return lock
+
+
+def _save_task(ws: Path, task: dict) -> None:
+    try:
+        write_json(_tasks_dir(ws, create=True) / f"{task['task_id']}.json", task)
+    except OSError:
+        pass
+
+
 def _tasks(st) -> dict[str, dict]:
+    tdir = _tasks_dir(st.workspace)
     if not hasattr(st, "archive_tasks"):
         st.archive_tasks = {}
+        if tdir.is_dir():
+            now = time.time()
+            for p in tdir.glob("*.json"):
+                try:
+                    t = json.loads(p.read_text(encoding="utf-8"))
+                    tid = t.get("task_id")
+                    if not isinstance(tid, str):
+                        continue
+                    if t.get("state") == "running":
+                        t["state"] = "failed"
+                        t["stage"] = "failed"
+                        t["status_code"] = 500
+                        t["error"] = "сервер был перезапущен во время обработки архива — повторите запуск"
+                        t["updated_at"] = now
+                        write_json(p, t)
+                    if now - float(t.get("updated_at") or 0) <= TASK_TTL_S:
+                        st.archive_tasks[tid] = t
+                    else:
+                        p.unlink(missing_ok=True)
+                except (OSError, ValueError, TypeError):
+                    p.unlink(missing_ok=True)
     now = time.time()
     stale = [k for k, v in st.archive_tasks.items() if v["state"] in ("done", "failed") and now - v["updated_at"] > TASK_TTL_S]
     for k in stale:
         st.archive_tasks.pop(k, None)
+        (tdir / f"{k}.json").unlink(missing_ok=True)
     return st.archive_tasks
 
 
@@ -257,41 +311,54 @@ def start_upload(request: Request, body: UploadStart, user: dict = Depends(resea
                     offset = part.stat().st_size
                     if 0 <= offset <= body.size:
                         info["updated_at"] = time.time()
-                        meta.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+                        write_json(meta, info)
                         return {"upload_id": meta.stem, "offset": offset, "size": body.size, "chunk_size": UPLOAD_CHUNK_SIZE, "resumed": offset > 0, "complete": offset == body.size}
     uid = uuid.uuid4().hex
     (sdir / f"{uid}.part").touch()
     meta_data = {"user": user["name"], "filename": body.filename, "size": body.size, "fingerprint": body.fingerprint,
                  "created_at": time.time(), "updated_at": time.time()}
-    (sdir / f"{uid}.json").write_text(json.dumps(meta_data, ensure_ascii=False), encoding="utf-8")
+    write_json(sdir / f"{uid}.json", meta_data)
     return {"upload_id": uid, "offset": 0, "size": body.size, "chunk_size": UPLOAD_CHUNK_SIZE, "resumed": False, "complete": False}
+
+
+@router.get("/archive/uploads/{upload_id}")
+def upload_status(request: Request, upload_id: str, user: dict = Depends(researcher)):
+    """Возвращает текущее смещение сессии чанковой загрузки для ресинхронизации после обрыва."""
+    st = request.app.state
+    with _upload_lock(st, upload_id):
+        part, meta = _resolve_staged(st.workspace, upload_id, user["name"])
+        info = json.loads(meta.read_text(encoding="utf-8"))
+        total = int(info.get("size") or 0)
+        offset = part.stat().st_size
+    return {"upload_id": upload_id, "offset": offset, "size": total, "chunk_size": UPLOAD_CHUNK_SIZE, "complete": offset == total}
 
 
 @router.patch("/archive/uploads/{upload_id}")
 async def append_upload(request: Request, upload_id: str, offset: int = Query(..., ge=0), user: dict = Depends(researcher)):
     """Дописывает очередной чанк архива строго по смещению offset."""
     st = request.app.state
-    part, meta = _resolve_staged(st.workspace, upload_id, user["name"])
-    info = json.loads(meta.read_text(encoding="utf-8"))
-    total = int(info.get("size") or 0)
     chunk = await request.body()
     if len(chunk) > MAX_CHUNK_SIZE:
         raise HTTPException(413, "размер фрагмента превышает допустимый предел")
 
-    def write_chunk() -> int:
-        cur = part.stat().st_size
-        if offset != cur:
-            raise HTTPException(409, f"ожидалось смещение {cur}, получено {offset}")
-        if cur + len(chunk) > total:
-            raise HTTPException(413, "передано больше байт, чем указано в размере файла")
-        with open(part, "ab") as f:
-            f.write(chunk)
-        new_off = cur + len(chunk)
-        info["updated_at"] = time.time()
-        meta.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
-        return new_off
+    def write_chunk() -> tuple[int, int]:
+        with _upload_lock(st, upload_id):
+            part, meta = _resolve_staged(st.workspace, upload_id, user["name"])
+            info = json.loads(meta.read_text(encoding="utf-8"))
+            total = int(info.get("size") or 0)
+            cur = part.stat().st_size
+            if offset != cur:
+                raise HTTPException(409, f"ожидалось смещение {cur}, получено {offset}")
+            if cur + len(chunk) > total:
+                raise HTTPException(413, "передано больше байт, чем указано в размере файла")
+            with open(part, "ab") as f:
+                f.write(chunk)
+            new_off = cur + len(chunk)
+            info["updated_at"] = time.time()
+            write_json(meta, info)
+            return new_off, total
 
-    new_offset = await run_in_threadpool(write_chunk)
+    new_offset, total = await run_in_threadpool(write_chunk)
     return {"upload_id": upload_id, "offset": new_offset, "size": total, "complete": new_offset == total}
 
 
@@ -299,10 +366,13 @@ async def append_upload(request: Request, upload_id: str, offset: int = Query(..
 def cancel_upload(request: Request, upload_id: str, user: dict = Depends(researcher)):
     """Отменяет незавершённую загрузку и удаляет временные файлы."""
     st = request.app.state
-    part, meta = _resolve_staged(st.workspace, upload_id, user["name"])
-    part.unlink(missing_ok=True)
-    meta.unlink(missing_ok=True)
-    shutil.rmtree(_staged_dir(st.workspace) / f"{upload_id}.unpacked", ignore_errors=True)
+    with _upload_lock(st, upload_id):
+        if any(t.get("upload_id") == upload_id and t.get("state") == "running" for t in _tasks(st).values()):
+            raise HTTPException(409, "архив уже обрабатывается в фоне")
+        part, meta = _resolve_staged(st.workspace, upload_id, user["name"])
+        part.unlink(missing_ok=True)
+        meta.unlink(missing_ok=True)
+        shutil.rmtree(_staged_dir(st.workspace) / f"{upload_id}.unpacked", ignore_errors=True)
 
 
 @router.post("/archive/uploads/{upload_id}/run", status_code=202)
@@ -312,35 +382,39 @@ async def run_upload(request: Request, upload_id: str, body: RunUploadBody, user
     _validate_choices(body.resolutions)
     if body.inspect and not body.preview:
         raise HTTPException(422, "сравнение версий доступно только при предварительном просмотре")
-    part, meta = _resolve_staged(st.workspace, upload_id, user["name"])
-    info = json.loads(meta.read_text(encoding="utf-8"))
-    total = int(info.get("size") or 0)
-    if part.stat().st_size != total:
-        raise HTTPException(409, f"файл загружен не полностью ({part.stat().st_size} из {total} байт)")
+    with _upload_lock(st, upload_id):
+        if any(t.get("upload_id") == upload_id and t.get("state") == "running" for t in _tasks(st).values()):
+            raise HTTPException(409, "этот архив уже проверяется или загружается, дождитесь завершения")
+        part, meta = _resolve_staged(st.workspace, upload_id, user["name"])
+        info = json.loads(meta.read_text(encoding="utf-8"))
+        total = int(info.get("size") or 0)
+        if part.stat().st_size != total:
+            raise HTTPException(409, f"файл загружен не полностью ({part.stat().st_size} из {total} байт)")
 
-    task_id = uuid.uuid4().hex
-    now = time.time()
-    task = {
-        "task_id": task_id,
-        "upload_id": upload_id,
-        "user": user["name"],
-        "filename": info.get("filename") or "archive.zip",
-        "preview": body.preview,
-        "mode": body.mode,
-        "copy_name": body.copy_name or "",
-        "state": "running",
-        "stage": "unpacking",
-        "files_done": 0,
-        "files_total": 0,
-        "bytes_done": 0,
-        "bytes_total": total,
-        "result": None,
-        "error": None,
-        "status_code": None,
-        "created_at": now,
-        "updated_at": now,
-    }
-    _tasks(st)[task_id] = task
+        task_id = uuid.uuid4().hex
+        now = time.time()
+        task = {
+            "task_id": task_id,
+            "upload_id": upload_id,
+            "user": user["name"],
+            "filename": info.get("filename") or "archive.zip",
+            "preview": body.preview,
+            "mode": body.mode,
+            "copy_name": body.copy_name or "",
+            "state": "running",
+            "stage": "unpacking",
+            "files_done": 0,
+            "files_total": 0,
+            "bytes_done": 0,
+            "bytes_total": total,
+            "result": None,
+            "error": None,
+            "status_code": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        _tasks(st)[task_id] = task
+        _save_task(st.workspace, task)
     sdir = _staged_dir(st.workspace, create=True)
     unpacked_dir = sdir / f"{upload_id}.unpacked"
 
@@ -367,38 +441,44 @@ async def run_upload(request: Request, upload_id: str, body: RunUploadBody, user
                     raise
             task["stage"] = "previewing" if body.preview else "applying"
             task["updated_at"] = time.time()
+            _save_task(st.workspace, task)
             out = await st.transfer.apply(data, user["name"], body.preview, body.resolutions, body.inspect, mode=body.mode, copy_name=body.copy_name)
-            if not body.preview:
-                part.unlink(missing_ok=True)
-                meta.unlink(missing_ok=True)
-                shutil.rmtree(unpacked_dir, ignore_errors=True)
-            else:
-                info["updated_at"] = time.time()
-                meta.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
-                if isinstance(out, dict):
-                    out = {**out, "staging_id": upload_id, "upload_id": upload_id}
+            with _upload_lock(st, upload_id):
+                if not body.preview:
+                    part.unlink(missing_ok=True)
+                    meta.unlink(missing_ok=True)
+                    shutil.rmtree(unpacked_dir, ignore_errors=True)
+                else:
+                    info["updated_at"] = time.time()
+                    write_json(meta, info)
+                    if isinstance(out, dict):
+                        out = {**out, "staging_id": upload_id, "upload_id": upload_id}
             task["result"] = out
             task["state"] = "done"
             task["stage"] = "done"
             task["updated_at"] = time.time()
+            _save_task(st.workspace, task)
         except (SectionError, EditError) as exc:
             task["state"] = "failed"
             task["stage"] = "failed"
             task["status_code"] = exc.status
-            task["error"] = exc.message
+            task["error"] = str(exc)
             task["updated_at"] = time.time()
+            _save_task(st.workspace, task)
         except HTTPException as exc:
             task["state"] = "failed"
             task["stage"] = "failed"
             task["status_code"] = exc.status_code
             task["error"] = str(exc.detail)
             task["updated_at"] = time.time()
+            _save_task(st.workspace, task)
         except Exception as exc:
             task["state"] = "failed"
             task["stage"] = "failed"
             task["status_code"] = 500
             task["error"] = str(exc)[:300]
             task["updated_at"] = time.time()
+            _save_task(st.workspace, task)
 
     asyncio.create_task(worker())
     return _task_view(task)
@@ -430,3 +510,4 @@ def dismiss_archive_task(request: Request, task_id: str, user: dict = Depends(re
     if t["user"] != user["name"]:
         raise HTTPException(403, "эта задача импорта принадлежит другому пользователю")
     tasks_map.pop(task_id, None)
+    (_tasks_dir(request.app.state.workspace) / f"{task_id}.json").unlink(missing_ok=True)

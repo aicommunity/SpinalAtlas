@@ -120,6 +120,38 @@ namespace SpinalAtlas.Setup
             return string.Equals(Downloader.Sha256(path, cancel), sha256, StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>Быстрая предварительная проверка совместимости установленной базы с дельта-пакетом на шаге анализа.</summary>
+        public static string CheckUpdateCompatibility(Payload payload, InstallRecord existing, CancellationToken cancel)
+        {
+            if (payload == null || !payload.IsUpdate) return null;
+            string baseLabel = payload.UpdateBase != null ? payload.UpdateBase.FromLabel : "предыдущей версии";
+            if (existing == null)
+                return "На этом компьютере не найдена установленная версия SpinalAtlas. Для новой установки используйте полный (Full) или сетевой (Lite) установщик.";
+            if (!payload.HasProfile(existing.ComputeProfile))
+                return "Установленная версия " + existing.Version + " использует профиль «" + existing.ComputeProfile
+                    + "», а этот пакет обновления собран только для профиля «" + (payload.IsUpdateCuda ? "cuda" : "cpu") + "».";
+            if (string.IsNullOrWhiteSpace(existing.RuntimeDir) || !Directory.Exists(existing.RuntimeDir) ||
+                (File.GetAttributes(existing.RuntimeDir) & FileAttributes.ReparsePoint) != 0)
+                return "Каталог среды прежней установки отсутствует или повреждён. Для восстановления используйте полный (Full) или сетевой (Lite) установщик.";
+            if (string.IsNullOrWhiteSpace(existing.Python) || !File.Exists(existing.Python))
+                return "В прежней установке не найден Python. Используйте полный (Full) или сетевой (Lite) установщик.";
+            string oldPyVer = ProbePythonVersion(existing.Python, cancel);
+            if (!string.Equals(oldPyVer, payload.PythonVersion, StringComparison.OrdinalIgnoreCase))
+                return "Версия Python прежней установки (" + (oldPyVer ?? "не определяется") + ") отличается от требуемой ("
+                    + payload.PythonVersion + "). Используйте полный (Full) или сетевой (Lite) установщик.";
+            string oldLockPath = Path.Combine(existing.RuntimeDir, "tools", payload.LockFile(existing.ComputeProfile));
+            if (!File.Exists(oldLockPath))
+                return "В прежней установке не найден lock-файл зависимостей. Используйте полный (Full) или сетевой (Lite) установщик.";
+            string oldLockSha = Downloader.Sha256(oldLockPath, cancel).ToLowerInvariant();
+            if (!string.IsNullOrWhiteSpace(existing.LockSha256) &&
+                !string.Equals(oldLockSha, existing.LockSha256, StringComparison.OrdinalIgnoreCase))
+                return "Контрольная сумма зависимостей прежней установки не совпадает с install.json. Выполните восстановление через полный или сетевой установщик.";
+            if (payload.UpdateBase != null && !payload.UpdateBase.AllowsBaseLock(existing.ComputeProfile, oldLockSha))
+                return "Установленная версия " + existing.Version + " не соответствует базе этого пакета обновления ("
+                    + baseLabel + "). Используйте полный (Full) или сетевой (Lite) установщик.";
+            return null;
+        }
+
         public static IncrementalPlan Evaluate(Payload payload, InstallPlan plan, InstallRecord existing, string action,
                                                bool needsRedist, Action<string> log, CancellationToken cancel)
         {
