@@ -11,6 +11,7 @@ import { ConclusionCard } from './Conclusion';
 import { FigureDialog } from './Figure';
 import { isOpen, workTime } from './Jobs';
 import { Fix, InputsList, RegionTable, ResearchEstimate, ResultMapView, Warnings } from './Result';
+import { MotorPoolTable } from './Sources';
 
 function Log({ job }: { job: Job }) {
   const [text, setText] = useState('');
@@ -48,6 +49,7 @@ function SectionResult({ job, section, fix, setFix, reload }: { job: Job; sectio
   const t = useT();
   const { can } = useSession();
   const [tab, setTab] = useState<Tab>('map');
+  const [variant, setVariant] = useState('');
   const tabRefs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   const map = useLoad((s) => get<ResultMap>(`/jobs/${job.id}/map`, s), [job.id]);
   const inputs = useLoad((s) => get<Inputs>(`/jobs/${job.id}/inputs`, s), [job.id]);
@@ -89,8 +91,9 @@ function SectionResult({ job, section, fix, setFix, reload }: { job: Job; sectio
       <span className="grow" /><Button small disabled={!ready} onClick={() => setFigure(true)}>{t('figure.open')}</Button>
       {rest.length > 0 && <select className="compare-pick" aria-label={t('compare.with')} value="" onChange={(e) => go(`/compare/${e.target.value}/${job.id}`)}><option value="">{t('compare.with')}</option>{rest.map((j) => <option key={j.id} value={j.id}>{`${j.title.split(': ').pop()}, ${day(j.created_at)}`}</option>)}</select>}</div>
     <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-      {tab === 'map' && <><ResultMapView job={job} map={m} section={section} />{m.assigned != null && <p className="note">{t('result.totals', { n: m.assigned, u: m.unassigned ?? 0, o: m.outside ?? 0, area: m.unassigned_area_share == null ? '—' : percent(m.unassigned_area_share) })}</p>}
-        {ready && <ConclusionCard key={section.conclusion_revision} job={job} map={m} section={section} onDone={reload} />}<h2>{t('result.table')}</h2><RegionTable map={m} /></>}
+      {tab === 'map' && <><ResultMapView job={job} map={m} section={section} variant={variant || (m.candidates[0]?.id ?? '')} onVariant={setVariant} />{m.assigned != null && <p className="note">{t('result.totals', { n: m.assigned, u: m.unassigned ?? 0, o: m.outside ?? 0, area: m.unassigned_area_share == null ? '—' : percent(m.unassigned_area_share) })}</p>}
+        {ready && <ConclusionCard key={section.conclusion_revision} job={job} map={m} section={section} onDone={reload} />}<h2>{t('result.table')}</h2><RegionTable map={m} />
+        <MotorPoolTable jobId={job.id} variant={variant || (m.candidates[0]?.id ?? '')} revision={section.conclusion_revision} hasNeurons={m.neurons.length > 0} /></>}
       {tab === 'report' && <Outcome job={job} only="report" />}
       {tab === 'files' && <><Outcome job={job} only="files" /><h2>{t('inputs.title')}</h2>{inputs.data && <InputsList inputs={inputs.data} />}</>}
     </div>

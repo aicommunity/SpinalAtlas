@@ -165,6 +165,20 @@ export interface ResultMap {
 export interface Source { sha256: string; id: string; title: string; source: string; rights: string; about: string; check: string; species: string; age: KnownAge | null; groups: Record<string, { title: string; color: string }>; muscles: Record<string, string>; positions: string[]; builtin: boolean; motor: boolean; pools: boolean; regions: boolean }
 export interface OnMapRow { side: string; rings: XY[][]; color: string; group?: string; muscle?: string; title?: string; cells?: number; chance?: number | null; wide?: XY[][]; name?: string }
 export interface OnMap { warnings?: string[]; mode?: 'saved' | 'current' | 'missing'; snapshot?: string | null; accepted?: boolean; sources: Source[]; moved: boolean; levels: Record<string, Record<string, { motor?: OnMapRow[]; pools?: OnMapRow[]; groups?: OnMapRow[]; regions?: OnMapRow[] }>> }
+export interface MotorPoolRow {
+  muscle: string; title: string; group: string; group_title: string; color: string;
+  chance: number | null; has_wide: boolean;
+  core_left: number; core_right: number; core_total: number;
+  wide_left: number; wide_right: number; wide_total: number;
+}
+export interface MotorGroupRow { group: string; title: string; color: string; left: number; right: number; total: number }
+export interface MotorSourcePools {
+  id: string; title: string; source: string;
+  motor: { left: number; right: number; total: number } | null;
+  groups: MotorGroupRow[];
+  pools: MotorPoolRow[];
+}
+export interface PoolTableData { variant: string; has_neurons: boolean; total_neurons: number; inside_gray: number; sources: MotorSourcePools[] }
 interface Two<V> { a: V; b: V }
 interface AreaRow { area: number | null; area_mm2: number | null; neurons: number | null; density_per_mm2: number | null }
 export interface Comparison {
@@ -175,7 +189,7 @@ export interface Comparison {
 }
 export interface Inputs {
   recorded: { type: string; params: Record<string, unknown>; files: Record<string, { path: string | null; sha256: string; copy?: string }>; program: { version: string; build: string } } | null;
-  stale: { what: 'quarter_turns' | 'um_per_px' | 'gray' | 'points' | 'atlas' | 'borders' | 'species' | 'age' | 'age_group' | 'animal' | 'stain' | 'project_uid' | 'resources' | 'image'; positions?: string[] }[] | null; repeat_of: string | null; repeat: Comparison | null;
+  stale: { what: 'quarter_turns' | 'um_per_px' | 'gray' | 'points' | 'atlas' | 'borders' | 'species' | 'age' | 'age_group' | 'age_days' | 'animal' | 'stain' | 'project_uid' | 'resources' | 'image'; positions?: string[] }[] | null; repeat_of: string | null; repeat: Comparison | null;
 }
 export interface JsonSchema {
   type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]; anyOf?: JsonSchema[]; const?: unknown;

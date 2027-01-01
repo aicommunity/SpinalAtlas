@@ -220,3 +220,4 @@ input:not([type=checkbox], [type=radio]), select, textarea { font: inherit; widt
 .erase-box rect { fill: rgba(192, 57, 43, 0.14); stroke: var(--bad); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-dasharray: 6 4; }
 .settings-details { margin-top: .5rem; }
 .settings-details > summary { cursor: pointer; font-weight: 600; font-size: .9rem; color: var(--muted); }
+.known-sources { display: flex; flex-direction: column; gap: .2rem; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 6px; margin: .35rem 0; }

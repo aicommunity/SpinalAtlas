@@ -38,9 +38,11 @@ export const writeMapFill = (v: boolean) => localStorage.setItem(MAP_FILL_KEY, v
 type Spot = { kind: 'cell'; i: number } | { kind: 'place'; at: XY };
 
 /** Результат на самом снимке: слои, варианты уровня, сведения о месте и клетке, линейка. */
-export function ResultMapView({ job, map, section, shortcuts = false }: { job: Job; map: ResultMap; section: Section; shortcuts?: boolean }) {
+export function ResultMapView({ job, map, section, shortcuts = false, variant: controlledVariant, onVariant }: { job: Job; map: ResultMap; section: Section; shortcuts?: boolean; variant?: string; onVariant?: (v: string) => void }) {
   const t = useT();
-  const [variant, setVariant] = useState(map.candidates[0]?.id ?? '');
+  const [innerVariant, setInnerVariant] = useState(map.candidates[0]?.id ?? '');
+  const variant = controlledVariant ?? innerVariant;
+  const setVariant = (v: string) => { setInnerVariant(v); onVariant?.(v); };
   const [layers, setLayers] = useState(() => ({ contour: true, fill: readMapFill(), lines: true, names: true, doubt: map.doubt, cells: true }));
   const [photo, setPhoto] = useState(100);
   const [brightness, setBrightness] = useState(100);
