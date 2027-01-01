@@ -104,7 +104,8 @@ def _automatic(small: np.ndarray, edge: np.ndarray | None = None, atlas_dir: str
 def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str, atlas_dir: str = BUILTIN, *, trim_tongue: bool = False, adaptive: bool = False) -> dict:
     """Два способа рядом: порогами яркости и сетью. first — чей ответ берётся, пока он похож на бабочку; второй его заменяет, если не похож, и показывает места, где ответу верить нельзя."""
     try:
-        old, error = _automatic(small, edge, atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive), None
+        old = _automatic(small, edge, atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive) if (trim_tongue or adaptive) else _automatic(small, edge, atlas_dir)
+        error = None
     except NotFound as e:
         old, error = None, e
     n = outline_net.find(small)
@@ -159,9 +160,11 @@ def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None
         try:
             if gray is not None:
                 # Нужен только наружный контур среза — быстрые пороги без 12 проходов U-Net.
-                own = _automatic(small, cord, atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive)
+                own = _automatic(small, cord, atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive) if (trim_tongue or adaptive) else _automatic(small, cord, atlas_dir)
+            elif how == "rules":
+                own = _automatic(small, cord, atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive) if (trim_tongue or adaptive) else _automatic(small, cord, atlas_dir)
             else:
-                own = _automatic(small, cord, atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive) if how == "rules" else _by_both(small, cord, "net" if how == "net" else "rules", atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive)
+                own = _by_both(small, cord, "net" if how == "net" else "rules", atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive)
         except NotFound:
             if gray is None:
                 raise

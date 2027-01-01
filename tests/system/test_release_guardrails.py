@@ -65,6 +65,7 @@ def test_docs_build_clean_zero_broken_links(tmp_path):
     assert count >= 25
     assert (out / "index.html").is_file()
     assert (out / "release-0.0.3.html").is_file()
+    assert (out / "release-0.0.4.html").is_file()
 
 
 def test_app_routes_covered_by_help_topics():
@@ -116,7 +117,7 @@ def test_deterministic_resources_and_v4_integrity():
     assert seq["reference_sha256"] == ref_sha
     assert len(seq["levels"]) == 33
 
-    for mod_name in ("spinalatlas.build.evidence_bank", "spinalatlas.build.series_reference"):
+    for mod_name in ("spinalatlas.build.evidence_bank", "spinalatlas.build.series_reference", "spinalatlas.build.section_v4"):
         r = subprocess.run([sys.executable, "-m", mod_name, "--check"], cwd=str(ROOT), capture_output=True, text=True, check=False)
         assert r.returncode == 0, f"{mod_name} --check failed:\n{r.stdout}\n{r.stderr}"
 
