@@ -3,6 +3,7 @@ import { url, type Job, type ResultMap, type Section, type XY } from '../api';
 import { Canvas, type CanvasOverlay, type Pointer } from '../Canvas';
 import { dist, path } from '../geometry';
 import { num, percent, useT, type Key } from '../i18n';
+import { ImageAdjustments } from '../ImageAdjustments';
 import { SpatialGrid } from '../spatial';
 import { overviewImageUrl } from '../tiles';
 import { Button } from '../ui';
@@ -42,6 +43,8 @@ export function ResultMapView({ job, map, section, shortcuts = false }: { job: J
   const [variant, setVariant] = useState(map.candidates[0]?.id ?? '');
   const [layers, setLayers] = useState(() => ({ contour: true, fill: readMapFill(), lines: true, names: true, doubt: map.doubt, cells: true }));
   const [photo, setPhoto] = useState(100);
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
   const [spot, setSpot] = useState<Spot>();
   const [ruler, setRuler] = useState(false);
   const [line, setLine] = useState<XY[]>([]);
@@ -104,7 +107,7 @@ export function ResultMapView({ job, map, section, shortcuts = false }: { job: J
     <Canvas width={map.width} height={map.height}
       image={overviewImageUrl(section.id, map.width, map.height, map.quarter_turns, 4000)}
       tiles={{ sectionId: section.id, turns: map.quarter_turns }}
-      overlay={map.neurons.length > 0 ? drawNeurons : undefined} photo={photo / 100} cursor={ruler ? 'crosshair' : 'default'} onClick={click}>{(v) => <>
+      overlay={map.neurons.length > 0 ? drawNeurons : undefined} photo={photo / 100} brightness={brightness} contrast={contrast} cursor={ruler ? 'crosshair' : 'default'} onClick={click}>{(v) => <>
       {layers.fill && shapes.map((r, i) => <path key={i} d={r.d} fill={name[r.name]?.color} fillOpacity={known.pools ? 0.15 : 0.45} fillRule="evenodd" />)}
       {layers.doubt && map.doubt && <image href={url(`/jobs/${job.id}/doubt.png?limit=${limit}`)} width={map.width} height={map.height} preserveAspectRatio="none" />}
       {layers.lines && shapes.map((r, i) => <path key={i} d={r.d} className="border" />)}
@@ -118,7 +121,10 @@ export function ResultMapView({ job, map, section, shortcuts = false }: { job: J
       <label className="field"><span className="field-label">{t('result.variant')}</span><select value={variant} onChange={(e) => setVariant(e.target.value)}>{map.candidates.map((c, i) => <option key={c.id} value={c.id}>{t(i ? 'result.variantOther' : 'result.variantFirst', { name: c.title, p: percent(c.probability) })}</option>)}</select><span className="field-hint">{t('result.variantHint')}</span></label>
       <fieldset className="layers"><legend>{t('result.layers')}</legend>{layer('fill', 'result.fill')}{layer('lines', 'result.lines')}{layer('names', 'result.names')}{layer('contour', 'result.contour')}{layer('doubt', 'result.doubt', map.doubt)}{layer('cells', 'result.cells', map.neurons.length > 0)}</fieldset>
       <KnownPanel known={known} variant={variant} title={map.candidates.find((c) => c.id === variant)?.title ?? ''} young={map.level.age?.group === 'young'} />
-      <label className="field"><span className="field-label">{t('result.photo')}</span><input type="range" min={0} max={100} value={photo} onChange={(e) => setPhoto(Number(e.target.value))} /></label>
+      <details className="settings-details">
+        <summary>{t('gray.settings')}</summary>
+        <div style={{ marginTop: '.4rem' }}><ImageAdjustments photo={photo} onPhoto={setPhoto} brightness={brightness} contrast={contrast} onBrightness={setBrightness} onContrast={setContrast} /></div>
+      </details>
       <div className="actions"><Button small kind={ruler ? 'main' : 'plain'} aria-pressed={ruler} onClick={() => { setRuler(!ruler); setLine([]); setSpot(undefined); }}>{t('result.ruler')}</Button></div>
       <div className="about-spot" aria-live="polite">{ruler ? <p>{length ? (map.um_per_px ? t('result.lengthUm', { um: num(Math.round(length * map.um_per_px)), px: num(Math.round(length)) }) : t('result.lengthPx', { px: num(Math.round(length)) })) : t('result.rulerHelp')}</p>
         : spot ? <><SpotCard spot={spot} map={map} name={name} /><SpotKnown spot={spot} map={map} known={known} variant={variant} /></> : <p className="hint">{t('result.help')}</p>}</div>

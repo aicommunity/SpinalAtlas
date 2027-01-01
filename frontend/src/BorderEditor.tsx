@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RegionName, XY } from './api';
 import { Canvas, type Pointer } from './Canvas';
-import { dist, inside, isClosed, moveVertex, nearest, path, simplify, strokeLength, trimClosingLoop } from './geometry';
+import { appendOpenStroke, dist, inside, isClosed, moveVertex, nearest, path, simplify, strokeLength, trimClosingLoop } from './geometry';
 import type { useHistory } from './history';
 import { useT, type Key } from './i18n';
+import { ImageAdjustments } from './ImageAdjustments';
 import { Button, useNotice } from './ui';
 import { Workspace } from './Workspace';
 
@@ -18,9 +19,10 @@ type Tool = 'select' | 'line' | 'pencil' | 'virtual' | 'label';
 const roundXY = (p: XY): XY => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10];
 
 interface Props {
-  width: number; height: number; image: string; focus?: { x: number; y: number; w: number; h: number }; outline: XY[][]; names: RegionName[];
+  width: number; height: number; image: string; tiles?: { sectionId: string; turns: number }; focus?: { x: number; y: number; w: number; h: number }; outline: XY[][]; names: RegionName[];
   history: ReturnType<typeof useHistory<Drawing>>; edit: boolean; start: Checked; check: (d: Drawing, signal?: AbortSignal) => Promise<Checked>;
   onState?: (s: EditorState) => void;
+  onSave?: () => void;
   /** Притягивание к пунктиру схемы: есть только в атласе. */
   snap?: (points: XY[], closed: boolean) => Promise<XY[]>;
   /** Срез: линии сходятся в общих точках и двигаются вместе, условных линий нет. */
@@ -28,7 +30,7 @@ interface Props {
 }
 
 /** Линии границ и подписи областей. Служит и атласу, и карте на срезе; области пересобирает сервер после каждой правки. */
-export function BorderEditor({ width, height, image, focus, outline, names, history: h, edit, start, check, onState, snap, joined, own, readonly, photo, top, bottom }: Props) {
+export function BorderEditor({ width, height, image, tiles, focus, outline, names, history: h, edit, start, check, onState, onSave, snap, joined, own, readonly, photo, top, bottom }: Props) {
   const t = useT();
   const { fail } = useNotice();
   const d = h.now;
@@ -47,6 +49,8 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
   const [checkError, setCheckError] = useState('');
   const [layers, setLayers] = useState(() => ({ regions: localStorage.getItem(fillKey) !== '0', lines: true, labels: true }));
   const [bright, setBright] = useState(100);
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
   const drag = useRef<{ pick: NonNullable<Pick>; vertex: number; from: XY; began: boolean } | null>(null);
   const strokeRef = useRef<XY[] | null>(null);
   const mounted = useRef(true);
@@ -98,11 +102,28 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
 
   const remove = useCallback(() => {
     if (!pick || !edit) return;
+    let deletedWhole = false;
     h.set((s) => {
-      if (pick.kind !== 'labels' && pick.vertex !== undefined && s[pick.kind][pick.i].length > 2 && !isClosed(s[pick.kind][pick.i])) return { ...s, [pick.kind]: s[pick.kind].map((l, n) => (n === pick.i ? l.filter((_, m) => m !== pick.vertex) : l)) };
+      if (pick.kind !== 'labels' && pick.vertex !== undefined) {
+        const line = s[pick.kind][pick.i];
+        if (!line) { deletedWhole = true; return s; }
+        if (isClosed(line)) {
+          // Замкнутая линия хранит повторение первой вершины в конце: минимум 4 элемента (3 уникальных + замыкание).
+          if (line.length > 4) {
+            const unique = line.slice(0, -1);
+            const idx = pick.vertex === line.length - 1 ? 0 : pick.vertex;
+            const nextUnique = unique.filter((_, m) => m !== idx);
+            const nextLine = [...nextUnique, nextUnique[0]];
+            return { ...s, [pick.kind]: s[pick.kind].map((l, n) => (n === pick.i ? nextLine : l)) };
+          }
+        } else if (line.length > 2) {
+          return { ...s, [pick.kind]: s[pick.kind].map((l, n) => (n === pick.i ? l.filter((_, m) => m !== pick.vertex) : l)) };
+        }
+      }
+      deletedWhole = true;
       return { ...s, [pick.kind]: (s[pick.kind] as unknown[]).filter((_, i) => i !== pick.i) };
     });
-    setPick(pick.vertex === undefined ? null : { kind: pick.kind, i: pick.i });
+    setPick(deletedWhole || pick.vertex === undefined ? null : { kind: pick.kind, i: pick.i });
   }, [pick, h, edit]);
 
   /** Двигает точку линии в пределах кадра; на срезе вместе с ней — сошедшиеся в этой точке концы других линий. */
@@ -116,11 +137,17 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
   const lastK = useRef(1);
   const onKey = useRef((_: KeyboardEvent) => {});
   onKey.current = (e: KeyboardEvent) => {
-    if ((e.target as HTMLElement).closest('input,select,textarea,dialog')) return;
+    const target = e.target as HTMLElement | null;
+    if (target && typeof target.closest === 'function' && target.closest('input,select,textarea,dialog')) return;
     const ctrl = e.ctrlKey || e.metaKey, step = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, XY>)[e.key];
+    if (ctrl && e.code === 'KeyS') { if (edit && onSave) { e.preventDefault(); onSave(); } return; }
     if (ctrl && e.code === 'KeyZ') { e.preventDefault(); setPick(null); cancelStroke(); if (e.shiftKey) h.redo(); else h.undo(); } else if (ctrl && e.code === 'KeyY') { e.preventDefault(); setPick(null); cancelStroke(); h.redo(); }
     else if (e.key === 'Delete' || e.key === 'Backspace') { if (draft.length) setDraft(draft.slice(0, -1)); else remove(); }
     else if (e.key === 'Escape') { cancelStroke(); setDraft([]); setPick(null); } else if (e.key === 'Enter' && draft.length) void finish(draft, lastK.current);
+    else if (!ctrl && !e.altKey && edit && /^[1-5]$/.test(e.key)) {
+      const idx = Number(e.key) - 1;
+      if (idx < tools.length) { e.preventDefault(); chooseTool(tools[idx]); }
+    }
     else if (step && edit && pick && (pick.kind === 'labels' || pick.vertex !== undefined)) {
       e.preventDefault();
       const k = e.shiftKey ? 10 : 1, v = pick.vertex ?? 0;
@@ -177,6 +204,19 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
     if (dist(raw[raw.length - 1], end) * p.k >= 1) raw.push(end);
     if (raw.length < 2 || strokeLength(raw) * p.k < 10) return;
     const eps = Math.max(1.0, 2.0 / p.k);
+    const closeDist = 14 / p.k;
+    // Если уже идёт пошаговый черновик (draft) карандашом — продолжаем его штрихом, иначе завершаем линию
+    if (draft.length >= 2) {
+      const clean = simplify(raw, eps, false).map(roundXY);
+      const next = appendOpenStroke(draft, clean, closeDist);
+      if (next.closed && next.ring.length >= 3) {
+        const ring = trimClosingLoop(simplify(next.ring, eps, true)).map(roundXY);
+        if (ring.length >= 3) void finish([...ring, ring[0]], p.k, true);
+      } else {
+        setDraft(next.ring.map(roundXY));
+      }
+      return;
+    }
     const closed = raw.length > 5 && strokeLength(raw) * p.k > 30 && dist(raw[0], raw[raw.length - 1]) * p.k < 14;
     if (closed) {
       const clean = trimClosingLoop(simplify(raw, eps, true)).map(roundXY);
@@ -209,7 +249,7 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
   const help: Key = tool === 'select' ? (joined ? 'borders.selectHelp' : 'tool.selectHelp') : tool === 'line' ? (joined ? 'borders.lineHelp' : 'tool.lineHelp') : tool === 'pencil' ? (joined ? 'borders.pencilHelp' : 'tool.pencilHelp') : tool === 'virtual' ? 'tool.virtualHelp' : 'tool.labelHelp';
 
   return <Workspace canvas={
-    <Canvas width={width} height={height} image={image} focus={focus} photo={bright / 100} cursor={tool === 'select' || !edit ? 'default' : 'crosshair'} onDown={down} onMove={move} onUp={up} onCancel={() => { drag.current = null; cancelStroke(); }} onClick={click}
+    <Canvas width={width} height={height} image={image} tiles={tiles} focus={focus} photo={bright / 100} brightness={brightness} contrast={contrast} cursor={tool === 'select' || !edit ? 'default' : 'crosshair'} onDown={down} onMove={move} onUp={up} onCancel={() => { drag.current = null; cancelStroke(); }} onClick={click}
       onDouble={(p) => { if (draft.length > 1) void finish(draft, p.k); }}>{(v) => <>
         {layers.regions && state.regions.map((r, i) => <path key={i} d={path(r.polygon, true)} fill={r.color} fillOpacity={0.42}><title>{r.name}{r.title && ` — ${r.title}`}</title></path>)}
         {outline.map((q, i) => <path key={i} d={path(q, true)} className="outline" />)}
@@ -231,7 +271,7 @@ export function BorderEditor({ width, height, image, focus, outline, names, hist
           <Button small kind="danger" disabled={!pick} onClick={remove}>{t(pick?.vertex !== undefined ? 'tool.deletePoint' : 'delete')}</Button>{pick?.kind === 'lines' && snap && <Button small onClick={() => void resnap()}>{t('tool.snapOne')}</Button>}</div>
       </> : <p className="hint">{readonly}</p>}
       <div className="layers">{([['regions', 'atlas.showRegions'], ['lines', 'atlas.showLines'], ['labels', 'atlas.showLabels']] as const).map(([k, key]) => <label key={k} className="check"><input type="checkbox" checked={layers[k]} onChange={(e) => { const v = e.target.checked; if (k === 'regions') localStorage.setItem(fillKey, v ? '1' : '0'); setLayers({ ...layers, [k]: v }); }} /> {t(key)}</label>)}</div>
-      {photo && <label className="field"><span className="field-label">{t('result.photo')}</span><input type="range" min={0} max={100} value={bright} onChange={(e) => setBright(Number(e.target.value))} /></label>}
+      {photo && <fieldset className="settings-box"><legend>{t('gray.settings')}</legend><ImageAdjustments photo={bright} onPhoto={setBright} brightness={brightness} contrast={contrast} onBrightness={setBrightness} onContrast={setContrast} /></fieldset>}
       {edit && <><h2>{t('atlas.problems')}</h2><div aria-live="polite">{checking ? <p className="hint">{t('atlas.checking')}</p> : shownProblems.length ? <ul className="problems">{shownProblems.map((p) => <li key={p}>{p}</li>)}</ul> : <p className="hint">{t('atlas.noProblems')}</p>}</div></>}
       {bottom}
       <ul className="legend">{names.filter((q) => state.regions.some((r) => r.name === q.name)).map((q) => <li key={q.name}><i style={{ background: q.color }} />{q.name}<span className="hint"> {q.title}</span></li>)}</ul>

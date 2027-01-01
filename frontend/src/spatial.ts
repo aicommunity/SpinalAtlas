@@ -41,29 +41,32 @@ export function unrotateBox<T extends Box>(b: T, quarter: number, width: number,
   return rotateBox(b, (4 - n) % 4, tw, th);
 }
 
-/** Пространственная решётка для быстрого O(1) поиска ближайшего нейрона среди десятков тысяч точек. */
+/** Пространственная решётка для быстрого O(1) поиска ближайшего нейрона и рамочной выборки среди десятков тысяч точек. */
 export class SpatialGrid {
   private readonly cell: number;
   private readonly buckets = new Map<string, number[]>();
-  private readonly xs: Float64Array;
-  private readonly ys: Float64Array;
+  private readonly xs: number[] = [];
+  private readonly ys: number[] = [];
+  private readonly alive: boolean[] = [];
 
   constructor(points: readonly XY[], cellSize = 64) {
     this.cell = Math.max(4, cellSize);
-    this.xs = new Float64Array(points.length);
-    this.ys = new Float64Array(points.length);
     for (let i = 0; i < points.length; i++) {
-      const x = points[i][0], y = points[i][1];
-      this.xs[i] = x;
-      this.ys[i] = y;
-      const key = `${Math.floor(x / this.cell)},${Math.floor(y / this.cell)}`;
-      let list = this.buckets.get(key);
-      if (!list) {
-        list = [];
-        this.buckets.set(key, list);
-      }
-      list.push(i);
+      this.insert(points[i]);
     }
+  }
+
+  /** Добавляет точку за O(1) и возвращает её индекс. */
+  insert(pt: XY): number {
+    const i = this.xs.length;
+    this.xs.push(pt[0]);
+    this.ys.push(pt[1]);
+    this.alive.push(true);
+    const key = `${Math.floor(pt[0] / this.cell)},${Math.floor(pt[1] / this.cell)}`;
+    let list = this.buckets.get(key);
+    if (!list) { list = []; this.buckets.set(key, list); }
+    list.push(i);
+    return i;
   }
 
   /** Индекс ближайшей точки в пределах maxDist (в пикселях снимка) или -1. */
@@ -80,6 +83,7 @@ export class SpatialGrid {
         if (!list) continue;
         for (let k = 0; k < list.length; k++) {
           const i = list[k];
+          if (!this.alive[i]) continue;
           const dx = this.xs[i] - at[0];
           const dy = this.ys[i] - at[1];
           const d2 = dx * dx + dy * dy;
@@ -91,5 +95,27 @@ export class SpatialGrid {
       }
     }
     return best;
+  }
+
+  /** Все индексы точек, лежащих внутри прямоугольника [x0..x1] × [y0..y1]. */
+  inBox(x0: number, y0: number, x1: number, y1: number): number[] {
+    const loX = Math.min(x0, x1), hiX = Math.max(x0, x1);
+    const loY = Math.min(y0, y1), hiY = Math.max(y0, y1);
+    const gx0 = Math.floor(loX / this.cell), gx1 = Math.floor(hiX / this.cell);
+    const gy0 = Math.floor(loY / this.cell), gy1 = Math.floor(hiY / this.cell);
+    const out: number[] = [];
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const list = this.buckets.get(`${gx},${gy}`);
+        if (!list) continue;
+        for (let k = 0; k < list.length; k++) {
+          const i = list[k];
+          if (this.alive[i] && this.xs[i] >= loX && this.xs[i] <= hiX && this.ys[i] >= loY && this.ys[i] <= hiY) {
+            out.push(i);
+          }
+        }
+      }
+    }
+    return out;
   }
 }
