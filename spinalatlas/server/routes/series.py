@@ -3,18 +3,29 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
+import zipfile
+from pathlib import Path
 from typing import Annotated, Literal, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
-from ...core import sequence, series, series_research, summary
+from ... import __version__
+from ...core import figure, io, project_report, sequence, series, series_research, summary
+from ...core.pipeline import turned
 from ...core.regions import A1, ORDER
 from ...core.segments import SEGMENTS
 from ...tasks.builtin import Segment
+from .. import view
 from ..access import observer, researcher
 from ..projects import NO_ANIMAL, series_distances
+from ..sources import pool_table
+from .jobs import REPORT_CSP
 from .projects import _sections, _work
 
 router = APIRouter()
@@ -325,7 +336,6 @@ def get_summary(request: Request, pid: str):
 
 
 def _csv(text: str, name: str) -> Response:
-    from urllib.parse import quote
     return Response(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 
 
@@ -334,6 +344,237 @@ def summary_csv(request: Request, pid: str):
     st = request.app.state
     p = st.projects.get(pid)
     return _csv(summary.table(_accepted(st, p)), f"{_safe(p['name'])}.csv")
+
+
+def _collect_pools(st, project: dict, accepted_rows: list[dict], sections_by_id: dict[str, dict]) -> list[dict]:
+    """Собирает строки по мышечным пулам для всех принятых NeuN-срезов проекта."""
+    out: list[dict] = []
+    species = (project.get("species") or "").strip()
+    for row in accepted_rows:
+        s = sections_by_id.get(row["section"])
+        if not s:
+            continue
+        run_dir = st.results.folder(row["job"])
+        frozen = st.results.frozen(row["job"])
+        base_id = frozen[0]["params"]["base"] if (frozen and frozen[0]["type"] == "section.borders") else row["job"]
+        base_dir = st.results.folder(base_id)
+        neurons_csv = run_dir / "neurons.csv" if (run_dir / "neurons.csv").is_file() else (base_dir / "neurons.csv")
+        if not neurons_csv.is_file():
+            continue
+        res = _result(st, base_id)
+        cands = list((res or {}).get("candidates") or [])
+        if not cands:
+            continue
+        chosen = cands[0]
+        overlay = None
+        if snap := row.get("source_snapshot"):
+            overlay = st.sources.saved(snap)
+        if overlay is None:
+            overlay = st.sources.on_map(base_dir, [chosen], species)
+        geo_path = base_dir / "contours.geojson"
+        turns = 0
+        if geo_path.is_file():
+            try:
+                turns = int(json.loads(geo_path.read_text(encoding="utf-8")).get("quarter_turns") or 0)
+            except (OSError, ValueError, TypeError):
+                turns = 0
+        tbl = pool_table(neurons_csv, overlay, chosen, turns=turns, width=int(s.get("width") or 0), height=int(s.get("height") or 0))
+        for src in tbl.get("sources") or []:
+            for p_row in src.get("pools") or []:
+                out.append({
+                    "section_name": row["name"],
+                    "level": row["level"],
+                    "source_title": src["title"],
+                    "muscle_title": p_row["title"],
+                    "group_title": p_row["group_title"],
+                    "chance": p_row.get("chance"),
+                    "core_left": p_row["core_left"],
+                    "core_right": p_row["core_right"],
+                    "core_total": p_row["core_total"],
+                    "wide_left": p_row["wide_left"],
+                    "wide_right": p_row["wide_right"],
+                    "wide_total": p_row["wide_total"],
+                })
+    return out
+
+
+async def _report_bundle(request: Request, pid: str) -> dict:
+    st = request.app.state
+    p = st.projects.get(pid)
+    all_sections = st.sections.by_project(pid)
+    sections_by_id = {s["id"]: s for s in all_sections}
+    section_names = {s["uid"]: s["name"] for s in all_sections}
+    excluded: list[dict] = []
+    accepted = await run_in_threadpool(_accepted, st, p, excluded)
+    saved_series = st.projects.series(pid)
+    series_rows: list[dict] = []
+    dist_mm: dict[str, float] = {}
+    if saved_series.get("order"):
+        ser = await get_series(request, pid)
+        series_rows = ser.get("rows") or []
+        dist_mm = ser.get("distance_mm") or {}
+    pools_rows = await run_in_threadpool(_collect_pools, st, p, accepted, sections_by_id)
+    questions_doc = st.projects.questions(pid)
+    return {
+        "project": p,
+        "accepted": accepted,
+        "excluded": excluded,
+        "total_sections": len(all_sections),
+        "sections_by_id": sections_by_id,
+        "section_names": section_names,
+        "series_rows": series_rows,
+        "distance_mm": dist_mm,
+        "pools_rows": pools_rows,
+        "questions_doc": questions_doc,
+    }
+
+
+@router.get("/projects/{pid}/summary.xlsx", dependencies=[Depends(observer)])
+async def summary_xlsx(request: Request, pid: str):
+    """Многолистовой отчёт проекта в формате Excel (.xlsx)."""
+    ctx = await _report_bundle(request, pid)
+    data = await run_in_threadpool(
+        project_report.build_xlsx,
+        ctx["project"],
+        ctx["accepted"],
+        series_rows=ctx["series_rows"],
+        distance_mm=ctx["distance_mm"],
+        pools_rows=ctx["pools_rows"],
+        questions_doc=ctx["questions_doc"],
+        section_names=ctx["section_names"],
+        excluded=ctx["excluded"],
+        version=__version__,
+    )
+    name = f"{_safe(ctx['project']['name'])}.xlsx"
+    return Response(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+    )
+
+
+@router.get("/projects/{pid}/summary.html", dependencies=[Depends(observer)])
+async def summary_html(request: Request, pid: str, download: bool = False):
+    """Автономный печатный HTML-отчёт проекта со встроенными векторными картами и графиками."""
+    st = request.app.state
+    ctx = await _report_bundle(request, pid)
+
+    def make() -> str:
+        thumbs = {
+            r["section"]: project_report.section_thumbnail_svg(st.results.folder(r["job"]), r["level"])
+            for r in ctx["accepted"]
+        }
+        return project_report.build_html(
+            ctx["project"],
+            ctx["accepted"],
+            series_rows=ctx["series_rows"],
+            distance_mm=ctx["distance_mm"],
+            thumbnails=thumbs,
+            pools_rows=ctx["pools_rows"],
+            questions_doc=ctx["questions_doc"],
+            section_names=ctx["section_names"],
+            excluded=ctx["excluded"],
+            total_sections=ctx["total_sections"],
+            version=__version__,
+        )
+
+    html = await run_in_threadpool(make)
+    headers = {"Content-Security-Policy": REPORT_CSP}
+    if download:
+        name = f"{_safe(ctx['project']['name'])}-report.html"
+        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(name)}"
+    return Response(html, media_type="text/html; charset=utf-8", headers=headers)
+
+
+@router.get("/projects/{pid}/figures.zip", dependencies=[Depends(observer)])
+async def batch_figures(
+    request: Request,
+    pid: str,
+    width_mm: float = Query(170, ge=30, le=400),
+    lang: Literal["ru", "en"] = "ru",
+    crop: Literal["gray", "cord"] = "gray",
+    photo: bool = True,
+    fill: bool = True,
+    names: bool = True,
+    cells: bool = True,
+    legend: bool = True,
+    scale: bool = True,
+):
+    """Пакетная выгрузка публикационных рисунков (SVG) для всех принятых срезов проекта в одном ZIP."""
+    st = request.app.state
+    p = st.projects.get(pid)
+    accepted = await run_in_threadpool(_accepted, st, p)
+    if not accepted:
+        raise HTTPException(409, "в проекте нет принятых карт для выгрузки рисунков")
+    sections_by_id = {s["id"]: s for s in st.sections.by_project(pid)}
+
+    def pack() -> Path:
+        folder = st.workspace / "state" / "uploads"
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder, suffix=".zip", delete=False) as tf:
+            zip_path = Path(tf.name)
+        manifest = {
+            "project": p["name"],
+            "animal": p.get("animal", ""),
+            "version": __version__,
+            "options": {
+                "width_mm": width_mm, "lang": lang, "crop": crop,
+                "photo": photo, "fill": fill, "names": names,
+                "cells": cells, "legend": legend, "scale": scale,
+            },
+            "figures": [],
+        }
+        try:
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+                used_files: set[str] = set()
+                for idx, r in enumerate(accepted, start=1):
+                    s = sections_by_id.get(r["section"])
+                    if not s:
+                        continue
+                    run_dir = st.results.folder(r["job"])
+                    res_path = run_dir / "result.json"
+                    if not res_path.is_file():
+                        continue
+                    m = view.read(run_dir, res_path.stat().st_mtime, s["width"], s["height"])
+                    img = turned(io.imread(st.workspace / s["image"]), m["quarter_turns"])
+                    svg = figure.build(m, img, __version__, r["level"], width_mm, lang, crop, photo, fill, names, cells, legend, scale)
+                    base_fn = f"{idx:02d}_{_safe(r['name'])}_{r['level']}"
+                    fn = f"{base_fn}.svg"
+                    n = 2
+                    while fn.casefold() in used_files:
+                        fn = f"{base_fn}_{n}.svg"
+                        n += 1
+                    used_files.add(fn.casefold())
+                    z.writestr(fn, svg.encode("utf-8"))
+                    manifest["figures"].append({
+                        "file": fn,
+                        "section": r["name"],
+                        "level": r["level"],
+                        "order": r.get("order"),
+                        "job": r["job"],
+                        "stain": r["stain"],
+                    })
+                z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+                readme = (
+                    f"SpinalAtlas {__version__} — рисунки проекта «{p['name']}»\n"
+                    f"Принятых срезов: {len(manifest['figures'])}\n"
+                    f"Ширина: {width_mm:g} мм, язык: {lang}, кадрирование: {crop}\n"
+                    f"Источник атласа: {figure.DEFAULT_ATLAS}\n"
+                )
+                z.writestr("README.txt", readme.encode("utf-8"))
+            return zip_path
+        except BaseException:
+            zip_path.unlink(missing_ok=True)
+            raise
+
+    zpath = await run_in_threadpool(pack)
+    out_name = f"{_safe(p['name'])}-figures.zip"
+    return FileResponse(
+        zpath,
+        media_type="application/zip",
+        filename=out_name,
+        background=BackgroundTask(zpath.unlink, missing_ok=True),
+    )
 
 
 def _safe(name: str) -> str:
