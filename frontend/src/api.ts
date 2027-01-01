@@ -143,7 +143,7 @@ export interface SectionResearch {
   segment?: string | null; region?: 'C' | 'T' | 'L' | 'S' | 'Co' | null;
   baseline?: string | null; alternative?: string | null; reasons: string[]; message: string;
   interval?: [string, string] | null; mass_within_1?: number; entropy?: number; probs?: Record<string, number>;
-  contour?: string; donor?: string; regional?: string; profile?: string;
+  contour?: string; donor?: string; regional?: string; profile?: string | Record<string, number>;
   region_weights?: Record<string, number>; local_changes?: string[];
   mass_within_1_baseline?: number;
   profile_check?: { before: string; shape: string; after: string; review: boolean };

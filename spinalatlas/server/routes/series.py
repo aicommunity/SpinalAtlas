@@ -366,10 +366,11 @@ def _collect_pools(st, project: dict, accepted_rows: list[dict], sections_by_id:
         if not cands:
             continue
         chosen = cands[0]
-        overlay = None
         if snap := row.get("source_snapshot"):
             overlay = st.sources.saved(snap)
-        if overlay is None:
+            if overlay is None:
+                continue  # не подменяем отсутствующий снимок заключения текущими источниками
+        else:
             overlay = st.sources.on_map(base_dir, [chosen], species)
         geo_path = base_dir / "contours.geojson"
         turns = 0
@@ -380,6 +381,22 @@ def _collect_pools(st, project: dict, accepted_rows: list[dict], sections_by_id:
                 turns = 0
         tbl = pool_table(neurons_csv, overlay, chosen, turns=turns, width=int(s.get("width") or 0), height=int(s.get("height") or 0))
         for src in tbl.get("sources") or []:
+            if motor := src.get("motor"):
+                out.append({
+                    "section_name": row["name"],
+                    "level": row["level"],
+                    "source_title": src["title"],
+                    "muscle_title": "Мотонейронная зона (ChAT)",
+                    "group_title": "Мотонейроны",
+                    "chance": None,
+                    "has_wide": False,
+                    "core_left": motor["left"],
+                    "core_right": motor["right"],
+                    "core_total": motor["total"],
+                    "wide_left": None,
+                    "wide_right": None,
+                    "wide_total": None,
+                })
             for p_row in src.get("pools") or []:
                 out.append({
                     "section_name": row["name"],
@@ -388,6 +405,7 @@ def _collect_pools(st, project: dict, accepted_rows: list[dict], sections_by_id:
                     "muscle_title": p_row["title"],
                     "group_title": p_row["group_title"],
                     "chance": p_row.get("chance"),
+                    "has_wide": bool(p_row.get("has_wide", True)),
                     "core_left": p_row["core_left"],
                     "core_right": p_row["core_right"],
                     "core_total": p_row["core_total"],
@@ -536,7 +554,7 @@ async def batch_figures(
                     if not res_path.is_file():
                         continue
                     m = view.read(run_dir, res_path.stat().st_mtime, s["width"], s["height"])
-                    img = turned(io.imread(st.workspace / s["image"]), m["quarter_turns"])
+                    img = turned(io.imread(st.workspace / s["image"]), m["quarter_turns"]) if photo else None
                     svg = figure.build(m, img, __version__, r["level"], width_mm, lang, crop, photo, fill, names, cells, legend, scale)
                     base_fn = f"{idx:02d}_{_safe(r['name'])}_{r['level']}"
                     fn = f"{base_fn}.svg"
@@ -546,6 +564,7 @@ async def batch_figures(
                         n += 1
                     used_files.add(fn.casefold())
                     z.writestr(fn, svg.encode("utf-8"))
+                    del img, svg
                     manifest["figures"].append({
                         "file": fn,
                         "section": r["name"],
@@ -577,8 +596,12 @@ async def batch_figures(
     )
 
 
+_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
 def _safe(name: str) -> str:
-    return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", name).strip(" .") or "проект"
+    clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", name).strip(" .")[:80].strip(" .") or "проект"
+    return f"_{clean}" if clean.upper() in _WIN_RESERVED else clean
 
 
 @router.get("/animals", dependencies=[Depends(observer)])

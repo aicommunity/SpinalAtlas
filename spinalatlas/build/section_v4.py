@@ -26,6 +26,7 @@ from ..core.paths import RESOURCES
 from ..core.segments import CAT
 
 OUT = RESOURCES / "section" / "v4.json"
+OUT_GM = RESOURCES / "section" / "v4_gm.json"
 DONORS = RESOURCES / "evidence" / "donors.npz"
 N_SEG = len(CAT)
 HOLDOUTS = (1, 3, 5)
@@ -283,9 +284,6 @@ def build(out: Path | None = OUT) -> dict:
     # Продуктовая модель использует все открытые субъекты (0, 1, 3, 5 — включая SPARC CatSpine5)
     prod_horn = _fit_horn16(h16_all, subjects, labels)
 
-    # GM-only подмодель v4 (для NeuN без внешнего контура среза): строгий nested LOAO по тем же открытым донорам
-    gm_only = _build_gm_only(data)
-
     artifact = {
         "schema": 1,
         "version": 4,
@@ -297,8 +295,25 @@ def build(out: Path | None = OUT) -> dict:
         "params": params,
         "thoracic_moe": tm,
         "horn16": {"production": prod_horn, "holdout": holdout_models},
-        "gm_only": gm_only,
         "validation": {"protocol": "nested_loao", "loao": overall, "by_holdout": by_holdout, "stress_20pct": stress},
+    }
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(artifact, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return artifact
+
+
+def build_gm(out: Path | None = OUT_GM) -> dict:
+    """Строит отдельный ресурс v4_gm.json (GM-only для NeuN), не меняя хэш миелинового v4.json."""
+    data, sha = _load_donors()
+    gm_only = _build_gm_only(data)
+    artifact = {
+        "schema": 1,
+        "version": 4,
+        "mode": "gm_only",
+        "levels": list(CAT),
+        "donors_sha256": sha,
+        "gm_only": gm_only,
     }
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -408,19 +423,22 @@ def _build_gm_only(data: dict) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Проверить совпадение сохранённого v4.json с детерминированной сборкой")
+    parser.add_argument("--check", action="store_true", help="Проверить совпадение сохранённых v4.json и v4_gm.json с детерминированной сборкой")
     parser.add_argument("--out", type=Path, default=OUT)
+    parser.add_argument("--out-gm", type=Path, default=OUT_GM)
     args = parser.parse_args()
     built = build(None if args.check else args.out)
+    built_gm = build_gm(None if args.check else args.out_gm)
     if args.check:
-        if not args.out.is_file():
-            sys.exit(f"файл не найден: {args.out}")
-        saved = json.loads(args.out.read_text(encoding="utf-8"))
-        if saved != built:
-            sys.exit("v4.json расходится с детерминированной сборкой: запустите python -m spinalatlas.build.section_v4")
-        print("OK:", args.out, "LOAO:", built["validation"]["loao"])
+        for path, expected, name in ((args.out, built, "v4.json"), (args.out_gm, built_gm, "v4_gm.json")):
+            if not path.is_file():
+                sys.exit(f"файл не найден: {path}")
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            if saved != expected:
+                sys.exit(f"{name} расходится с детерминированной сборкой: запустите python -m spinalatlas.build.section_v4")
+        print("OK:", args.out, "LOAO:", built["validation"]["loao"], "| GM-only:", built_gm["gm_only"]["validation"]["loao"])
     else:
-        print("Записано:", args.out, "LOAO:", built["validation"]["loao"], "Stress+20%:", built["validation"]["stress_20pct"])
+        print("Записано:", args.out, "и", args.out_gm, "LOAO:", built["validation"]["loao"], "GM-only:", built_gm["gm_only"]["validation"]["loao"])
 
 
 if __name__ == "__main__":

@@ -41,14 +41,16 @@ def test_gm_only_features_and_predict_gm_loao():
         h_out = v4.predict_gm(halves[:1], gm[:1], holdout=ho)
         assert h_out["probs"].sum() == pytest.approx(1.0, abs=1e-6)
 
-    # Метрики в v4.json соответствуют строгому nested LOAO
-    v4_meta = json.loads((RESOURCES / "section" / "v4.json").read_text(encoding="utf-8"))
-    gm_val = v4_meta["gm_only"]["validation"]
+    # Метрики в v4_gm.json соответствуют строгому nested LOAO, а миелиновый v4.json не содержит gm_only
+    v4_gm_meta = json.loads((RESOURCES / "section" / "v4_gm.json").read_text(encoding="utf-8"))
+    gm_val = v4_gm_meta["gm_only"]["validation"]
     assert gm_val["protocol"] == "nested_loao"
     assert gm_val["loao"]["within_1"] >= 0.60
     assert gm_val["loao"]["ci90_coverage"] >= 0.90
     assert gm_val["loao"]["thoracic_within_1"] >= 0.38
-    assert section_v4.OUT.is_file()
+    assert section_v4.OUT.is_file() and section_v4.OUT_GM.is_file()
+    v4_main = json.loads((RESOURCES / "section" / "v4.json").read_text(encoding="utf-8"))
+    assert "gm_only" not in v4_main
 
 
 def test_pipeline_neun_attaches_gm_only_v4_and_feeds_sequence(tmp_path):
@@ -87,9 +89,9 @@ def test_pipeline_neun_attaches_gm_only_v4_and_feeds_sequence(tmp_path):
     assert len(research["interval"]) == 2
     assert sum(research["profile"].values()) == pytest.approx(1.0, abs=1e-4)
 
-    # HTML-отчёт NeuN включает блок дополнительной оценки v4
+    # HTML-отчёт NeuN включает блок дополнительной оценки v4 (по серому веществу)
     html = (out_dir / "report.html").read_text(encoding="utf-8")
-    assert "Дополнительная оценка" in html and "Интервал 90 %" in html
+    assert "Дополнительная оценка (по серому веществу)" in html and "Интервал 90 %" in html
 
     # Единый декодер серии подхватывает v4-профиль NeuN (from_v4=True)
     obs = sequence.extract_observation(res, current_um_per_px=4.0, stain="neun")
@@ -97,6 +99,28 @@ def test_pipeline_neun_attaches_gm_only_v4_and_feeds_sequence(tmp_path):
     assert obs.from_v4 is True
     assert obs.gray_mm2 is not None and obs.gray_mm2 > 0
     assert obs.white_mm2 is None
+
+    # 1) Для котёнка взрослая модель v4_gm не прикрепляется
+    kit_dir = tmp_path / "run_kit"
+    kit_dir.mkdir()
+    res_kit = pipeline_neun.run({**cfg, "specimen": {"species": "кошка", "age_group": "young", "age_days": 21}}, kit_dir)["result"]
+    assert "research" not in res_kit["level"]
+
+    # 2) Для точного повтора 0.0.4 (research_version=None) v4_gm не прикрепляется
+    rep_dir = tmp_path / "run_rep"
+    rep_dir.mkdir()
+    res_rep = pipeline_neun.run({**cfg, "research_version": None}, rep_dir)["result"]
+    assert "research" not in res_rep["level"]
+
+    # 3) При отказе основной оценки (min_mass=0.999) v4_gm прикрепляется И в result.json, И в report.html
+    ref_dir = tmp_path / "run_ref"
+    ref_dir.mkdir()
+    res_ref = pipeline_neun.run({**cfg, "level": {**cfg["level"], "min_mass": 0.999}}, ref_dir)["result"]
+    assert res_ref["level"]["refused"] is True
+    assert res_ref["level"]["research"]["version"] == 4
+    assert res_ref["level"]["research"]["mode"] == "gm_only"
+    ref_html = (ref_dir / "report.html").read_text(encoding="utf-8")
+    assert "Дополнительная оценка (по серому веществу)" in ref_html and "Интервал 90 %" in ref_html
 
 
 def test_outline_drawn_kitten_cap_and_augmentations_syntax():

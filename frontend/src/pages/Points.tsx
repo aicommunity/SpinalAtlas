@@ -240,23 +240,35 @@ function ScoreCard({ score, section, canRun }: { score: Score; section: Section;
   const [cal, setCal] = useState<Calibration | null>(null);
   const [calBusy, setCalBusy] = useState(false);
   const [applyBusy, setApplyBusy] = useState(false);
+  const [appliedJob, setAppliedJob] = useState<string | null>(null);
+  const calAbort = useRef<AbortController | null>(null);
 
-  useEffect(() => { setCal(null); }, [score.job, score.total.tp, score.total.fp, score.total.fn]);
+  useEffect(() => {
+    calAbort.current?.abort();
+    calAbort.current = null;
+    setCal(null);
+    setCalBusy(false);
+    setAppliedJob(null);
+    return () => { calAbort.current?.abort(); };
+  }, [score.job, score.total.tp, score.total.fp, score.total.fn]);
 
   const runCalibrate = async () => {
+    calAbort.current?.abort();
+    const ac = new AbortController();
+    calAbort.current = ac;
     setCalBusy(true);
     try {
-      const r = await post<Calibration>(`/sections/${section.id}/calibrate`, { job: score.job });
-      setCal(r);
+      const r = await post<Calibration>(`/sections/${section.id}/calibrate`, { job: score.job }, ac.signal);
+      if (!ac.signal.aborted) setCal(r);
     } catch (e) {
-      fail(e);
+      if (!ac.signal.aborted) fail(e);
     } finally {
-      setCalBusy(false);
+      if (!ac.signal.aborted) setCalBusy(false);
     }
   };
 
   const applyCalibrated = async () => {
-    if (!cal || !cal.improved) return;
+    if (!cal || !cal.improved || applyBusy || appliedJob === cal.job) return;
     setApplyBusy(true);
     try {
       const cells: Record<string, unknown> = {
@@ -264,12 +276,10 @@ function ScoreCard({ score, section, canRun }: { score: Score; section: Section;
         min_dark: cal.best.min_dark,
         min_area: cal.best.min_area,
       };
-      if (cal.best.min_area_um2 !== undefined && section.um_per_px) {
-        cells.min_area_um2 = cal.best.min_area_um2;
-      } else {
-        delete cells.min_area_um2;
-      }
+      // Передаём точный калиброванный порог в пикселях, чтобы min_area_um2 (ограниченный 1..50000) не дал 422 на WSI
+      delete cells.min_area_um2;
       await post(`/sections/${section.id}/process`, { pipeline: 'neurons', params: {}, cells });
+      setAppliedJob(cal.job);
       ok(t('calibrate.queued'));
     } catch (e) {
       fail(e);
@@ -292,7 +302,7 @@ function ScoreCard({ score, section, canRun }: { score: Score; section: Section;
             ? t('calibrate.paramsUm', { dark: num(cal.best.min_dark, 2), area: cal.best.min_area, um: num(cal.best.min_area_um2, 1) })
             : t('calibrate.params', { dark: num(cal.best.min_dark, 2), area: cal.best.min_area })}</p>
           <p className="hint">{t('score.precision')}: {percent(cal.best.precision)}; {t('score.recall')}: {percent(cal.best.recall)}</p>
-          {canRun && <div className="actions"><Button small kind="main" disabled={applyBusy} onClick={() => void applyCalibrated()}>{t('calibrate.apply')}</Button></div>}
+          {canRun && <div className="actions"><Button small kind="main" disabled={applyBusy || appliedJob === cal.job} onClick={() => void applyCalibrated()}>{t('calibrate.apply')}</Button></div>}
         </>
         : <>
           <p>{t('calibrate.optimal', { f1: num(cal.current.f1, 3) })}</p>

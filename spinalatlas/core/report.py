@@ -71,7 +71,8 @@ def research(level: dict) -> str:
     if level.get("refused") and ver < 4:
         return ""
     name = data.get("segment")
-    title = "Дополнительная оценка" + (f" — {escape(str(name))}" if name else " недоступна")
+    base_title = "Дополнительная оценка (по серому веществу)" if data.get("mode") == "gm_only" else "Дополнительная оценка"
+    title = base_title + (f" — {escape(str(name))}" if name else " недоступна")
     message = escape(str(data.get("message", "")))
     if name:
         if level.get("refused"):

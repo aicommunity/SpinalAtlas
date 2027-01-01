@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import io
 import math
+import numbers
 import re
 import zipfile
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 from xml.sax.saxutils import escape
 
-_XML_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_XML_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _SHEET_BAD = re.compile(r"[\\/?*\[\]:]+")
 
 _CONTENT_TYPES_HEAD = (
@@ -77,13 +78,15 @@ def _col_letter(index_1based: int) -> str:
 
 def sanitize_sheet_name(name: str, used: set[str]) -> str:
     base = _SHEET_BAD.sub("_", _clean_text(name)).strip(" '") or "Лист"
-    cand = base[:31]
-    if cand.casefold() not in used:
+    if base.casefold() == "history":
+        base = f"{base}_"
+    cand = base[:31].strip(" '") or "Лист"
+    if cand.casefold() not in used and cand.casefold() != "history":
         used.add(cand.casefold())
         return cand
     for idx in range(2, 1000):
         suffix = f" ({idx})"
-        cand = base[: 31 - len(suffix)] + suffix
+        cand = (base[: 31 - len(suffix)].rstrip(" '") or "Лист") + suffix
         if cand.casefold() not in used:
             used.add(cand.casefold())
             return cand
@@ -103,9 +106,11 @@ class Sheet:
 class _SharedStrings:
     items: list[str] = field(default_factory=list)
     index: dict[str, int] = field(default_factory=dict)
+    total: int = 0
 
     def add(self, text: str) -> int:
         clean = _clean_text(text)
+        self.total += 1
         idx = self.index.get(clean)
         if idx is None:
             idx = len(self.items)
@@ -117,7 +122,7 @@ class _SharedStrings:
         n = len(self.items)
         parts = [
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            f'<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="{n}" uniqueCount="{n}">'
+            f'<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="{self.total}" uniqueCount="{n}">'
         ]
         for s in self.items:
             esc = escape(s)
@@ -131,14 +136,17 @@ def _cell_xml(ref: str, val: Any, sst: _SharedStrings, style: int = 0) -> str:
     if val is None:
         return ""
     s_attr = f' s="{style}"' if style else ""
-    if isinstance(val, bool):
-        return f'<c r="{ref}" t="b"{s_attr}><v>{1 if val else 0}</v></c>'
-    if isinstance(val, int):
-        return f'<c r="{ref}"{s_attr}><v>{val}</v></c>'
-    if isinstance(val, float):
-        if not math.isfinite(val):
+    if isinstance(val, bool) or (
+        getattr(getattr(val, "dtype", None), "kind", None) == "b" and getattr(val, "ndim", 0) == 0
+    ):
+        return f'<c r="{ref}" t="b"{s_attr}><v>{1 if bool(val) else 0}</v></c>'
+    if isinstance(val, numbers.Integral):
+        return f'<c r="{ref}"{s_attr}><v>{int(val)}</v></c>'
+    if isinstance(val, numbers.Real):
+        fv = float(val)
+        if not math.isfinite(fv):
             return ""
-        return f'<c r="{ref}"{s_attr}><v>{val:.10g}</v></c>'
+        return f'<c r="{ref}"{s_attr}><v>{fv:.10g}</v></c>'
     text = str(val)
     if text == "":
         return ""
@@ -228,7 +236,7 @@ def build_workbook(sheets: Sequence[Sheet]) -> bytes:
                 f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
                 'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
             )
-            wb_sheets.append(f'<sheet name="{escape(title)}" sheetId="{idx}" r:id="rId{idx}"/>')
+            wb_sheets.append(f'<sheet name="{escape(title, {chr(34): "&quot;"})}" sheetId="{idx}" r:id="rId{idx}"/>')
             wb_rels.append(
                 f'<Relationship Id="rId{idx}" '
                 'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '

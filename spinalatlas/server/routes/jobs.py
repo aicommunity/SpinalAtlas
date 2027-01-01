@@ -68,7 +68,7 @@ async def jobs(request: Request):
 @router.post("/jobs", status_code=201)
 async def submit(request: Request, body: Submit, user: dict = Depends(researcher)):
     if any((item.type in ("section.myelin", "section.neurons", "section.borders") and item.params.get("map_version", MAP_VERSION) != MAP_VERSION)
-           or (item.type == "section.myelin" and item.params.get("research_version", RESEARCH_VERSION) != RESEARCH_VERSION) for item in body.items):
+           or (item.type in ("section.myelin", "section.neurons") and item.params.get("research_version", RESEARCH_VERSION) != RESEARCH_VERSION) for item in body.items):
         raise HTTPException(422, "прежняя версия расчёта доступна только при повторе замороженных входов")
     return await request.app.state.queue.call("POST", "/jobs", {**body.model_dump(), "created_by": user["name"]})
 
@@ -349,7 +349,7 @@ async def drawn(request: Request, job_id: str, width_mm: float = Query(170, ge=3
         raise HTTPException(409, reason)
 
     def make() -> str:
-        img = turned(io.imread(st.workspace / s["image"]), m["quarter_turns"])
+        img = turned(io.imread(st.workspace / s["image"]), m["quarter_turns"]) if photo else None
         return figure.build(m, img, __version__, s["conclusion"]["level"] if mine else "", width_mm, lang, crop, photo, fill, names, cells, legend, scale)
     return Response(await run_in_threadpool(make), media_type="image/svg+xml", headers={"Content-Security-Policy": REPORT_CSP})
 

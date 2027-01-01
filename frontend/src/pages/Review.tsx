@@ -133,7 +133,7 @@ function SliceStage({ section, onAccepted }: { section: Row; onAccepted: () => v
       const size = turned(section);
       return <>
         <p className="verdict"><strong>{t('work.refused')}</strong> {map.reason ?? t('result.notMapped')}</p>
-        {L.research?.version === 4 && <ResearchEstimate level={L} />}
+        {!done?.stale?.length && L.research?.version === 4 && <ResearchEstimate level={L} />}
         <div className="editor editor-bare"><Canvas {...size}
           image={overviewImageUrl(section.id, size.width, size.height, map.quarter_turns, 4000)}
           tiles={{ sectionId: section.id, turns: map.quarter_turns }} /></div>
@@ -152,7 +152,7 @@ function SliceStage({ section, onAccepted }: { section: Row; onAccepted: () => v
         {acceptedHere && <span className="mark mark-done">{t('list.accepted', { level: section.conclusion!.level })}</span>}
         <Link className="btn btn-plain btn-small" to={`/jobs/${job.id}`}>{t('review.openFull')}</Link>
       </div>
-      <ResearchEstimate level={L} />
+      {!done?.stale?.length && <ResearchEstimate level={L} />}
       <ResultMapView key={job.id} job={job} map={map} section={section} shortcuts />
     </>;
   }}</Loaded>;

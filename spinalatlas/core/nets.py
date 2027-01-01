@@ -651,52 +651,59 @@ def segment_file(image: Path, out: Path, params: dict, say) -> dict:
     say(0.01, "Проверка весов")
     weights = {n: find_model(n, say) for n in ("cellpose", "stardist")}
     cp_size, sd_size, min_area = resolve_sizes(params)
-    with wsi.TiledSource(image) as src, tempfile.TemporaryDirectory(prefix="sa_nets_") as work_dir:
+    with wsi.TiledSource(image) as src, tempfile.TemporaryDirectory(prefix="sa_nets_", ignore_cleanup_errors=True) as work_dir:
         scratch = Path(work_dir)
-        model = wsi.IlluminationModel.from_source(src)
-        say(0.15, "Cellpose")
-        a = cellpose_streaming(
-            src, model, cp_size, params["cellpose_prob"], weights["cellpose"],
-            lambda f, _: say(0.15 + 0.55 * f, "Cellpose"),
-            out_dir=scratch,
-        )
-        say(0.7, "StarDist")
-        b = stardist_streaming(
-            src, model, sd_size, params["stardist_prob"], weights["stardist"],
-            lambda f, _: say(0.7 + 0.2 * f, "StarDist"),
-            out_dir=scratch,
-        )
-        say(0.92, "Объединение клеток")
-        lab, source, centers, area, dark_mean = combine_streaming(
-            a, b, src, model, params["min_dark"], params["overlap"], min_area, out_dir=scratch,
-            split_merged=bool(params.get("split_merged", False)),
-            return_dark=True,
-        )
-        del a, b
-        gc.collect()
-        if len(area) == 0:
-            raise RuntimeError("не найдено ни одной клетки: проверьте размер клетки и окраску снимка")
-        np.savez_compressed(
-            out / "cells.npz",
-            labels=lab,
-            source=source,
-            dark_mean=dark_mean.astype(np.float32),
-            dark_scale=np.float32(model.dark_scale),
-        )
-        with open(out / "cells.csv", "w", encoding="utf-8-sig", newline="") as f:
-            f.write("id,x_px,y_px,area_px,source\n")
-            f.writelines(
-                f"{i + 1},{c[0]:.1f},{c[1]:.1f},{int(s)},{('cellpose', 'stardist')[k]}\n"
-                for i, (c, s, k) in enumerate(zip(centers, area, source))
+        a = b = lab = None
+        try:
+            model = wsi.IlluminationModel.from_source(src)
+            say(0.15, "Cellpose")
+            a = cellpose_streaming(
+                src, model, cp_size, params["cellpose_prob"], weights["cellpose"],
+                lambda f, _: say(0.15 + 0.55 * f, "Cellpose"),
+                out_dir=scratch,
             )
-        _preview_streaming(src, lab, out / "cells.jpg")
-        del lab
-        gc.collect()
-        say(1.0, "Готово")
-        print(f"клеток: {len(area)}, из них добавил StarDist: {int(source.sum())}")
-        return {
-            "cells": int(len(area)),
-            "from_stardist": int(source.sum()),
-            "median_area_px": float(np.median(area)),
-            "preview": "cells.jpg",
-        }
+            say(0.7, "StarDist")
+            b = stardist_streaming(
+                src, model, sd_size, params["stardist_prob"], weights["stardist"],
+                lambda f, _: say(0.7 + 0.2 * f, "StarDist"),
+                out_dir=scratch,
+            )
+            say(0.92, "Объединение клеток")
+            lab, source, centers, area, dark_mean = combine_streaming(
+                a, b, src, model, params["min_dark"], params["overlap"], min_area, out_dir=scratch,
+                split_merged=bool(params.get("split_merged", False)),
+                return_dark=True,
+            )
+            wsi.close_memmap(a)
+            wsi.close_memmap(b)
+            a = b = None
+            gc.collect()
+            if len(area) == 0:
+                raise RuntimeError("не найдено ни одной клетки: проверьте размер клетки и окраску снимка")
+            np.savez_compressed(
+                out / "cells.npz",
+                labels=lab,
+                source=source,
+                dark_mean=dark_mean.astype(np.float32),
+                dark_scale=np.float32(model.dark_scale),
+            )
+            with open(out / "cells.csv", "w", encoding="utf-8-sig", newline="") as f:
+                f.write("id,x_px,y_px,area_px,source\n")
+                f.writelines(
+                    f"{i + 1},{c[0]:.1f},{c[1]:.1f},{int(s)},{('cellpose', 'stardist')[k]}\n"
+                    for i, (c, s, k) in enumerate(zip(centers, area, source))
+                )
+            _preview_streaming(src, lab, out / "cells.jpg")
+            say(1.0, "Готово")
+            print(f"клеток: {len(area)}, из них добавил StarDist: {int(source.sum())}")
+            return {
+                "cells": int(len(area)),
+                "from_stardist": int(source.sum()),
+                "median_area_px": float(np.median(area)),
+                "preview": "cells.jpg",
+            }
+        finally:
+            for arr in (a, b, lab):
+                wsi.close_memmap(arr)
+            a = b = lab = None
+            gc.collect()

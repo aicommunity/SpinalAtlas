@@ -179,3 +179,64 @@ def test_wsi_12k_tiled_tiff_streaming_stays_low_memory(tmp_path: Path):
 
     peak_mb = peak_bytes / (1024 * 1024)
     assert peak_mb < 300.0, f"пик ОЗУ для 12k WSI слишком велик: {peak_mb:.1f} МБ"
+
+
+def test_tiled_source_handles_non_rgb_photometric_planar_and_uint16_overview(tmp_path: Path):
+    """MINISWHITE, planar-separate RGB, RGBA и 16-bit/grayscale TIFF читаются корректно и без падений."""
+    # 1. MINISWHITE (photometric=0) — обязан безопасно отступить к плоскому чтению
+    gray = np.full((320, 320), 200, dtype=np.uint8)
+    gray[40:100, 40:100] = 30
+    p_mw = tmp_path / "miniswhite.tif"
+    tifffile.imwrite(p_mw, gray, tile=(128, 128), photometric="miniswhite")
+    with wsi.TiledSource(p_mw) as src:
+        assert src.is_tiled_tiff is False
+        ov = src.overview_bgr(max_side=160)
+        assert ov.shape == (160, 160, 3) and ov.dtype == np.uint8
+
+    # 2. Planar-separate RGB (3, H, W)
+    rgb = _make_synthetic_cells(256, 300, n_cells=10, seed=11)[..., ::-1]
+    planar = np.transpose(rgb, (2, 0, 1))
+    p_pl = tmp_path / "planar.tif"
+    tifffile.imwrite(p_pl, planar, photometric="rgb", planarconfig="separate")
+    with wsi.TiledSource(p_pl) as src:
+        assert src.shape == (256, 300)
+        roi = src.read_bgr(10, 110, 20, 140)
+        assert np.array_equal(roi, rgb[10:110, 20:140, ::-1])
+
+    # 3. 16-bit grayscale и RGBA overview_bgr всегда возвращают 3-канальный uint8 BGR
+    p_u16 = tmp_path / "gray16.tif"
+    tifffile.imwrite(p_u16, (gray.astype(np.uint16) * 257), tile=(128, 128), photometric="minisblack")
+    with wsi.TiledSource(p_u16) as src:
+        ov16 = src.overview_bgr(max_side=160)
+        assert ov16.shape == (160, 160, 3) and ov16.dtype == np.uint8
+
+    rgba = np.concatenate([rgb, np.full((*rgb.shape[:2], 1), 255, np.uint8)], axis=-1)
+    p_rgba = tmp_path / "rgba.tif"
+    tifffile.imwrite(p_rgba, rgba, tile=(128, 128), photometric="rgb")
+    with wsi.TiledSource(p_rgba) as src:
+        ov_rgba = src.overview_bgr(max_side=150)
+        assert ov_rgba.shape[2] == 3 and ov_rgba.dtype == np.uint8
+
+    # 4. Ошибка декодирования тайла (например, отсутствует imagecodecs для LZW/JPEG) → безопасный fallback
+    p_def = tmp_path / "tiled_ok.tif"
+    tifffile.imwrite(p_def, rgb, tile=(128, 128), compression="deflate", photometric="rgb")
+    orig_decode = tifffile.TiffPage.decode
+
+    def _boom(self, *a, **kw):
+        raise ValueError("requires the 'imagecodecs' package")
+
+    tifffile.TiffPage.decode = _boom
+    try:
+        with wsi.TiledSource(p_def) as src:
+            assert src.is_tiled_tiff is False
+            assert src.shape == (256, 300)
+            assert np.array_equal(src.read_bgr(0, 64, 0, 64), rgb[:64, :64, ::-1])
+    finally:
+        tifffile.TiffPage.decode = orig_decode
+
+
+def test_illumination_model_clamps_dark_scale_on_uniform_image():
+    uniform = np.full((300, 300, 3), 200, dtype=np.uint8)
+    src = wsi.TiledSource.from_array(uniform, is_rgb=False)
+    model = wsi.IlluminationModel.from_source(src)
+    assert model.dark_scale >= 0.0
