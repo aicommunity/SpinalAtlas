@@ -138,6 +138,7 @@ export interface Job {
 }
 export interface SectionResearch {
   version?: number;
+  mode?: 'full' | 'gm_only';
   status: 'review' | 'research_only' | 'refused' | 'unavailable';
   segment?: string | null; region?: 'C' | 'T' | 'L' | 'S' | 'Co' | null;
   baseline?: string | null; alternative?: string | null; reasons: string[]; message: string;

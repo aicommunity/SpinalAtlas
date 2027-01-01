@@ -265,7 +265,7 @@ export const ru = {
 
   'form.default': 'По умолчанию {v}', 'form.empty': 'не задано', 'form.number': 'Введите число', 'form.min': 'не меньше {v}', 'form.max': 'не больше {v}', 'form.more': 'больше {v}', 'form.less': 'меньше {v}', 'form.required': 'Заполните поле',
 
-  'research.v4Title': 'Вероятностная оценка v4', 'research.refusedPrimary': 'Основной метод отказался от оценки',
+  'research.v4Title': 'Вероятностная оценка v4', 'research.v4GmTitle': 'Вероятностная оценка v4 (по серому веществу)', 'research.refusedPrimary': 'Основной метод отказался от оценки',
   'research.interval': '90 % интервал', 'research.mass1': 'Вес в пределах ±1', 'research.primaryCol': 'Основная оценка', 'research.v4Col': 'Оценка v4', 'research.altCol': 'Альтернатива',
   'research.v4Weights': 'Вероятности отделов (калиброванная модель v4):',
 

@@ -11,8 +11,9 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon, mapping
 
-from . import assign, atlas, harnie, io, level, map_quality, measure, neurons, orient, regions, register, report, segment, segments
+from . import assign, atlas, harnie, io, level, map_quality, measure, morphology, neurons, orient, regions, register, report, segment, segments
 from .pipeline import _largest_poly, estimate_level, feat, mask_polygon, pick, poly_map, position_issue, read_edits, refuse, silent, species_issue, told, zoned
+from .section_research import integration as research_integration
 
 OUT = "вне серого вещества"
 
@@ -202,12 +203,16 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     age_group = (cfg.get("specimen") or {}).get("age_group") or (cfg.get("level") or {}).get("age") or ""
 
     def _neun_series_evidence(lev_dict: dict) -> dict | None:
-        if not (is_v2 and cfg.get("um_per_px") and lev_dict.get("segments")):
+        if not (is_v2 and cfg.get("um_per_px")):
             return None
         px_mm = float(cfg["um_per_px"]) / 1000.0
         g_mm2 = float(gm.area * px_mm * px_mm)
         w_mm2 = float(max(0.0, cord_px.area - gm.area) * px_mm * px_mm) if cord_px is not None else None
-        vec = [float(lev_dict["segments"].get(s, 0.0)) for s in segments.CAT]
+        r_note = lev_dict.get("research") if isinstance(lev_dict, dict) else None
+        src_prof = (r_note.get("profile") if isinstance(r_note, dict) and r_note.get("version") == 4 and isinstance(r_note.get("profile"), dict) else None) or lev_dict.get("segments")
+        if not src_prof:
+            return None
+        vec = [float(src_prof.get(s, 0.0)) for s in segments.CAT]
         tot = sum(vec)
         if tot <= 0 or g_mm2 <= 0:
             return None
@@ -235,7 +240,19 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     halves = harnie.halves(frames["left"].poly)
     at = atlas.load(atlas_dir)
     ref = {i: level.from_atlas(v) for i, v in at.items()}
-    lev = estimate_level({k: level.from_polygon(h) for k, h in halves.items()}, ref, cfg["level"], v2=is_v2)
+    half_descs = {k: level.from_polygon(h) for k, h in halves.items()}
+    lev = estimate_level(half_descs, ref, cfg["level"], v2=is_v2)
+
+    def _attach_neun_v4(result_dict: dict) -> None:
+        if not is_v2:
+            return
+        try:
+            gm_mask = morphology.gm_mask_from_polygon(frames["left"].poly)
+            h_shapes = np.stack([half_descs["left"]["shape"], half_descs["right"]["shape"]])[None]
+            research_integration.attach_neun(result_dict, cfg, h_shapes, gm_mask)
+        except (ValueError, ArithmeticError):
+            pass
+
     extra_feats = []
     if cord_px is not None:
         extra_feats.append(feat(cord_px, name="cord", origin="manual"))
@@ -243,9 +260,10 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
         extra_feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": list(manual_canal)}, "properties": {"name": "canal", "origin": "manual"}})
     if lev["refused"] and ("specimen" in cfg or map_quality.checked(cfg)):
         out_ref = refuse(cfg, out, gm, trace["origin"], "Сегмент определён неуверенно. Проверьте нейроны, контур и диапазон.", lev, tuple(extra_feats), count=len(pts))
-        if ev := _neun_series_evidence(lev):
+        _attach_neun_v4(out_ref["result"])
+        if ev := _neun_series_evidence(out_ref["result"]["level"]):
             out_ref["result"]["series_evidence"] = ev
-            io.write_json(out / "result.json", out_ref["result"])
+        io.write_json(out / "result.json", out_ref["result"])
         return out_ref
     order = [lev["ids"][i] for i in lev["p"].argsort()[::-1]]
     prob = dict(zip(lev["ids"], map(float, lev["p"])))
@@ -253,9 +271,10 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     doubts = []
     if issue := position_issue(cfg, lev, traced[0], doubts):
         out_ref = refuse(cfg, out, gm, trace["origin"], map_quality.conflict(lev["best_segment"], traced[0]), lev, tuple(extra_feats), count=len(pts), issue=issue)
-        if ev := _neun_series_evidence(lev):
+        _attach_neun_v4(out_ref["result"])
+        if ev := _neun_series_evidence(out_ref["result"]["level"]):
             out_ref["result"]["series_evidence"] = ev
-            io.write_json(out / "result.json", out_ref["result"])
+        io.write_json(out / "result.json", out_ref["result"])
         return out_ref
     weights = list(share_of.values())
     hint = orient.from_ring(ring, list(ref.values()))
@@ -314,7 +333,8 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
            "level": {"best_segment": lev["best_segment"], "mass_within_1": float(lev["mass_within_1"]), "refused": bool(lev["refused"]),
                      "by_side": lev["sides"], "segments": lev["segments"], "positions": prob, **lev["extra"]},
            "candidates": dict(zip(traced, weights)), "higher_but_not_traced": skipped, "registration": reg, **told(cfg, hint, doubts)}
-    if ev := _neun_series_evidence(lev):
+    _attach_neun_v4(res)
+    if ev := _neun_series_evidence(res["level"]):
         res["series_evidence"] = ev
     io.write_json(out / "result.json", res)
     io.write_json(out / "transforms.json", moves)

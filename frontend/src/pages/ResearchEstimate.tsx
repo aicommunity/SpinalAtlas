@@ -62,7 +62,7 @@ export function ResearchEstimate({ level }: { level: ResultMap['level'] }) {
       <details>
         <summary>
           <span className="estimate-line">
-            <strong>{t('research.v4Title')} <b>{r.segment}</b></strong>
+            <strong>{t(r.mode === 'gm_only' ? 'research.v4GmTitle' : 'research.v4Title')} <b>{r.segment}</b></strong>
             {iv && <span className="hint">{t('research.interval')}: {iv[0] === iv[1] ? iv[0] : `${iv[0]}–${iv[1]}`}</span>}
             <span>{level.refused ? t('research.refusedPrimary') : different ? t('research.differs', { level: level.best_segment }) : t('research.same')}</span>
             {review && <span className="mark mark-waiting">{t('research.review')}</span>}

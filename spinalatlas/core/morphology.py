@@ -275,3 +275,101 @@ def local_probes(pairs: np.ndarray):
             new = m.copy()
             new[:, 0] = np.where(take, value, gray) & m[:, 1]
             yield f"{area}_{sign}", new
+
+
+GM_ONLY_NAMES = (
+    "aspect", "fill", "skew", "kurt", "bridge_y", "bridge_weight",
+    "pos0", "pos1", "pos2", "pos3", "pos4",
+    "spread0", "spread1", "spread2", "spread3", "spread4",
+    "dorsal_slope", "ventral_slope", "angle_difference",
+    "q_d", "q_dm", "q_mv", "q_v",
+)
+
+
+def gm_mask_from_polygon(poly, side: int = SIDE, span: int = 120) -> np.ndarray:
+    """Растеризует выпрямленный полигон серого вещества (+y вверх -> дорсально вверх в маске [side, side])."""
+    if poly is None or poly.is_empty:
+        raise ValueError("Пустой полигон серого вещества")
+    minx, miny, maxx, maxy = poly.bounds
+    bw, bh = max(maxx - minx, 1e-6), max(maxy - miny, 1e-6)
+    sc = float(span) / max(bw, bh)
+    cx, cy = 0.5 * (minx + maxx), 0.5 * (miny + maxy)
+    mid = side // 2
+    canvas = np.zeros((side, side), dtype=np.uint8)
+    parts = list(getattr(poly, "geoms", [poly]))
+    for g in parts:
+        if g.geom_type != "Polygon":
+            continue
+        ext = np.asarray(g.exterior.coords, float)
+        pts = np.round(np.c_[mid + (ext[:, 0] - cx) * sc, mid - (ext[:, 1] - cy) * sc]).astype(np.int32)
+        cv2.fillPoly(canvas, [pts], 1)
+        for hole in g.interiors:
+            hc = np.asarray(hole.coords, float)
+            hpts = np.round(np.c_[mid + (hc[:, 0] - cx) * sc, mid - (hc[:, 1] - cy) * sc]).astype(np.int32)
+            cv2.fillPoly(canvas, [hpts], 0)
+    mask = canvas > 0
+    if int(mask.sum()) < 20:
+        raise ValueError("Вырожденная маска серого вещества")
+    return mask
+
+
+def gm_only_features(gm_masks: np.ndarray) -> np.ndarray:
+    """23 масштабно-инвариантных морфометрических признака строго по маске серого вещества (без внешнего контура).
+
+    Принимает булев массив [n, H, W] или [H, W] (дорсальная сторона сверху). Используется моделью v4_gm для NeuN.
+    """
+    arr = np.asarray(gm_masks)
+    if arr.ndim == 2:
+        arr = arr[None]
+    if arr.ndim != 3 or len(arr) == 0:
+        raise ValueError("Ожидается массив масок серого вещества [n, H, W]")
+    arr = arr > 0
+    aligned = np.empty((len(arr), SIDE, SIDE), dtype=np.float32)
+    for i, g in enumerate(arr):
+        ys, xs = np.nonzero(g)
+        if len(ys) < 20:
+            raise ValueError("Слишком маленькая маска серого вещества")
+        y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+        crop = g[y0 : y1 + 1, x0 : x1 + 1].astype(np.uint8)
+        ch, cw = crop.shape
+        sc = 120.0 / max(ch, cw, 1)
+        nh, nw = max(3, int(round(ch * sc))), max(3, int(round(cw * sc)))
+        rs = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_NEAREST) > 0
+        canvas = np.zeros((SIDE, SIDE), dtype=bool)
+        oy, ox = (SIDE - nh) // 2, (SIDE - nw) // 2
+        canvas[oy : oy + nh, ox : ox + nw] = rs
+        yy, xx = np.nonzero(canvas)
+        xc, yc = xx - xx.mean(), yy - yy.mean()
+        sx = xc.std()
+        if sx < 0.5 or yc.std() < 0.5:
+            raise ValueError("Вырожденная маска серого вещества")
+        u = xc
+        for _ in range(2):
+            wt = np.clip(u / (0.5 * sx), -1.0, 1.0)
+            th = np.clip(np.arctan2(yc @ wt, xc @ wt), -0.35, 0.35)
+            u = xc * np.cos(th) + yc * np.sin(th)
+        mat = cv2.getRotationMatrix2D((float(MID), float(MID)), float(np.rad2deg(th)), 1.0)
+        aligned[i] = cv2.warpAffine(canvas.astype(np.float32), mat, (SIDE, SIDE), flags=cv2.INTER_LINEAR)
+
+    gm_f = aligned.astype(float)
+    cols, rows = gm_f.sum(1), gm_f.sum(2)
+    x, w, _, _ = _moments_1d(cols)
+    y, h, skew, kurt = _moments_1d(rows)
+    q = quantiles_1d(rows, (0.025, 0.20, 0.40, 0.60, 0.80, 0.975))
+    qx = quantiles_1d(cols, (0.025, 0.975))
+    bridge = np.clip(0.45 - np.abs(GRID - x[:, None]) / w[:, None], 0.0, 0.30) / 0.30
+    b = np.einsum("ijk,ik->ij", gm_f, bridge)
+    by = (b @ GRID + y) / (b.sum(1) + 1.0)
+    fill = rows.sum(1) / (np.maximum(qx[:, 1] - qx[:, 0], 1.0) * np.maximum(q[:, -1] - q[:, 0], 1.0))
+    sl = _equal_area_slices(gm_f, rows)
+    sl /= np.maximum(sl.sum(2, keepdims=True), 1e-8)
+    dist = np.abs(GRID - x[:, None]) / w[:, None]
+    pos = np.einsum("ijk,ik->ij", sl, dist)
+    spread = np.sqrt(np.maximum(np.einsum("ijk,ik->ij", sl, dist * dist) - pos * pos, 0.0))
+    da = pos[:, 0] - pos[:, 2]
+    va = pos[:, 4] - pos[:, 2]
+    qdiff = np.diff(q, axis=1)[:, [0, 1, 3, 4]] / h[:, None]
+    feats = np.column_stack([w / h, fill, skew, kurt, (by - y) / h, b.sum(1) / rows.sum(1), pos, spread, da, va, da - va, qdiff])
+    if not np.isfinite(feats).all() or feats.shape != (len(arr), len(GM_ONLY_NAMES)):
+        raise ValueError("Некорректная GM-only морфометрия среза")
+    return feats
