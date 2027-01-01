@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "Если вы используете SpinalAtlas, сошлитесь на программу и на статью, из которой взят атлас."
 title: "SpinalAtlas: cat spinal cord atlas and section mapping"
 type: software
-version: 0.0.4
+version: 0.0.5
 license: MIT
 authors:
   - family-names: Bakhshiev
