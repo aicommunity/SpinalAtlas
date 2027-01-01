@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { del, get, getText, put, type Job, type Section, type XY } from '../api';
+import { del, get, getText, post, put, type Job, type Section, type XY } from '../api';
 import { Canvas, type CanvasOverlay, type Pointer } from '../Canvas';
 import { guess, readTable, toPoints, type Table } from '../cellTable';
 import { useProject, useProjectTrail } from '../here';
@@ -22,6 +22,8 @@ interface Draft { points: Point[]; areas: Area[] }
 interface Saved { points: Point[]; areas?: Area[]; revision: number; author: string }
 interface Counted { tp: number; fp: number; fn: number; precision: number; recall: number; f1: number }
 interface Score { job: string; jobs: { id: string; seq: number; cells: number | null }[]; areas: (Counted & { name: string })[]; total: Counted; missed: XY[]; extra: XY[] }
+interface CalibratePoint extends Counted { min_dark: number; min_area: number; min_area_um2?: number }
+interface Calibration { job: string; base_cells: Record<string, unknown>; current: CalibratePoint; best: CalibratePoint; gain_f1: number; improved: boolean; has_darkness: boolean; advice: string; areas_count: number; points_count: number }
 type Kind = 'points' | 'control';
 type Tool = 'sure' | 'doubt' | 'area' | 'erase';
 
@@ -223,7 +225,7 @@ function Editor({ kind, section, saved, revision: first, found, onReverted }: { 
           <label className="field"><span className="field-label">{t('points.markerSize')}: {markerRadius} px</span><input type="range" min={3} max={10} value={markerRadius} onChange={(e) => setMarkerRadius(Number(e.target.value))} /></label>
           <ImageAdjustments brightness={brightness} contrast={contrast} onBrightness={setBrightness} onContrast={setContrast} />
         </fieldset>
-        {control && !h.dirty && score.data && (got ? <ScoreCard score={got} /> : <p className="hint">{score.data as string}</p>)}
+        {control && !h.dirty && score.data && (got ? <ScoreCard score={got} section={section} canRun={edit} /> : <p className="hint">{score.data as string}</p>)}
         <Versions<Saved> section={section.id} kind={kind} current={revision} onPick={(v) => h.set(() => ({ points: v.points, areas: control ? v.areas ?? [] : [] }))} />
     </Workspace>
     {askRevert && <ConfirmDialog title={t('annotation.revert')} message={t('annotation.revertAsk')} confirmLabel={t('annotation.revert')} danger busy={busy} onCancel={() => setAskRevert(false)} onConfirm={() => void revert()} />}
@@ -232,13 +234,72 @@ function Editor({ kind, section, saved, revision: first, found, onReverted }: { 
   </Page>;
 }
 
-function ScoreCard({ score }: { score: Score }) {
+function ScoreCard({ score, section, canRun }: { score: Score; section: Section; canRun: boolean }) {
   const t = useT();
+  const { ok, fail } = useNotice();
+  const [cal, setCal] = useState<Calibration | null>(null);
+  const [calBusy, setCalBusy] = useState(false);
+  const [applyBusy, setApplyBusy] = useState(false);
+
+  useEffect(() => { setCal(null); }, [score.job, score.total.tp, score.total.fp, score.total.fn]);
+
+  const runCalibrate = async () => {
+    setCalBusy(true);
+    try {
+      const r = await post<Calibration>(`/sections/${section.id}/calibrate`, { job: score.job });
+      setCal(r);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setCalBusy(false);
+    }
+  };
+
+  const applyCalibrated = async () => {
+    if (!cal || !cal.improved) return;
+    setApplyBusy(true);
+    try {
+      const cells: Record<string, unknown> = {
+        ...cal.base_cells,
+        min_dark: cal.best.min_dark,
+        min_area: cal.best.min_area,
+      };
+      if (cal.best.min_area_um2 !== undefined && section.um_per_px) {
+        cells.min_area_um2 = cal.best.min_area_um2;
+      } else {
+        delete cells.min_area_um2;
+      }
+      await post(`/sections/${section.id}/process`, { pipeline: 'neurons', params: {}, cells });
+      ok(t('calibrate.queued'));
+    } catch (e) {
+      fail(e);
+    } finally {
+      setApplyBusy(false);
+    }
+  };
+
   return <section className="score"><h2>{t('score.title')}</h2><p className="score-f1"><strong>{num(score.total.f1, 2)}</strong> F1</p>
     <dl className="facts"><dt>{t('score.precision')}</dt><dd>{percent(score.total.precision)}</dd><dt>{t('score.recall')}</dt><dd>{percent(score.total.recall)}</dd></dl>
     <p className="hint">{t('score.about', { tp: score.total.tp, fn: score.total.fn, fp: score.total.fp })}</p>
     {score.total.tp + score.total.fn < 50 && <p className="hint">{t('score.few')}</p>}
-    {score.areas.length > 1 && <ul className="plain">{score.areas.map((a) => <li key={a.name}>{a.name}: {num(a.f1, 2)}</li>)}</ul>}</section>;
+    {score.areas.length > 1 && <ul className="plain">{score.areas.map((a) => <li key={a.name}>{a.name}: {num(a.f1, 2)}</li>)}</ul>}
+    <div className="actions"><Button small disabled={calBusy} onClick={() => void runCalibrate()}>{t(calBusy ? 'calibrate.running' : 'calibrate.run')}</Button></div>
+    {cal && <div className="note" data-testid="calibration-result">
+      {cal.improved
+        ? <>
+          <p><strong>{t('calibrate.improved', { from: num(cal.current.f1, 3), to: num(cal.best.f1, 3), gain: num(cal.gain_f1, 3) })}</strong></p>
+          <p>{cal.best.min_area_um2 !== undefined
+            ? t('calibrate.paramsUm', { dark: num(cal.best.min_dark, 2), area: cal.best.min_area, um: num(cal.best.min_area_um2, 1) })
+            : t('calibrate.params', { dark: num(cal.best.min_dark, 2), area: cal.best.min_area })}</p>
+          <p className="hint">{t('score.precision')}: {percent(cal.best.precision)}; {t('score.recall')}: {percent(cal.best.recall)}</p>
+          {canRun && <div className="actions"><Button small kind="main" disabled={applyBusy} onClick={() => void applyCalibrated()}>{t('calibrate.apply')}</Button></div>}
+        </>
+        : <>
+          <p>{t('calibrate.optimal', { f1: num(cal.current.f1, 3) })}</p>
+          {cal.advice === 'misses' && <p className="hint">{t('calibrate.missesHint', { fn: cal.current.fn, fp: cal.current.fp })}</p>}
+        </>}
+    </div>}
+  </section>;
 }
 
 /** Клетки из таблицы другой программы: выбрать столбцы и единицу, увидеть, сколько точек попало на снимок. */

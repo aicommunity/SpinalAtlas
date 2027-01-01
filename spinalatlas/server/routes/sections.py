@@ -60,6 +60,11 @@ class Conclusion(BaseModel):
     base: Optional[int] = None
 
 
+class CalibrateBody(BaseModel):
+    job: Optional[str] = None
+    tol: float = Field(15.0, gt=0, le=200)
+
+
 class Process(BaseModel):
     pipeline: Literal["myelin", "neurons", "neurons-from-cells", "neurons-from-points"]
     params: dict[str, Any] = Field(default_factory=dict)
@@ -210,6 +215,25 @@ async def scored(request: Request, sid: str, job: Optional[str] = None, tol: flo
     if j is None:
         raise HTTPException(409, "на этом срезе ещё нет законченного поиска нейронов")
     return {"job": j["id"], "jobs": [{"id": q["id"], "seq": q["seq"], "cells": (q["result"] or {}).get("cells")} for q in found], **await run_in_threadpool(st.results.score, j["id"], d, tol)}
+
+
+@router.post("/sections/{sid}/calibrate", dependencies=[Depends(observer)])
+async def calibrate(request: Request, sid: str, body: CalibrateBody = CalibrateBody()):
+    """Автокалибровка порогов (min_dark, min_area) поиска нейронов по контрольным участкам control.json."""
+    st = request.app.state
+    d = st.sections.annotation(sid, "control")
+    if not d or not d.get("areas"):
+        raise HTTPException(409, "сначала выделите участок и отметьте в нём все нейроны")
+    found = await st.queue.call("GET", "/jobs", params={"section": sid, "type": "cells.segment", "state": "done", "limit": 100})
+    s = st.sections.get(sid)
+    found = [q for q in found if st.results.matches(q["id"], s)]
+    j = next((q for q in found if not body.job or q["id"] == body.job), None)
+    if j is None:
+        raise HTTPException(409, "на этом срезе ещё нет законченного поиска нейронов")
+    raw_params = dict(j.get("params") or {})
+    base_cells = {k: v for k, v in raw_params.items() if k not in ("image", "specimen", "um_per_px")}
+    res = await run_in_threadpool(st.results.calibrate, j["id"], s, d, body.tol, raw_params)
+    return {"job": j["id"], "base_cells": base_cells, **res}
 
 
 @router.put("/sections/{sid}/conclusion")

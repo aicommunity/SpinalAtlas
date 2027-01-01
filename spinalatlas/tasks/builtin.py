@@ -190,6 +190,7 @@ class CellParams(ImageParams):
     overlap: float = Field(0.2, ge=0, le=1, title="Допустимое перекрытие с клетками Cellpose")
     min_area: int = Field(60, ge=1, title="Наименьшая площадь клетки, пиксели")
     min_area_um2: Optional[float] = Field(None, gt=1, le=50000, title="Наименьшая площадь клетки, мкм²", description="При известном масштабе пересчитывается в пиксели")
+    split_merged: bool = Field(False, title="Разделять слипшиеся клетки по StarDist", description="Заменяет слипшийся объект Cellpose на отдельные ядра StarDist. Полезно в плотных скоплениях мелких клеток; крупные мотонейроны могут дробиться")
 
 
 def run_cells(p: CellParams, ctx: Context) -> dict:
