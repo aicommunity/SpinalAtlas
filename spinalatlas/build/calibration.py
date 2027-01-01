@@ -54,10 +54,55 @@ def other_cat(config: str) -> dict:
             "source": HARNIE, "sections": len(truth)}
 
 
+def other_cat_v2() -> dict:
+    """Калибровка температуры iou_stretch для конвейера map_version=2 (segment_prior + log fuse_sides).
+
+    Воспроизводимо считается прямо по открытым сечениям Harnie (subject=1) из resources/evidence/donors.npz.
+    """
+    at = atlas.load()
+    ids = list(at)
+    idx = np.array([atlas.SEGMENTS.index(i.split("_")[0]) for i in ids])
+    prior = level.segment_prior(ids)
+    allowed = np.ones(len(ids), bool)
+    with np.load(RESOURCES / "evidence" / "donors.npz", allow_pickle=False) as d:
+        m = d["subject"] == 1
+        halves = np.unpackbits(d["halves"][m], axis=-1, count=level.W).astype(bool)
+        truth = d["label"][m].astype(int)
+    raw_d = level.distance([{"shape": h} for h in halves.reshape(-1, level.H, level.W)], [level.from_atlas(v) for v in at.values()], "iou_stretch")
+    sc = raw_d / np.median(raw_d, 1, keepdims=True)
+    min_d = raw_d.min(1)
+    grid, seg = np.geomspace(0.02, 0.4, 60), []
+    for t in grid:
+        p = np.stack([level.probabilities(v, t, prior=prior) for v in sc])
+        rows = []
+        for i in range(len(truth)):
+            fused, _ = level.fuse_sides({"left": p[2 * i], "right": p[2 * i + 1]}, allowed,
+                                        {"left": float(min_d[2 * i]), "right": float(min_d[2 * i + 1])})
+            rows.append([fused[idx == k].sum() for k in range(len(atlas.SEGMENTS))])
+        seg.append(np.asarray(rows))
+    seg = np.stack(seg)
+    near = lambda k: np.take_along_axis(np.pad(seg, ((0, 0), (0, 0), (1, 1))), k[..., None] + np.arange(3), 2).sum(2)
+    best = seg.argmax(2)
+    promised, kept = near(best), np.abs(best - truth) <= 1
+    ll = np.log(np.where(kept, promised, 1 - promised) + 1e-9)
+    own = np.take_along_axis(seg, np.broadcast_to(truth[None, :, None], (len(grid), len(truth), 1)), 2)[..., 0]
+    close = near(np.broadcast_to(truth, best.shape))
+    held = [(ll[:, truth != s].sum(1).argmax(), truth == s) for s in np.unique(truth)]
+    t = int(ll.sum(1).argmax())
+    return {"temperature": float(grid[t]), "promised_within_1": float(promised[t].mean()), "kept_within_1": float(kept[t].mean()),
+            "held_out_true_segment": [float(own[k, m_].mean()) for k, m_ in held],
+            "held_out_within_1": [float(close[k, m_].mean()) for k, m_ in held],
+            "source": HARNIE + " (map_version=2: segment_prior + log fuse_sides)", "sections": int(len(truth))}
+
+
 def main() -> None:
     io.utf8_console()
     known = json.loads(OUT.read_text(encoding="utf-8")) if OUT.exists() else {"source": REXED}
-    known["iou_shape" if sys.argv[1] == "rexed" else "iou_stretch"] = cal = {"rexed": rexed, "harnie": other_cat}[sys.argv[1]](sys.argv[2])
+    mode = sys.argv[1]
+    if mode == "harnie-v2":
+        known["iou_stretch_v2"] = cal = other_cat_v2()
+    else:
+        known["iou_shape" if mode == "rexed" else "iou_stretch"] = cal = {"rexed": rexed, "harnie": other_cat}[mode](sys.argv[2])
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(known, ensure_ascii=False, indent=1), encoding="utf-8")
     print(OUT, cal["temperature"])

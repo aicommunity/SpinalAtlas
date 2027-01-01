@@ -124,7 +124,7 @@ export interface Section extends SectionMeta {
 /** Что уже посчитано по срезу. null — очередь расчётов сейчас недоступна. */
 export interface Work { done: { id: string; type: string; result: Record<string, unknown> | null; finished_at: number; stale: Inputs['stale'] } | null; open: number; failed: { id: string; error: string } | null }
 export interface ProjectMeta {
-  name: string; animal: string; species: string; group: string; sex: '' | 'female' | 'male'; age_group: Age; age: string; protocol: string; note: string; stain: Stain; um_per_px: number | null; quarter_turns: number;
+  name: string; animal: string; species: string; group: string; sex: '' | 'female' | 'male'; age_group: Age; age_days?: number | null; age: string; protocol: string; note: string; stain: Stain; um_per_px: number | null; quarter_turns: number;
 }
 export interface Counts { sections: number; contours: number; computed: number; accepted: number; open: number; stale: number; refused: number; no_stain: number }
 export interface Project extends ProjectMeta { id: string; created_by: string; created_at: number; counts: Counts; covers: string[]; questions?: QuestionsSummary }

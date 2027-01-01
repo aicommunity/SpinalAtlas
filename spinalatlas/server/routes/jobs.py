@@ -190,6 +190,10 @@ async def _again_item(st, job_id: str, body: Again, *, check: bool = False) -> d
     p |= st.sections.inputs(s) | {"atlas": st.atlas.snapshot(), "specimen": specimen}
     if myelin:
         p["age_group"] = project_age or (body.params.get("age_group") if supported else None)
+        if supported and specimen.get("age_days") is not None:
+            p["age_days"] = int(specimen["age_days"])
+        elif not supported:
+            p.pop("age_days", None)
     item = {"type": j["type"], "title": st.sections.title(s, j["type"]), "section": s["id"]}
     if j["type"] == "section.neurons":
         if (body.source or ("points" if j["params"].get("points") else "cells")) == "points":

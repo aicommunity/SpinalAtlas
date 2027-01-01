@@ -92,11 +92,14 @@ class MyelinParams(LevelParams):
     quarter_turns: int = Field(0, **TURNS)
     age_group: Optional[Literal["adult", "young"]] = Field(None, title="Возраст животного", description="adult — взрослое, young — детёныш, у кошки примерно до полугода: "
                                                            "белого вещества у него меньше, чем в атласе взрослой кошки. Пусто — неизвестен, тогда доля серого вещества учитывается слабее")
+    age_days: Optional[int] = Field(None, ge=0, le=7300, title="Возраст, дней (P)", description="Точный постнатальный возраст (0 = P0, 14 = P14, 35 = P35). Уточняет кривую соотношения серого и белого вещества")
     contour: Optional[Literal["checked", "net", "rules"]] = Field(None, title="Чем искать контуры", description="rules — порогами яркости; checked — ими же, а нейросеть проверяет ответ и заменяет его, если бабочки не вышло; "
                                                                  "net — нейросетью, а пороги проверяют её. Пусто — checked")
 
     def level(self) -> dict:
-        return {**super().level(), "age": self.age_group or "", "validation": AGE_NOTES.get(self.age_group, LEVEL_NOTE)}
+        eff_group = self.age_group or (("adult" if self.age_days >= 180 else "young") if self.age_days is not None else "")
+        extra = {"age_days": self.age_days} if self.age_days is not None else {}
+        return {**super().level(), "age": eff_group, **extra, "validation": AGE_NOTES.get(eff_group, LEVEL_NOTE)}
 
 
 def _said(res: dict) -> dict:

@@ -263,20 +263,52 @@ def age_likelihood(query, ref: np.ndarray, log_shift: float, log_sd: float) -> n
     return np.exp(-0.5 * ((_gray_to_white(query)[:, None] - _gray_to_white(ref)[None] - log_shift) / log_sd) ** 2)
 
 
-def load_ages() -> dict[str, dict]:
+def load_ages(*, v2: bool = False) -> dict[str, dict]:
     """Для каждого возраста: насколько логарифм отношения серого к белому больше, чем в атласе взрослой кошки, и каков разброс у животных."""
+    if v2:
+        data = json.loads(resolve("pkg:calibration/level.json").read_text(encoding="utf-8"))
+        if "age_v2" in data:
+            return data["age_v2"]
     return load_calibration("age")
+
+
+def age_params(age_group: str = "", age_days: int | None = None, *, v2: bool = False) -> dict | None:
+    """Параметры сдвига log(GM/WM) и разброса для заданной возрастной группы или точного возраста в днях.
+
+    При v2=True и указанном age_days используется гладкая постнатальная кривая миелинизации:
+    log_shift(d) = shift_p0 * exp(-d / tau_days) (зануляется при d >= adult_days).
+    """
+    if v2 and age_days is not None:
+        d = max(0, int(age_days))
+        curve = load_calibration("age_curve")
+        if d >= int(curve["adult_days"]):
+            return {"log_shift": 0.0, "log_sd": float(curve["sd_adult"]), "age_days": d}
+        decay = float(np.exp(-d / float(curve["tau_days"])))
+        shift = float(curve["shift_p0"]) * decay
+        sd = float(curve["sd_adult"]) + (float(curve["sd_p0"]) - float(curve["sd_adult"])) * decay
+        return {"log_shift": round(shift, 4), "log_sd": round(sd, 4), "age_days": d}
+    if age_group:
+        return dict(load_ages(v2=v2)[age_group])
+    return None
 
 
 GROWN = 3.0  # во столько раз «взрослое» должно быть правдоподобнее, чтобы спорить с указанным «котёнком»
 
 
-def seems(shape: np.ndarray, fraction: float, ref: np.ndarray, given: str = "") -> str:
+def seems(shape: np.ndarray, fraction: float, ref: np.ndarray, given: str = "", *, age_days: int | None = None, v2: bool = False) -> str:
     """Какому возрасту больше подходит срез: при каком из них форма и доля серого вещества согласуются лучше.
 
     Поясничный срез котёнка похож на крестцовый взрослой кошки, поэтому с указанным «котёнком» программа спорит только с запасом.
+    При известном точном возрасте (age_days) в v2 сравнение ведётся против плавной кривой этого дня, без ложных срабатываний на P28–P90.
     """
-    ages = load_ages()
+    ages = load_ages(v2=v2)
+    if v2 and age_days is not None:
+        given_params = age_params(given, age_days, v2=True)
+        group = "adult" if int(age_days) >= int(load_calibration("age_curve")["adult_days"]) else "young"
+        other = "young" if group == "adult" else "adult"
+        fit_given = float(shape @ age_likelihood([fraction], ref, given_params["log_shift"], given_params["log_sd"])[0])
+        fit_other = float(shape @ age_likelihood([fraction], ref, **ages[other])[0])
+        return other if fit_other >= GROWN * fit_given else group
     fits = {a: float(shape @ age_likelihood([fraction], ref, **ages[a])[0]) for a in ages}
     if given == "young" and fits["adult"] < GROWN * fits["young"]:
         return given

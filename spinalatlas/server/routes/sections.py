@@ -280,7 +280,7 @@ def pipelines():
         return {**s, "properties": {k: v for k, v in s["properties"].items() if k not in hidden}, "required": [k for k in s.get("required", []) if k not in hidden]}
     base = ("name", "image", "specimen", "um_per_px", "level_from", "level_to", "position")
     n = form("section.neurons", (*base, "cells", "points", "gray", "atlas", "quarter_turns"))
-    return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns", "age_group")), "cells": None},
+    return [{"name": "myelin", "title": "Карта пластин по миелину", "stain": "myelin", "about": tasks.get("section.myelin").about, "params": form("section.myelin", (*base, "gray", "atlas", "quarter_turns", "age_group", "age_days")), "cells": None},
             {"name": "neurons", "title": "Нейроны по пластинам", "stain": "neun", "about": "Поиск нейронов сетями, затем сегмент, пластины и таблица нейронов. Нужен вычислитель с нейросетями",
              "params": n, "cells": form("cells.segment", ("image", "specimen", "um_per_px"))},
             {"name": "neurons-from-cells", "title": "Нейроны по пластинам, клетки уже найдены", "stain": "neun", "about": "Повторяет расчёт на готовом результате поиска нейронов", "params": n, "cells": None},
@@ -298,6 +298,11 @@ async def process(request: Request, sid: str, body: Process, user: dict = Depend
     title = lambda kind: {"type": kind, "title": st.sections.title(s, kind), **common}
     if body.pipeline == "myelin":  # возраст из проекта главнее: выбрать его для одного расчёта можно, только если в проекте он не назван
         base["age_group"] = st.results.age(s) or (base.get("age_group") if st.results.supported(s) else None)
+        proj_days = st.results.age_days(s)
+        if proj_days is not None:
+            base["age_days"] = proj_days
+        elif not st.results.supported(s):
+            base.pop("age_days", None)
         items = [{**title("section.myelin"), "params": base}]
     elif body.pipeline == "neurons":
         items = [{**title("cells.segment"), "params": {**body.cells, "image": s["image"], "um_per_px": s["um_per_px"], "specimen": base["specimen"]}},

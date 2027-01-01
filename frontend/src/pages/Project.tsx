@@ -213,9 +213,9 @@ export function ProjectPage() {
   useProject(state.data?.id, state.data?.name);
   const trail = useProjectTrail();
   return <Loaded state={state}>{(p) => {
-    const facts = ([['project.animal', p.animal], ['project.species', p.species], ['project.group', p.group], ['project.sex', p.sex && t(`project.sex.${p.sex}` as Key)], ['project.age_group', [p.age_group && t(`age.${p.age_group}` as Key), p.age].filter(Boolean).join(', ')], ['project.protocol', p.protocol],
+    const facts = ([['project.animal', p.animal], ['project.species', p.species], ['project.group', p.group], ['project.sex', p.sex && t(`project.sex.${p.sex}` as Key)], ['project.age_group', [p.age_group && t(`age.${p.age_group}` as Key), p.age_days != null ? `P${p.age_days}` : '', p.age].filter(Boolean).join(', ')], ['project.protocol', p.protocol],
       ['section.stain', p.stain && t(`stain.${p.stain}` as Key)], ['section.scale', p.um_per_px ? num(p.um_per_px, 3) : '']] as [Key, string][]).filter(([, v]) => v);
-    const meta = ({ name, animal, species, group, sex, age_group, age, protocol, note, stain, um_per_px, quarter_turns }: FullProject): ProjectMeta => ({ name, animal, species, group, sex, age_group, age, protocol, note, stain, um_per_px, quarter_turns });
+    const meta = ({ name, animal, species, group, sex, age_group, age_days, age, protocol, note, stain, um_per_px, quarter_turns }: FullProject): ProjectMeta => ({ name, animal, species, group, sex, age_group, age_days: age_days ?? null, age, protocol, note, stain, um_per_px, quarter_turns });
     const q = p.questions;
     const hasPendingQ = !!q?.has_questions && q.pending_questions > 0;
     const qPct = q && q.total_questions > 0 ? Math.round((100 * q.answered_questions) / q.total_questions) : 0;

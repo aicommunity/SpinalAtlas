@@ -17,7 +17,8 @@ from skimage.filters import threshold_multiotsu
 from . import align, atlas, level
 from .segments import BUILTIN
 
-GRAY_SHARE = (0.07, 0.72)  # доля серого вещества в срезе. В атласе от 0,10 до 0,48, на снимках встречается 0,60
+GRAY_SHARE = (0.07, 0.72)           # доля серого вещества в срезе (legacy v1)
+GRAY_SHARE_ADAPTIVE = (0.07, 0.85)  # расширенный верхний порог для новорождённых котят P0–P7 (v2)
 FAR, UNEVEN = 0.40, 0.90   # дальше от всех форм атласа или менее симметрично — не бабочка. Верные контуры: до 0,34 и от 0,94
 SOLIDITY = 0.94            # выпуклый овал без вырезов рогов (в атласе двусторонняя сплошность ≤ 0,84) — не бабочка
 CANAL = 0.75               # на какой глубине серой спайки лежит канал, если его не видно
@@ -53,19 +54,26 @@ def width(mask: np.ndarray) -> int:
     return int(mask.any(0).sum())
 
 
-def tissue(img: np.ndarray) -> np.ndarray:
-    """Срез вместе с тем, что к нему плотно прилегает. Фон берётся у краёв кадра, кроме чисто белых углов склейки."""
+def tissue(img: np.ndarray, *, adaptive: bool = False) -> np.ndarray:
+    """Срез вместе с тем, что к нему плотно прилегает. Фон берётся у краёв кадра, кроме чисто белых углов склейки (и чёрных рамок при adaptive=True)."""
     lab = _lab(img, 2)
     rim = np.ones(lab.shape[:2], bool)
     rim[18:-18, 18:-18] = False
-    blank = lab[..., 0] > 250
+    blank = (lab[..., 0] > 250) | (lab[..., 0] < 4) if adaptive else (lab[..., 0] > 250)
     rim &= ~blank
     glass = np.median(lab[rim], 0) if rim.sum() > 800 else np.array([255, 128, 128.0])
     d = np.linalg.norm((lab - glass) * [1, 2, 2], axis=2)
     d[blank] = 0
     t, _ = cv2.threshold(np.clip(d, 0, 255).astype(np.uint8), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    m = _filled(_largest(cv2.morphologyEx((d > 0.6 * t).astype(np.uint8), cv2.MORPH_CLOSE, _disk(18))))
-    return _filled(_largest(cv2.morphologyEx(m, cv2.MORPH_OPEN, _disk(38))))
+    raw = (d > 0.6 * t).astype(np.uint8)
+    if adaptive:
+        w = max(120, width(_largest(raw)))
+        r_close = max(6, min(18, int(round(0.020 * w))))
+        r_open = max(10, min(38, int(round(0.042 * w))))
+    else:
+        r_close, r_open = 18, 38
+    m = _filled(_largest(cv2.morphologyEx(raw, cv2.MORPH_CLOSE, _disk(r_close))))
+    return _filled(_largest(cv2.morphologyEx(m, cv2.MORPH_OPEN, _disk(r_open))))
 
 
 class Axis:
@@ -113,7 +121,7 @@ def no_tongue(gm: np.ndarray, wide: float) -> np.ndarray:
     return _largest(gm & (1 - cv2.warpAffine(cut, ax.inv, gm.shape[::-1], flags=cv2.INTER_NEAREST)))
 
 
-def judge(gm: np.ndarray, cord: np.ndarray, atlas_dir: str = BUILTIN) -> dict | None:
+def judge(gm: np.ndarray, cord: np.ndarray, atlas_dir: str = BUILTIN, *, metric: str = "iou_shape") -> dict | None:
     """Насколько маска похожа на бабочку. Канал при этом ставится на его обычное место по серой спайке."""
     if not gm.any() or not cord.any():
         return None
@@ -133,16 +141,17 @@ def judge(gm: np.ndarray, cord: np.ndarray, atlas_dir: str = BUILTIN) -> dict | 
         solidity = float(cv2.contourArea(c) / ha) if ha > 0 else 1.0
     else:
         solidity = 1.0
-    return {"far": float(level.distance(sides, _shapes(atlas_dir), "iou_shape").min(1).mean()), "same": ax.same, "share": float(gm.sum() / cord.sum()),
+    return {"far": float(level.distance(sides, _shapes(atlas_dir), metric).min(1).mean()), "same": ax.same, "share": float(gm.sum() / cord.sum()),
             "solidity": solidity, "axis": ax, "bridge": b, "canal": ax.back(ax.at[0], y)}
 
 
-def possible(j: dict | None) -> bool:
-    return j is not None and GRAY_SHARE[0] <= j["share"] <= GRAY_SHARE[1]
+def possible(j: dict | None, *, adaptive: bool = False) -> bool:
+    lo, hi = GRAY_SHARE_ADAPTIVE if adaptive else GRAY_SHARE
+    return j is not None and lo <= j["share"] <= hi
 
 
-def good(j: dict | None) -> bool:
-    return possible(j) and j["far"] <= FAR and j["same"] >= UNEVEN and j.get("solidity", 0.0) <= SOLIDITY
+def good(j: dict | None, *, adaptive: bool = False) -> bool:
+    return possible(j, adaptive=adaptive) and j["far"] <= FAR and j["same"] >= UNEVEN and j.get("solidity", 0.0) <= SOLIDITY
 
 
 def in_place(at, j: dict, wide: float) -> bool:
@@ -183,9 +192,16 @@ def canal(img: np.ndarray, gm: np.ndarray, j: dict, wide: float) -> tuple[float,
     return at if np.hypot(at[0] - j["canal"][0], at[1] - j["canal"][1]) < 0.08 * wide else None
 
 
-def _masks(img: np.ndarray, cord: np.ndarray):
+def _masks(img: np.ndarray, cord: np.ndarray, *, adaptive: bool = False):
     """Возможные маски серого вещества. Два размытия: мелкое бережёт край, крупное сглаживает зернистую ткань."""
-    inner = cv2.erode(cord, _disk(12)) > 0
+    if adaptive:
+        w = max(120, width(cord))
+        r_erode = max(4, min(12, int(round(0.013 * w))))
+        r_open = max(3, min(6, int(round(0.007 * w))))
+        r_close = max(4, min(9, int(round(0.010 * w))))
+    else:
+        r_erode, r_open, r_close = 12, 6, 9
+    inner = cv2.erode(cord, _disk(r_erode)) > 0
     if inner.sum() < 5000:
         return
     for sigma in (2, 5):
@@ -196,22 +212,23 @@ def _masks(img: np.ndarray, cord: np.ndarray):
         if len(np.unique(v)) > 3:
             steps += list(threshold_multiotsu(v, 3))
         for t in steps:
-            m = _largest(cv2.morphologyEx((inner & (light > t)).astype(np.uint8), cv2.MORPH_OPEN, _disk(6)))
+            m = _largest(cv2.morphologyEx((inner & (light > t)).astype(np.uint8), cv2.MORPH_OPEN, _disk(r_open)))
             if m.any():
-                yield 1 - _largest(1 - cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disk(9)))
+                yield 1 - _largest(1 - cv2.morphologyEx(m, cv2.MORPH_CLOSE, _disk(r_close)))
 
 
-def find(img: np.ndarray, cord: np.ndarray | None = None, atlas_dir: str = BUILTIN) -> dict | None:
+def find(img: np.ndarray, cord: np.ndarray | None = None, atlas_dir: str = BUILTIN, *, adaptive: bool = False) -> dict | None:
     """Лучшая из возможных масок. seen — виден ли канал на снимке; если нет, поставлено его обычное место."""
-    cord = tissue(img) if cord is None else cord
+    cord = tissue(img, adaptive=adaptive) if cord is None else cord
     if not cord.any():
         return None
     light, wide, found = _lab(img, 3)[..., 0], width(cord), []
     slope = np.hypot(cv2.Sobel(light, cv2.CV_32F, 1, 0), cv2.Sobel(light, cv2.CV_32F, 0, 1))
-    for m in _masks(img, cord):
+    metric = "iou_stretch" if adaptive else "iou_shape"
+    for m in _masks(img, cord, adaptive=adaptive):
         m = no_tongue(m, 0.1 * wide)
-        j = judge(m, cord, atlas_dir)
-        if possible(j):
+        j = judge(m, cord, atlas_dir, metric=metric)
+        if possible(j, adaptive=adaptive):
             cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
             q = max(cs, key=len)[:, 0]
             found.append((j, m, float(slope[q[:, 1], q[:, 0]].mean())))
