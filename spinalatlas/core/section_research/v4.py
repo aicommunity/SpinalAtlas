@@ -15,7 +15,7 @@ import numpy as np
 from scipy.spatial.distance import cdist
 from scipy.special import expit, logsumexp, softmax
 
-from .. import morphology
+from .. import level, morphology
 from ..paths import resolve
 from ..segments import CAT
 
@@ -189,3 +189,101 @@ def sensitivity(pairs: np.ndarray, base: np.ndarray, learned: np.ndarray, result
         if abs(cand - result_seg) > 1:
             shifted.append(name)
     return shifted
+
+
+@lru_cache(maxsize=2)
+def _donors_gm() -> tuple[np.ndarray, np.ndarray, list[dict]]:
+    """Кэш открытых половинок серого вещества из donors.npz для GM-only v4 (NeuN)."""
+    donors = resolve("pkg:evidence/donors.npz")
+    with np.load(donors, allow_pickle=False) as d:
+        subjects = d["subject"].astype(int)
+        labels = d["label"].astype(int)
+        halves = np.unpackbits(d["halves"], axis=-1, count=level.W).astype(bool)
+    refs = [{"shape": h} for h in halves[:, 0]]
+    return subjects, labels, refs
+
+
+def _balance_logw(subjects: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    keys, inv, cnt = np.unique(np.column_stack([subjects, labels]), axis=0, return_inverse=True, return_counts=True)
+    animals = np.bincount(keys[:, 1], minlength=N_SEG)
+    return -np.log(cnt[inv.ravel()]) - np.log(animals[labels])
+
+
+def predict_gm(halves: np.ndarray, gm_masks: np.ndarray, *, holdout: int | None = None) -> dict[str, np.ndarray]:
+    """GM-only вероятностная оценка v4 для NeuN (без внешнего контура среза).
+
+    halves: булев массив [n, 2, level.H, level.W] (левая и правая половинки серого вещества);
+    gm_masks: булев массив [n, H, W] (целая маска серого вещества, дорсально вверх).
+    """
+    h_arr = np.asarray(halves)
+    if h_arr.ndim == 3 and h_arr.shape == (2, level.H, level.W):
+        h_arr = h_arr[None]
+    if h_arr.ndim != 4 or h_arr.shape[1:] != (2, level.H, level.W) or len(h_arr) == 0:
+        raise ValueError("Ожидается булев массив половинок серого вещества [n, 2, 120, 120]")
+    h_arr = h_arr > 0
+    g_arr = np.asarray(gm_masks)
+    if g_arr.ndim == 2:
+        g_arr = g_arr[None]
+    if g_arr.ndim != 3 or len(g_arr) != len(h_arr):
+        raise ValueError("Ожидается массив масок серого вещества [n, H, W], совпадающий по длине с halves")
+
+    cfg = _load()
+    gm_cfg = cfg.get("gm_only")
+    if not isinstance(gm_cfg, dict):
+        raise ValueError("В модели v4.json отсутствует блок gm_only")
+    if holdout is not None:
+        key = str(holdout)
+        if key not in gm_cfg["morph23"]["holdout"]:
+            raise ValueError(f"Для животного {holdout} нет независимой GM-only модели v4")
+        mm = gm_cfg["morph23"]["holdout"][key]
+    else:
+        mm = gm_cfg["morph23"]["production"]
+
+    subjects, labels, refs = _donors_gm()
+    at_mask = subjects == 0
+    keep = np.ones(len(subjects), dtype=bool) if holdout is None else (subjects != int(holdout))
+    keep_idx = np.flatnonzero(keep)
+    at_in_keep = subjects[keep_idx] == 0
+
+    q_list = [{"shape": s} for s in h_arr.reshape(-1, level.H, level.W)]
+    ref_keep = [refs[i] for i in keep_idx]
+    d_all = level.distance(q_list, ref_keep, "iou_stretch").reshape(len(h_arr), 2, len(keep_idx))
+    da = d_all[:, :, at_in_keep]
+    med_at = np.maximum(np.median(da, axis=2, keepdims=True), 1e-8)
+
+    tau_at = float(gm_cfg["tau_atlas"])
+    tau_donor = float(gm_cfg["tau_donor"])
+    tau_morph = float(gm_cfg["tau_morph"])
+    p_at = softmax(-(da / med_at) / tau_at, axis=2).mean(axis=1) @ np.eye(N_SEG)[labels[at_mask]]
+    lw = _balance_logw(subjects[keep_idx], labels[keep_idx])
+    p_donor = softmax(lw[None, None, :] - (d_all / med_at) / tau_donor, axis=2).mean(axis=1) @ np.eye(N_SEG)[labels[keep_idx]]
+
+    f23 = morphology.gm_only_features(g_arr)
+    ll_m = _horn16_ll(f23, mm, tau=tau_morph)
+
+    w_d, w_m, temp = gm_cfg["params"]
+    w_a = max(0.20, 1.0 - w_d - w_m)
+    log_p = w_a * np.log(np.clip(p_at, 1e-6, 1.0)) + w_d * np.log(np.clip(p_donor, 1e-6, 1.0)) + w_m * ll_m
+    probs = softmax(log_p / temp, axis=1)
+
+    seg = probs.argmax(1)
+    reg_w = np.stack([probs[:, lo:hi].sum(1) for lo, hi in morphology.REG_SLICES], axis=1)
+    reg = morphology.DEPT[seg]
+    ks = np.arange(N_SEG)
+    mass1 = (probs * (np.abs(ks[None, :] - seg[:, None]) <= 1)).sum(1)
+    cdf = np.cumsum(probs, axis=1)
+    lo = (cdf < 0.05).sum(1)
+    hi = np.minimum((cdf < 0.95).sum(1), N_SEG - 1)
+    interval = np.column_stack([lo, hi])
+    ent = -(reg_w * np.log(np.clip(reg_w, 1e-12, 1.0))).sum(1) / np.log(N_REG)
+    alt = _alternative(probs, seg)
+    return {
+        "probs": probs,
+        "region_weights": reg_w,
+        "segment": seg,
+        "region": reg,
+        "mass_within_1": mass1,
+        "interval": interval,
+        "entropy": ent,
+        "alternative": alt,
+    }
