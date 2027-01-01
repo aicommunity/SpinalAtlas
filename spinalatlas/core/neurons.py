@@ -242,11 +242,24 @@ def score(rows: list[dict]) -> dict:
     return {"precision": tp / max(tp + fp, 1), "recall": tp / max(tp + fn, 1), "f1": 2 * tp / max(2 * tp + fp + fn, 1), "n": tp + fn}
 
 
-def combine(main: np.ndarray, extra: np.ndarray, dark: np.ndarray, scale: float, min_dark: float, overlap: float) -> tuple[np.ndarray, np.ndarray]:
+def combine(
+    main: np.ndarray,
+    extra: np.ndarray,
+    dark: np.ndarray,
+    scale: float,
+    min_dark: float,
+    overlap: float,
+    *,
+    split_merged: bool = False,
+    split_cover: float = 0.5,
+    split_min_coverage: float = 0.45,
+) -> tuple[np.ndarray, np.ndarray]:
     """Маски main, дополненные объектами extra там, где main ничего не нашёл. Возвращает маски и источник (0 — main, 1 — extra).
 
     min_dark — отсев светлых объектов (доля контраста снимка): сеть иногда обводит просвет между клетками.
     overlap — объект extra добавляется, если main занимает меньше этой доли его площади.
+    split_merged — если True, слипшийся объект main заменяется на >= 2 объекта extra, когда каждый из них
+    лежит внутри main >= split_cover своей площади, а суммарно они покрывают >= split_min_coverage площади main.
     """
     def keep_dark(lab):
         n = np.bincount(lab.ravel())
@@ -256,10 +269,36 @@ def combine(main: np.ndarray, extra: np.ndarray, dark: np.ndarray, scale: float,
         return np.where(ok[lab], lab, 0)
 
     main, extra = keep_dark(main), keep_dark(extra)
-    n = np.bincount(extra.ravel())
-    taken = np.bincount(extra.ravel(), (main > 0).ravel()) / np.maximum(n, 1)
+    max_a, max_b = int(main.max()), int(extra.max())
+    n_b = np.bincount(extra.ravel(), minlength=max_b + 1)
+    taken = np.bincount(extra.ravel(), (main > 0).ravel(), minlength=max_b + 1) / np.maximum(n_b, 1)
     add = taken < overlap
     add[0] = False
+
+    if split_merged and max_a > 0 and max_b > 0:
+        n_a = np.bincount(main.ravel(), minlength=max_a + 1)
+        both = (main > 0) & (extra > 0)
+        if both.any():
+            stride = max_a + 1
+            keys = extra[both].astype(np.int64) * stride + main[both].astype(np.int64)
+            uniq, counts = np.unique(keys, return_counts=True)
+            b_ids = uniq // stride
+            a_ids = uniq % stride
+            by_a: dict[int, list[tuple[int, int]]] = {}
+            for bid, aid, cnt in zip(b_ids.tolist(), a_ids.tolist(), counts.tolist()):
+                if n_b[bid] > 0 and cnt / n_b[bid] >= split_cover:
+                    by_a.setdefault(aid, []).append((bid, cnt))
+            split_a = np.zeros(max_a + 1, dtype=bool)
+            for aid, members in by_a.items():
+                if len(members) >= 2 and n_a[aid] > 0:
+                    cov = sum(cnt for _, cnt in members) / n_a[aid]
+                    if cov >= split_min_coverage:
+                        split_a[aid] = True
+                        for bid, _ in members:
+                            add[bid] = True
+            if split_a.any():
+                main = np.where(split_a[main], 0, main)
+
     new = add[extra] & (main == 0)
     top = int(main.max())
     out = np.where(new, extra + top, main)
@@ -268,3 +307,177 @@ def combine(main: np.ndarray, extra: np.ndarray, dark: np.ndarray, scale: float,
     lut = np.zeros(int(out.max()) + 1, np.int32)
     lut[ids] = np.arange(1, len(ids) + 1)
     return lut[out], (ids > top).astype(int)
+
+
+def _cell_rel_darkness_from_image(
+    lab: np.ndarray,
+    ids: np.ndarray,
+    areas: list[dict],
+    image_path,
+    tol: float,
+) -> np.ndarray | None:
+    """Резервный расчёт относительной темноты клеток в контрольных участках для старых cells.npz без dark_mean."""
+    from . import wsi
+
+    if not len(ids) or not areas:
+        return None
+    h, w = lab.shape[:2]
+    max_id = int(ids.max())
+    cnt = np.zeros(max_id + 1, dtype=np.int64)
+    s_dark = np.zeros(max_id + 1, dtype=np.float64)
+    pad = max(int(np.ceil(tol)) + 64, 96)
+    with wsi.TiledSource(image_path) as src:
+        model = wsi.IlluminationModel.from_source(src)
+        scale = max(float(model.dark_scale), 1e-6)
+        boxes = []
+        for a in areas:
+            x0 = max(0, int(np.floor(a["x"])) - pad)
+            y0 = max(0, int(np.floor(a["y"])) - pad)
+            x1 = min(w, int(np.ceil(a["x"] + a["width"])) + pad)
+            y1 = min(h, int(np.ceil(a["y"] + a["height"])) + pad)
+            if x1 > x0 and y1 > y0:
+                boxes.append((y0, y1, x0, x1))
+        seen = np.zeros(max_id + 1, dtype=bool)
+        for y0, y1, x0, x1 in boxes:
+            sub_lab = lab[y0:y1, x0:x1]
+            if not sub_lab.any():
+                continue
+            dark_patch = model.darkness_tile(src.read_bgr(y0, y1, x0, x1), y0, y1, x0, x1)
+            flat_lab = sub_lab.ravel()
+            mask = (flat_lab > 0) & (flat_lab <= max_id) & (~seen[np.minimum(flat_lab, max_id)])
+            if not mask.any():
+                continue
+            fl = flat_lab[mask]
+            fd = dark_patch.ravel()[mask]
+            cnt += np.bincount(fl, minlength=max_id + 1)
+            s_dark += np.bincount(fl, weights=fd, minlength=max_id + 1)
+            seen[np.unique(fl)] = True
+    out = np.zeros(len(ids), dtype=np.float64)
+    has = cnt[ids] > 0
+    out[has] = (s_dark[ids[has]] / cnt[ids[has]]) / scale
+    return out
+
+
+def calibrate_thresholds(
+    lab: np.ndarray,
+    control: dict,
+    *,
+    dark_mean: np.ndarray | None = None,
+    dark_scale: float | None = None,
+    image_path=None,
+    tol: float = 15.0,
+    current_min_dark: float = 0.0,
+    current_min_area: int = 60,
+    um_per_px: float | None = None,
+) -> dict:
+    """Подбирает пороги (min_dark, min_area) по размеченным контрольным участкам control.json.
+
+    Работает без повторного прогона нейросетей (< 0,3 с), оценивая отсев слабых/мелких ложных
+    срабатываний на уже найденных клетках. При current_min_dark/current_min_area базовый балл
+    точно совпадает с by_areas() на полном наборе клеток.
+    """
+    areas = control.get("areas") or []
+    marked = control.get("points") or []
+    if not areas:
+        raise ValueError("нет размеченных контрольных участков")
+
+    xy, area_px, ids = labeled_centers(lab)
+    cur_md = float(max(0.0, current_min_dark))
+    cur_ma = int(max(1, current_min_area))
+
+    # Берём только клетки в окрестности контрольных участков — на больших панорамах ускоряет перебор на порядок
+    if len(xy):
+        near = np.zeros(len(xy), dtype=bool)
+        for a in areas:
+            near |= (
+                (xy[:, 0] >= a["x"] - tol)
+                & (xy[:, 0] < a["x"] + a["width"] + tol)
+                & (xy[:, 1] >= a["y"] - tol)
+                & (xy[:, 1] < a["y"] + a["height"] + tol)
+            )
+        xy = xy[near]
+        area_px = area_px[near]
+        ids = ids[near]
+
+    base_res = by_areas(xy, marked, areas, tol, labels=lab, ids=ids)
+    base_tot = base_res["total"]
+    current = {
+        "min_dark": round(cur_md, 4),
+        "min_area": cur_ma,
+        **({"min_area_um2": round(cur_ma * um_per_px * um_per_px, 1)} if um_per_px and um_per_px > 0 else {}),
+        **base_tot,
+    }
+
+    rel_dark: np.ndarray | None = None
+    if dark_mean is not None and dark_scale is not None and float(dark_scale) > 1e-6 and len(ids):
+        dm = np.asarray(dark_mean, dtype=np.float64)
+        idx = ids - 1
+        valid_idx = (idx >= 0) & (idx < len(dm))
+        if valid_idx.all():
+            rel_dark = dm[idx] / float(dark_scale)
+    if rel_dark is None and image_path is not None and len(ids):
+        rel_dark = _cell_rel_darkness_from_image(lab, ids, areas, image_path, tol)
+
+    has_darkness = rel_dark is not None
+    raw_dark = [cur_md, 0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6]
+    dark_grid = sorted({round(v, 4) for v in raw_dark if v >= cur_md - 1e-9}) if has_darkness else [round(cur_md, 4)]
+
+    raw_area = [cur_ma, 40, 60, 80, 100, 120, 160, 200, 260, 350, 500, 700]
+    area_grid = sorted({int(v) for v in raw_area if v >= cur_ma})
+
+    candidates = []
+    for md in dark_grid:
+        if has_darkness and md > cur_md + 1e-9:
+            mask_d = rel_dark >= md
+        else:
+            mask_d = np.ones(len(xy), dtype=bool)
+        for ma in area_grid:
+            if ma > cur_ma:
+                mask = mask_d & (area_px >= ma)
+            else:
+                mask = mask_d
+            if md <= cur_md + 1e-9 and ma <= cur_ma:
+                tot = base_tot
+            else:
+                tot = by_areas(xy[mask], marked, areas, tol, labels=lab, ids=ids[mask])["total"]
+            cand = {
+                "min_dark": md,
+                "min_area": ma,
+                **({"min_area_um2": round(ma * um_per_px * um_per_px, 1)} if um_per_px and um_per_px > 0 else {}),
+                **tot,
+            }
+            candidates.append(cand)
+
+    # При равном F1 предпочитаем выше recall и ближе к текущим параметрам (не завышаем порог зря)
+    def rank_key(c: dict) -> tuple:
+        return (
+            round(c["f1"], 6),
+            round(c["recall"], 6),
+            -abs(c["min_dark"] - cur_md),
+            -abs(c["min_area"] - cur_ma),
+        )
+
+    candidates.sort(key=rank_key, reverse=True)
+    best = candidates[0] if candidates else current
+    gain_f1 = round(float(best["f1"] - current["f1"]), 4)
+    improved = gain_f1 > 1e-4 and (best["min_dark"] != current["min_dark"] or best["min_area"] != current["min_area"])
+    if not improved:
+        best = current
+        gain_f1 = 0.0
+
+    # Короткий диагностический совет, если преобладают пропуски (пороги отсева их не вернут)
+    advice = ""
+    if not improved and base_tot["fn"] > base_tot["fp"] and base_tot["fn"] >= 3:
+        advice = "misses"
+
+    return {
+        "current": current,
+        "best": best,
+        "gain_f1": gain_f1,
+        "improved": improved,
+        "has_darkness": has_darkness,
+        "advice": advice,
+        "areas_count": len(areas),
+        "points_count": int(base_tot["n"]),
+        "candidates": candidates[:5],
+    }

@@ -490,10 +490,16 @@ def combine_streaming(
     overlap: float,
     min_area: int,
     out_dir: Path | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    *,
+    split_merged: bool = False,
+    split_cover: float = 0.5,
+    split_min_coverage: float = 0.45,
+    return_dark: bool = False,
+):
     """Потоковое объединение масок Cellpose и StarDist полосами по 1024 строки (без полного float32 dark).
 
-    Возвращает (labels, source, centers_xy, areas).
+    Возвращает (labels, source, centers_xy, areas) или при return_dark=True
+    (labels, source, centers_xy, areas, dark_mean).
     """
     h, w = src.shape
     max_a = _max_label_streaming(main)
@@ -517,14 +523,18 @@ def combine_streaming(
             cnt_b += np.bincount(bb, minlength=max_b + 1)
             sum_dark_b += np.bincount(bb, weights=dark, minlength=max_b + 1)
 
+    mean_dark_a = sum_dark_a / np.maximum(cnt_a, 1)
+    mean_dark_b = sum_dark_b / np.maximum(cnt_b, 1)
     thresh = float(min_dark) * model.dark_scale
-    keep_a = (cnt_a >= min_area) & ((sum_dark_a / np.maximum(cnt_a, 1)) >= thresh)
+    keep_a = (cnt_a >= min_area) & (mean_dark_a >= thresh)
     keep_a[0] = False
-    keep_b = (cnt_b >= min_area) & ((sum_dark_b / np.maximum(cnt_b, 1)) >= thresh)
+    keep_b = (cnt_b >= min_area) & (mean_dark_b >= thresh)
     keep_b[0] = False
 
-    # Проход 2: перекрытие выживших клеток extra с выжившими клетками main
+    # Проход 2: перекрытие выживших клеток extra с выжившими клетками main (и пары (b, a) при split_merged)
     overlap_b = np.zeros(max_b + 1, dtype=np.int64)
+    pair_counts: dict[int, int] = {}
+    stride = max_a + 1
     if keep_b.any() and keep_a.any():
         for y0 in range(0, h, 1024):
             y1 = min(h, y0 + 1024)
@@ -533,9 +543,31 @@ def combine_streaming(
             in_a = keep_a[ba]
             if in_a.any():
                 overlap_b += np.bincount(bb[in_a], minlength=max_b + 1)
+                if split_merged:
+                    both = in_a & keep_b[bb]
+                    if both.any():
+                        keys = bb[both].astype(np.int64) * stride + ba[both].astype(np.int64)
+                        uniq, cnts = np.unique(keys, return_counts=True)
+                        for k_val, c_val in zip(uniq.tolist(), cnts.tolist()):
+                            pair_counts[k_val] = pair_counts.get(k_val, 0) + c_val
 
     add_b = keep_b & ((overlap_b / np.maximum(cnt_b, 1)) < overlap)
     add_b[0] = False
+
+    if split_merged and pair_counts:
+        by_a: dict[int, list[tuple[int, int]]] = {}
+        for k_val, c_val in pair_counts.items():
+            bid = k_val // stride
+            aid = k_val % stride
+            if cnt_b[bid] > 0 and c_val / cnt_b[bid] >= split_cover:
+                by_a.setdefault(aid, []).append((bid, c_val))
+        for aid, members in by_a.items():
+            if len(members) >= 2 and cnt_a[aid] > 0:
+                cov = sum(c_val for _, c_val in members) / cnt_a[aid]
+                if cov >= split_min_coverage:
+                    keep_a[aid] = False
+                    for bid, _ in members:
+                        add_b[bid] = True
 
     # Финальная таблица перенумерации и сразу потоковый расчёт центров и площадей
     lut_a = np.zeros(max_a + 1, dtype=np.int32)
@@ -549,6 +581,12 @@ def combine_streaming(
         lut_b[add_b] = np.arange(n_a + 1, n_a + n_b + 1, dtype=np.int32)
 
     total_est = n_a + n_b
+    est_dark = np.zeros(total_est + 1, dtype=np.float32)
+    if n_a:
+        est_dark[1:n_a + 1] = mean_dark_a[keep_a].astype(np.float32)
+    if n_b:
+        est_dark[n_a + 1:total_est + 1] = mean_dark_b[add_b].astype(np.float32)
+
     out_dtype = np.uint16 if total_est < 65535 else np.int32
     raw_out = wsi.alloc_labels(h, w, out_dir, "combined.dat", dtype=out_dtype)
 
@@ -586,6 +624,8 @@ def combine_streaming(
     areas = out_cnt[kept_idx]
     centers = np.c_[out_sx[kept_idx] / np.maximum(areas, 1), out_sy[kept_idx] / np.maximum(areas, 1)] if len(kept_idx) else np.zeros((0, 2), float)
     source = (kept_idx > n_a).astype(int)
+    if return_dark:
+        return raw_out, source, centers, areas, est_dark[kept_idx]
     return raw_out, source, centers, areas
 
 
@@ -627,14 +667,22 @@ def segment_file(image: Path, out: Path, params: dict, say) -> dict:
             out_dir=scratch,
         )
         say(0.92, "Объединение клеток")
-        lab, source, centers, area = combine_streaming(
+        lab, source, centers, area, dark_mean = combine_streaming(
             a, b, src, model, params["min_dark"], params["overlap"], min_area, out_dir=scratch,
+            split_merged=bool(params.get("split_merged", False)),
+            return_dark=True,
         )
         del a, b
         gc.collect()
         if len(area) == 0:
             raise RuntimeError("не найдено ни одной клетки: проверьте размер клетки и окраску снимка")
-        np.savez_compressed(out / "cells.npz", labels=lab, source=source)
+        np.savez_compressed(
+            out / "cells.npz",
+            labels=lab,
+            source=source,
+            dark_mean=dark_mean.astype(np.float32),
+            dark_scale=np.float32(model.dark_scale),
+        )
         with open(out / "cells.csv", "w", encoding="utf-8-sig", newline="") as f:
             f.write("id,x_px,y_px,area_px,source\n")
             f.writelines(

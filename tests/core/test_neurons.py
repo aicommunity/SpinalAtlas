@@ -52,6 +52,106 @@ def test_one_blob_on_two_cells_is_one_hit_and_one_miss():
     assert neurons.match(lab, np.array([(20, 30), (70, 30)]), np.array([True, True])) == {"tp": 1, "fp": 0, "fn": 1}
 
 
+def test_combine_split_merged_separates_touching_and_protects_giant_motoneuron():
+    from spinalatlas.core import nets, wsi
+
+    h, w = 220, 260
+    img = np.full((h, w, 3), 210, np.uint8)
+    main = np.zeros((h, w), np.int32)
+    extra = np.zeros((h, w), np.int32)
+
+    # 1. Две слипшиеся клетки: Cellpose выдал один контур (id=1), StarDist — два ядра (id=1, 2), покрывающие > 60%
+    cv2.rectangle(main, (20, 30), (80, 70), 1, -1)
+    cv2.rectangle(extra, (22, 32), (48, 68), 1, -1)
+    cv2.rectangle(extra, (52, 32), (78, 68), 2, -1)
+    cv2.rectangle(img, (20, 30), (80, 70), (50, 50, 50), -1)
+
+    # 2. Крупный мультиполярный мотонейрон (id=2, 100x80 = 8000 px): два мелких осколка StarDist (< 20% площади)
+    cv2.rectangle(main, (120, 30), (220, 110), 2, -1)
+    cv2.rectangle(extra, (130, 40), (150, 60), 3, -1)
+    cv2.rectangle(extra, (180, 80), (200, 100), 4, -1)
+    cv2.rectangle(img, (120, 30), (220, 110), (45, 45, 45), -1)
+
+    # 3. Независимая клетка только у StarDist (id=5)
+    cv2.rectangle(extra, (30, 140), (60, 170), 5, -1)
+    cv2.rectangle(img, (30, 140), (60, 170), (60, 60, 60), -1)
+
+    dark = np.where((main > 0) | (extra > 0), 100.0, 0.0).astype(np.float32)
+
+    # По умолчанию split_merged=False: 2 объекта Cellpose + 1 StarDist = 3
+    lab_off, src_off = neurons.combine(main, extra, dark, scale=100.0, min_dark=0.1, overlap=0.2, split_merged=False)
+    assert int(lab_off.max()) == 3
+    assert src_off.tolist() == [0, 0, 1]
+
+    # При split_merged=True: слипшаяся пара разделена на 2 StarDist, крупный мотонейрон сохранён целиком -> 4 клетки
+    lab_on, src_on = neurons.combine(main, extra, dark, scale=100.0, min_dark=0.1, overlap=0.2, split_merged=True)
+    assert int(lab_on.max()) == 4
+    assert src_on.tolist() == [0, 1, 1, 1]
+    assert int((lab_on[30:111, 120:221] > 0).sum()) == int((main == 2).sum())  # мотонейрон не раздроблен
+
+    # Потоковый combine_streaming даёт идентичный результат и возвращает dark_mean
+    src_obj = wsi.TiledSource.from_array(img, is_rgb=False)
+    model = wsi.IlluminationModel.from_source(src_obj)
+    lab_st, src_st, centers_st, areas_st, dark_mean = nets.combine_streaming(
+        main, extra, src_obj, model, min_dark=0.1, overlap=0.2, min_area=50, split_merged=True, return_dark=True,
+    )
+    assert int(lab_st.max()) == 4
+    assert src_st.tolist() == [0, 1, 1, 1]
+    assert len(centers_st) == 4 and len(areas_st) == 4 and len(dark_mean) == 4
+    assert np.all(dark_mean > 0)
+
+
+def test_calibrate_thresholds_improves_f1_with_dark_and_area(tmp_path):
+    from spinalatlas.core import io
+
+    h, w = 240, 260
+    img = np.full((h, w, 3), 220, np.uint8)
+    lab = np.zeros((h, w), np.int32)
+
+    # 3 настоящих тёмных крупных нейрона (площадь ~314 px, темнота ~160)
+    true_pts = [(50, 60), (120, 60), (190, 60)]
+    for idx, (cx, cy) in enumerate(true_pts, start=1):
+        cv2.circle(lab, (cx, cy), 10, idx, -1)
+        cv2.circle(img, (cx, cy), 10, (55, 55, 55), -1)
+
+    # 2 ложных светлых крупных пятна (площадь ~314 px, темнота ~10)
+    for idx, (cx, cy) in enumerate([(60, 150), (130, 150)], start=4):
+        cv2.circle(lab, (cx, cy), 10, idx, -1)
+        cv2.circle(img, (cx, cy), 10, (208, 208, 208), -1)
+
+    # 1 ложная мелкая тёмная точка (площадь ~50 px, темнота ~160)
+    cv2.circle(lab, (200, 150), 4, 6, -1)
+    cv2.circle(img, (200, 150), 4, (55, 55, 55), -1)
+
+    control = {
+        "areas": [{"name": "У1", "x": 10, "y": 10, "width": 230, "height": 200}],
+        "points": [{"x": x, "y": y, "sure": True} for x, y in true_pts],
+    }
+
+    # Быстрый путь с готовыми dark_mean/dark_scale
+    dark_mean = np.array([160.0, 160.0, 160.0, 10.0, 10.0, 160.0], dtype=np.float32)
+    res_fast = neurons.calibrate_thresholds(
+        lab, control, dark_mean=dark_mean, dark_scale=160.0, current_min_dark=0.0, current_min_area=40, um_per_px=2.0,
+    )
+    assert res_fast["has_darkness"] is True
+    assert res_fast["improved"] is True
+    assert res_fast["current"]["tp"] == 3 and res_fast["current"]["fp"] == 3
+    assert res_fast["best"]["tp"] == 3 and res_fast["best"]["fp"] == 0 and res_fast["best"]["f1"] == 1.0
+    assert res_fast["best"]["min_dark"] >= 0.1
+    assert res_fast["best"]["min_area"] >= 60
+    assert "min_area_um2" in res_fast["best"]
+
+    # Резервный путь для старых cells.npz (без dark_mean, по исходному снимку)
+    img_path = tmp_path / "neun.png"
+    io.imwrite(img_path, img)
+    res_fb = neurons.calibrate_thresholds(
+        lab, control, image_path=img_path, current_min_dark=0.0, current_min_area=40,
+    )
+    assert res_fb["has_darkness"] is True
+    assert res_fb["improved"] is True
+    assert res_fb["best"]["f1"] == 1.0 and res_fb["best"]["fp"] == 0
+
+
 def test_label_editor_changes_only_its_tile(tmp_path):
     import pytest
     pytest.importorskip("napari")
