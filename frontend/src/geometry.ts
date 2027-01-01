@@ -168,12 +168,27 @@ export function spliceClosedContour(ring: XY[], stroke: XY[], maxSnapDist: numbe
   return clean.length >= 3 ? clean : null;
 }
 
+/** Похож ли свободный штрих на замкнутую обводку целиком (с замыканием в начале или небольшим перехлёстом на стыке). */
+export function isClosedFreehand(raw: XY[], closeDist: number): boolean {
+  if (raw.length < 4) return false;
+  if (dist(raw[0], raw[raw.length - 1]) <= closeDist) return true;
+  const headEnd = Math.max(2, Math.floor(raw.length * 0.3));
+  const tailStart = Math.min(raw.length - 2, Math.ceil(raw.length * 0.7));
+  if (nearest(raw.slice(0, headEnd), raw[raw.length - 1]).d <= closeDist) return true;
+  for (let i = 0; i < headEnd - 1; i++) {
+    for (let j = tailStart; j < raw.length - 1; j++) {
+      if (segCross(raw[i], raw[i + 1], raw[j], raw[j + 1])) return true;
+    }
+  }
+  return false;
+}
+
 /** Дописывает свободный штрих к незамкнутому контуру по частям и автоматически замыкает его при возврате к началу. */
 export function appendOpenStroke(existing: XY[], stroke: XY[], snapDist: number): { ring: XY[]; closed: boolean } {
   const clean = dedupeOpen(stroke);
   if (!clean.length) return { ring: existing.slice(), closed: false };
   if (!existing.length) {
-    if (clean.length >= 3 && dist(clean[0], clean[clean.length - 1]) <= snapDist && strokeLength(clean) > snapDist * 2.5) {
+    if (clean.length >= 3 && isClosedFreehand(clean, snapDist) && strokeLength(clean) > snapDist * 2.5) {
       const closedRing = trimClosingLoop(clean);
       if (closedRing.length >= 3) return { ring: closedRing, closed: true };
     }

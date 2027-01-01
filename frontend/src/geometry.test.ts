@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { XY } from './api';
-import { appendOpenStroke, fit, inside, isClosed, moveVertex, nearest, polygonArea, selfCrossing, simplify, spliceClosedContour, strokeLength, trimClosingLoop, zoomAt } from './geometry';
+import { appendOpenStroke, fit, inside, isClosed, isClosedFreehand, moveVertex, nearest, polygonArea, selfCrossing, simplify, spliceClosedContour, strokeLength, trimClosingLoop, zoomAt } from './geometry';
 
 const square: XY[] = [[0, 0], [10, 0], [10, 10], [0, 10]];
 describe('geometry', () => {
@@ -80,5 +80,20 @@ describe('geometry', () => {
     expect(s3.closed).toBe(true);
     expect(selfCrossing(s3.ring)).toBe(false);
     expect(polygonArea(s3.ring)).toBeGreaterThan(8500);
+  });
+
+  it('распознаёт замкнутую обводку карандашом с небольшим перехлёстом на стыке и отвергает открытый штрих', () => {
+    const overshoot: XY[] = Array.from({ length: 36 }, (_, i) => {
+      const a = (2.08 * Math.PI * i) / 35;
+      return [200 + 110 * Math.cos(a), 150 + 80 * Math.sin(a)];
+    });
+    expect(isClosedFreehand(overshoot, 18)).toBe(true);
+    const cleaned = trimClosingLoop(simplify(overshoot, 2.2, true));
+    expect(cleaned.length).toBeGreaterThanOrEqual(6);
+    expect(selfCrossing(cleaned)).toBe(false);
+
+    // Обычная незамкнутая дуга не должна приниматься за замкнутый контур
+    const openArc: XY[] = Array.from({ length: 16 }, (_, i) => [50 + i * 10, 50 + Math.sin(i / 4) * 20]);
+    expect(isClosedFreehand(openArc, 18)).toBe(false);
   });
 });

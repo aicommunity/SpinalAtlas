@@ -150,8 +150,15 @@ try {
             } else {
                 $m = Get-Json "$jobUrl/map"
                 Check ($m.level.best_segment -eq $first.result.level) "прежняя карта открывается, уровень $($m.level.best_segment)"
-                $r = Done $a.url (Post "$jobUrl/repeat" @{}).id
-                Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.numbers) 'точный повтор прежнего расчёта дал те же числа'
+                $oldInputs = Get-Json "$jobUrl/inputs"
+                $resChanged = @($oldInputs.stale | Where-Object { $_.what -eq 'resources' }).Count -gt 0
+                if ($resChanged) {
+                    Confirm-Unverified "$jobUrl/repeat" 'POST'
+                    Write-Output '  + при обновлении встроенных ресурсов повтор прежней версии корректно отклонён (HTTP 409)'
+                } else {
+                    $r = Done $a.url (Post "$jobUrl/repeat" @{}).id
+                    Check ((Get-Json "$($a.url)/jobs/$($r.id)/inputs").repeat.numbers) 'точный повтор прежнего расчёта дал те же числа'
+                }
                 $again = Done $a.url (Post "$jobUrl/again" @{}).id
             }
         }

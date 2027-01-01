@@ -236,16 +236,25 @@ async def get_series(request: Request, pid: str):
                     "warnings": sq["warnings"], "reason": "", "segments": sq["segments"],
                 })
                 # Для v2-серий единый joint и interval берутся из одной модели (joint гарантированно внутри interval).
+                # row["own"] остаётся сегментом фактической карты расчёта (для сравнения и кнопки «Пересчитать как …»).
                 if all_v2_order and not row.get("conflict"):
-                    row["own"] = sq["own"]
+                    res_row = _result(st, row["job"]) if row.get("job") else None
+                    used_own = None
+                    if res_row and not row["refused"]:
+                        pos = res_row.get("position")
+                        used_own = pos.split("_")[0] if pos else (res_row.get("level") or {}).get("best_segment")
+                    actual_own = used_own if row["refused"] is False else None
+                    if actual_own is None and not row["refused"]:
+                        actual_own = row.get("own")
+                    row["own"] = actual_own
                     row["joint"] = sq["joint"]
-                    row["moved"] = sq["moved"]
+                    row["moved"] = bool(sq["joint"] and sq["joint"] != actual_own)
                     row["joint_probability"] = sq["joint_probability"]
                     row["segments"] = sq["segments"]
                 elif not row.get("joint") and row["refused"]:
-                    row["own"] = sq["own"]
+                    row["own"] = None
                     row["joint"] = sq["joint"]
-                    row["moved"] = sq["moved"]
+                    row["moved"] = bool(sq["joint"])
                     row["joint_probability"] = sq["joint_probability"]
                     row["segments"] = sq["segments"]
         _suggest(rows, distance_mm, project, usable)

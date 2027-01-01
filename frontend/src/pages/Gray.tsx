@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { del, get, put, type Section, type XY } from '../api';
 import { Canvas, type Pointer } from '../Canvas';
-import { appendOpenStroke, dist, nearest, path, selfCrossing, simplify, spliceClosedContour, strokeLength, trimClosingLoop } from '../geometry';
+import { appendOpenStroke, dist, isClosedFreehand, nearest, path, selfCrossing, simplify, spliceClosedContour, strokeLength, trimClosingLoop } from '../geometry';
 import { ImageAdjustments } from '../ImageAdjustments';
 import { useProject, useProjectTrail } from '../here';
 import { useHistory } from '../history';
@@ -195,7 +195,7 @@ function Editor({ section, saved, found, why, onReverted }: { section: Section; 
         setPick(null);
         return;
       }
-      if (raw.length >= 3 && dist(raw[0], raw[raw.length - 1]) <= closeDist && strokeLength(raw) * p.k >= 50) {
+      if (raw.length >= 3 && isClosedFreehand(raw, closeDist) && strokeLength(raw) * p.k >= 50) {
         const clean = trimClosingLoop(simplify(raw, eps, true)).map(roundXY);
         if (clean.length >= 3) { setPencilMiss(false); change(() => ({ ring: clean, closed: true })); setPick(null); }
         return;
