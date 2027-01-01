@@ -41,25 +41,39 @@ def _balance(subjects, labels):
     return -np.log(counts[inverse.ravel()]) - np.log(animals[labels])
 
 
-@lru_cache(maxsize=4)
-def _bank(holdout: int | None) -> _Bank:
+@lru_cache(maxsize=6)
+def _bank(holdout: int | str | None) -> _Bank:
     root = resolve("pkg:evidence")
     config = json.loads((root / "model.json").read_text(encoding="utf-8"))
-    if holdout is not None and str(holdout) not in config["validation"]:
-        raise ValueError("Для этого животного нет независимой калибровки")
-    fold = config["validation"][str(config["production"]["holdout"] if holdout is None else holdout)]
-    temperature = (config["production"] if holdout is None else fold)["temperature"]
+    all_open = holdout == "all"
+    if all_open:
+        val_folds = [config["validation"][k] for k in sorted(config["validation"])]
+        donors = sorted({0, *(int(d) for f in val_folds for d in f["donors"])})
+        weight_keys = list(val_folds[0]["weights"])
+        weights = {k: float(np.mean([f["weights"][k] for f in val_folds])) for k in weight_keys}
+        temperature = float(config["production"]["temperature"])
+        expected_total: int | None = None
+    else:
+        if holdout is not None and str(holdout) not in config["validation"]:
+            raise ValueError("Для этого животного нет независимой калибровки")
+        fold = config["validation"][str(config["production"]["holdout"] if holdout is None else holdout)]
+        donors = list(fold["donors"])
+        weights = fold["weights"]
+        temperature = (config["production"] if holdout is None else fold)["temperature"]
+        expected_total = int(fold["n"]) + N_ATLAS
     path = root / "donors.npz"
     if config["levels"] != list(level.SEGMENTS) or hashlib.sha256(path.read_bytes()).hexdigest() != config["sha256"]:
         raise ValueError("Нарушена целостность банка срезов для оценки сегмента")
     with np.load(path, allow_pickle=False) as data:
-        take = np.isin(data["subject"], fold["donors"])
+        take = np.isin(data["subject"], donors)
         subjects, labels = data["subject"][take], data["label"][take]
         halves = np.unpackbits(data["halves"][take], axis=-1, count=level.W).astype(bool)
         masks = np.unpackbits(data["masks"][take], axis=-1, count=SIDE).astype(bool)
         fraction, ratio = data["fraction"][take], data["ratio"][take]
-    if (len(labels) != fold["n"] + N_ATLAS or not np.all(subjects[ATLAS] == 0) or
-            holdout in subjects.tolist() or not np.array_equal(np.unique(labels[ATLAS]), np.arange(N_LEVELS))):
+    if ((expected_total is not None and len(labels) != expected_total) or len(labels) <= N_ATLAS
+            or not np.all(subjects[ATLAS] == 0)
+            or (not all_open and holdout in subjects.tolist())
+            or not np.array_equal(np.unique(labels[ATLAS]), np.arange(N_LEVELS))):
         raise ValueError("Состав банка срезов не соответствует калибровке")
     # Обрабатываем эталоны по частям, не разворачивая все их маски в float64 одновременно.
     batches = []
@@ -70,7 +84,7 @@ def _bank(holdout: int | None) -> _Bank:
     targets = np.eye(N_LEVELS)[labels]
     # Для усреднения 480 вариантов атлас и остальные доноры имеют по одному голосу на уровень.
     counts = np.concatenate([np.bincount(y)[y] for y in (labels[:-N_ATLAS], labels[ATLAS])])
-    return _Bank(fold["weights"], temperature, halves[ATLAS, 0], targets, _balance(subjects, labels),
+    return _Bank(weights, temperature, halves[ATLAS, 0], targets, _balance(subjects, labels),
                  targets / counts[:, None], descriptors, ratio, masks)
 
 
@@ -136,10 +150,11 @@ def _evaluate(bank, halves, fraction, ratio, masks):
     return mean, learned
 
 
-def profiles(halves, fraction, ratio, masks, *, holdout: int | None = None) -> dict[str, np.ndarray]:
+def profiles(halves, fraction, ratio, masks, *, holdout: int | str | None = None) -> dict[str, np.ndarray]:
     """Профили для независимых строк. По умолчанию используется калибровка одиночных снимков.
 
-    Для воспроизведения проверки на открытых данных holdout исключает целиком источник 1, 3 или 5.
+    holdout=1|3|5 исключает целиком открытое животное для честной проверки;
+    holdout="all" включает всех открытых доноров (в т.ч. SPARC CatSpine5) для продуктовой модели v4.
     Выбор калибровки не зависит от имени файла, реального уровня и соседних срезов.
     """
     halves, masks = np.asarray(halves), np.asarray(masks)

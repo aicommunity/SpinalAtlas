@@ -130,7 +130,10 @@ def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True, *, v2:
     и логарифмическое объединение половин с контролем асимметрии.
     """
     ids, measure_name, age = list(ref), cfg.get("measure", "iou_shape"), cfg.get("age")
-    cal, usual = level.load_calibration(measure_name), level.load_ages()[age] if age else None
+    age_days = cfg.get("age_days")
+    cal_key = "iou_stretch_v2" if (v2 and measure_name == "iou_stretch") else measure_name
+    cal = level.load_calibration(cal_key)
+    usual = level.age_params(age or "", age_days, v2=v2) if (age or (v2 and age_days is not None)) else None
     ref_list = list(ref.values())
     frac = np.array([r["fraction"] for r in ref_list])
     prior = level.segment_prior(ids) if v2 else None
@@ -165,12 +168,14 @@ def estimate_level(sides: dict, ref: dict, cfg: dict, trust: bool = True, *, v2:
     else:
         shape_fused = np.mean(list(shape_only.values()), 0)
         p = np.mean(list(by_side.values()), 0)
-    if age is not None and trust and measure_name == "iou_stretch" and np.isfinite(whole):
-        looks = level.seems(shape_fused * allowed, whole, frac, age)
-        if looks != (age or "adult"):
+    if (age is not None or (v2 and age_days is not None)) and trust and measure_name == "iou_stretch" and np.isfinite(whole):
+        looks = level.seems(shape_fused * allowed, whole, frac, age or "", age_days=age_days if v2 else None, v2=v2)
+        expected_group = age or ("adult" if age_days is None or int(age_days) >= 180 else "young")
+        if looks != expected_group:
             extra["age"] = {"seems": looks}
-    if age:
-        extra["age"] = {"group": age, **usual, **extra.get("age", {})}
+    if usual is not None:
+        eff_group = age or ("adult" if age_days is None or int(age_days) >= 180 else "young")
+        extra["age"] = {"group": eff_group, **usual, **extra.get("age", {})}
     seg = level.by_segment(p, ids)
     best, mass = _best(seg)
     if trust and mass < cfg["min_mass"] and not cfg.get("limit") and measure_name == "iou_stretch" and (z := level.zone(seg)):
@@ -305,7 +310,7 @@ def run(cfg: dict, out: Path, say=silent) -> dict:
     say(0.05, "Контуры среза и серого вещества")
     trace = json.loads(io.resolve(cfg["gray"]).read_text(encoding="utf-8")) if cfg.get("gray") else None
     s = segment.myelin(img, gray=trace and trace["xy"], center=trace and trace.get("canal"), edge=trace and trace.get("cord"),
-                       how=cfg.get("contour", "rules"), atlas_dir=atlas_dir, trim_tongue=is_v2)
+                       how=cfg.get("contour", "rules"), atlas_dir=atlas_dir, trim_tongue=is_v2, adaptive=is_v2)
     k = s["scale"]
     ring = np.array(mask_polygon(s["gm"], k).exterior.coords)
     if s["canal"] is None:

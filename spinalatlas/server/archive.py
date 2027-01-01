@@ -329,7 +329,8 @@ def place(st, a: Unpacked, author: str, *, preview: bool = False, resolutions: d
             old = st.projects.add(meta, str(d.get("created_by") or author), d.get("created_at"), uid=p["uid"])
             out["projects"].append({"id": old["id"], "name": old["name"], "state": "new"})
         else:
-            if any((old.get(k) or "").strip().casefold() != (d.get(k) or "").strip().casefold() for k in ("animal", "species", "sex", "age_group", "age", "group")):
+            if (any((old.get(k) or "").strip().casefold() != (d.get(k) or "").strip().casefold() for k in ("animal", "species", "sex", "age_group", "age", "group"))
+                    or old.get("age_days") != d.get("age_days")):
                 raise SectionError(f"совпал идентификатор проекта «{old['name']}», но сведения о животном различаются", 409)
             out["projects"].append({"id": old["id"], "name": old["name"], "state": "known"})
         homes[p["id"]] = old["id"]

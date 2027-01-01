@@ -62,7 +62,7 @@ class Results:
         p = self.projects.get(section["project"])
         return {"uid": section["uid"], "project_uid": p["uid"], "sha256": section["sha256"],
                 "stain": section["stain"], "animal": p.get("animal", ""), "species": p.get("species", "").strip().casefold(),
-                "age_group": p.get("age_group", ""), "age": p.get("age", "")}
+                "age_group": p.get("age_group", ""), "age_days": p.get("age_days"), "age": p.get("age", "")}
 
     def matches(self, job_id: str, section: dict) -> bool:
         """Имя папки и совпадающие пиксели без идентификатора среза не доказывают тождество."""
@@ -92,7 +92,22 @@ class Results:
         except SectionError:
             return None
         cat = (p.get("species") or "").strip().casefold() == about()["species"].casefold()
-        return p["age_group"] if cat and p.get("age_group") in AGES else None
+        if not cat:
+            return None
+        if p.get("age_group") in AGES:
+            return p["age_group"]
+        if p.get("age_days") is not None:
+            return "adult" if int(p["age_days"]) >= 180 else "young"
+        return None
+
+    def age_days(self, section: dict) -> int | None:
+        """Точный постнатальный возраст в днях для кошки (уточняет гладкую кривую GM/WM в v2)."""
+        try:
+            p = self.projects.get(section["project"])
+        except SectionError:
+            return None
+        cat = (p.get("species") or "").strip().casefold() == about()["species"].casefold()
+        return int(p["age_days"]) if cat and p.get("age_days") is not None else None
 
     def exclusion(self, job_id: str, section: dict, level: str | None = None, edits: dict | None = None, *, stale=_UNSET) -> str:
         """Единый допуск в заключение, совместную оценку и аналитические выгрузки."""
@@ -138,7 +153,7 @@ class Results:
         if d["resources"] != used_resources(d["type"], p):
             out.append({"what": "resources"})
         current = self.specimen(section)
-        for key in ("project_uid", "animal", "species", "age_group", "stain"):
+        for key in ("project_uid", "animal", "species", "age_group", "age_days", "stain"):
             if before.get(key) != current[key]:
                 out.append({"what": key, "was": before.get(key), "now": current[key]})
         if d["type"] == "section.borders":

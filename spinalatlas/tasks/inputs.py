@@ -60,15 +60,24 @@ def resources(task: str, contour: str | None = None, research_version: int | Non
 def used_resources(task: str, params: dict) -> dict:
     """Track only resources enabled for the recorded version and age group."""
     version = params.get("research_version")
-    if params.get("age_group") == "young" or params.get("map_version", 1) is None:
+    age_days = params.get("age_days")
+    if params.get("age_group") == "young" or (age_days is not None and int(age_days) < 180) or params.get("map_version", 1) is None:
         version = None
     return deepcopy(resources(task, params.get("contour"), version))
 
 
 def provenance(task: str, params: dict) -> dict:
     age = params.get("age_group")
-    from_project = (params.get("specimen") or {}).get("age_group")
-    source = "project" if age and age == from_project else "parameter" if age else "unknown"
+    age_days = params.get("age_days")
+    spec = params.get("specimen") or {}
+    from_project = spec.get("age_group")
+    days_project = spec.get("age_days")
+    if (age and age == from_project) or (age_days is not None and age_days == days_project):
+        source = "project"
+    elif age or age_days is not None:
+        source = "parameter"
+    else:
+        source = "unknown"
     return {"schema": 3, "resources": used_resources(task, params),
             "age_source": source if task == "section.myelin" else "not_applied",
             "program": {"version": __version__, "build": build(), "commit": info().get("full_commit") or info()["commit"]}}

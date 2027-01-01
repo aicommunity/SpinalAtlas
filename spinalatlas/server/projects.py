@@ -45,6 +45,7 @@ class ProjectMeta(BaseModel):
     group: str = Field("", max_length=80)
     sex: Literal["", "female", "male"] = ""
     age_group: Literal["", "unknown", "adult", "young"] = ""
+    age_days: Optional[int] = Field(None, ge=0, le=7300)
     age: str = Field("", max_length=80)
     protocol: str = Field("", max_length=4000)
     note: str = Field("", max_length=4000)

@@ -114,7 +114,7 @@ def _suggest(rows: list[dict], distance_mm: dict, project: dict, usable: list[tu
     seq_guesses: list[dict] | None = None
     if len(seq_obs) == len(usable):
         try:
-            seq_guesses = sequence.decode_distance(dists, seq_obs, age_group=project.get("age_group", ""))
+            seq_guesses = sequence.decode_distance(dists, seq_obs, age_group=project.get("age_group", ""), age_days=project.get("age_days"))
         except (ValueError, ArithmeticError, OSError):
             seq_guesses = None
 

@@ -74,7 +74,7 @@ def _clear(img: np.ndarray, gm: np.ndarray, at: tuple[float, float], wide: float
     return float(spot.sum() / wide ** 2 * 1e4 * (light[spot > 0].mean() - np.median(light[near])) / noise) > 2
 
 
-def _automatic(small: np.ndarray, edge: np.ndarray | None = None, atlas_dir: str = BUILTIN, *, trim_tongue: bool = False) -> dict:
+def _automatic(small: np.ndarray, edge: np.ndarray | None = None, atlas_dir: str = BUILTIN, *, trim_tongue: bool = False, adaptive: bool = False) -> dict:
     """Контуры, которые нашла программа. edge — край среза, если его обвёл человек. Прежний способ остаётся первым: если его ответ похож на бабочку, берётся он."""
     a = _simple(small, edge)
     if trim_tongue and "gm" in a and "cord" in a:
@@ -83,16 +83,17 @@ def _automatic(small: np.ndarray, edge: np.ndarray | None = None, atlas_dir: str
             trimmed = outline.no_tongue(a["gm"], 0.07 * wide)
             if trimmed.any():
                 a = {**a, "gm": trimmed, "canal": canal(small, trimmed)}
-    j = outline.judge(a["gm"], a["cord"], atlas_dir) if "gm" in a else None
-    if outline.good(j) and outline.in_place(a["canal"], j, wide := outline.width(a["cord"])):
+    metric = "iou_stretch" if adaptive else "iou_shape"
+    j = outline.judge(a["gm"], a["cord"], atlas_dir, metric=metric) if "gm" in a else None
+    if outline.good(j, adaptive=adaptive) and outline.in_place(a["canal"], j, wide := outline.width(a["cord"])):
         if _clear(small, a["gm"], a["canal"], wide):
             return a
         seen = outline.canal(small, a["gm"], j, wide)
         return a | {"canal": seen or j["canal"], "seen": seen is not None, "doubts": [] if seen else [CANAL_GUESSED]}
-    b = outline.find(small, edge, atlas_dir)
-    if b is not None and outline.good(b["judge"]):
+    b = outline.find(small, edge, atlas_dir, adaptive=adaptive)
+    if b is not None and outline.good(b["judge"], adaptive=adaptive):
         return {"threshold": a["threshold"], "cord": b["cord"], "gm": b["gm"], "canal": b["canal"], "seen": b["seen"], "doubts": [] if b["seen"] else [CANAL_GUESSED]}
-    if outline.possible(j):  # не бабочка, но и не клочок: срез лежит боком, порван или обрезан. Канал здесь не угадываем
+    if outline.possible(j, adaptive=adaptive):  # не бабочка, но и не клочок: срез лежит боком, порван или обрезан. Канал здесь не угадываем
         return a | {"doubts": [NOT_BUTTERFLY]}
     if b is not None:
         return {"threshold": a["threshold"], "cord": b["cord"], "gm": b["gm"], "canal": b["canal"] if b["seen"] else None, "doubts": [NOT_BUTTERFLY]}
@@ -100,10 +101,10 @@ def _automatic(small: np.ndarray, edge: np.ndarray | None = None, atlas_dir: str
                                      "Проверьте окраску и поворот. Если снимок верный, обведите серое вещество вручную")
 
 
-def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str, atlas_dir: str = BUILTIN, *, trim_tongue: bool = False) -> dict:
+def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str, atlas_dir: str = BUILTIN, *, trim_tongue: bool = False, adaptive: bool = False) -> dict:
     """Два способа рядом: порогами яркости и сетью. first — чей ответ берётся, пока он похож на бабочку; второй его заменяет, если не похож, и показывает места, где ответу верить нельзя."""
     try:
-        old, error = _automatic(small, edge, atlas_dir, trim_tongue=trim_tongue), None
+        old, error = _automatic(small, edge, atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive), None
     except NotFound as e:
         old, error = None, e
     n = outline_net.find(small)
@@ -115,15 +116,23 @@ def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str, atlas_dir: 
             trimmed = outline.no_tongue(n["gm"], 0.07 * wide)
             if trimmed.any():
                 n = {**n, "gm": trimmed}
-    j = outline.judge(n["gm"], n["cord"], atlas_dir) if n is not None else None
-    if not outline.good(j):
+    metric = "iou_stretch" if adaptive else "iou_shape"
+    j = outline.judge(n["gm"], n["cord"], atlas_dir, metric=metric) if n is not None else None
+    if not outline.good(j, adaptive=adaptive):
         if old is None:
             raise error
         return old
     whole = old is not None and NOT_BUTTERFLY not in old.get("doubts", [])
     doubts = [TWO_WAYS] if whole and 2 * float((old["gm"] & n["gm"]).sum()) < SAME * float(old["gm"].sum() + n["gm"].sum()) else []
     if whole and first == "rules":
-        return old | {"doubts": old.get("doubts", []) + doubts}
+        prefer_net = False
+        if adaptive and doubts:
+            # При существенном расхождении (Dice < 0.90) Otsu чаще обрезает бледные рога:
+            # если нейросеть прошла проверку бабочки и не уступает по симметрии, берём её контур с сохранением TWO_WAYS.
+            old_j = outline.judge(old["gm"], old["cord"], atlas_dir, metric=metric)
+            prefer_net = old_j is None or j["same"] >= old_j["same"] - 0.02
+        if not prefer_net:
+            return old | {"doubts": old.get("doubts", []) + doubts}
     wide = outline.width(n["cord"])
     at, seen = n["canal"], n["sure"] >= SURE and outline.in_place(n["canal"], j, wide)
     if not seen:
@@ -132,7 +141,7 @@ def _by_both(small: np.ndarray, edge: np.ndarray | None, first: str, atlas_dir: 
     return {"threshold": old["threshold"] if old else 0.0, "cord": n["cord"], "gm": n["gm"], "canal": at, "seen": seen, "doubts": doubts + ([] if seen else [CANAL_GUESSED])}
 
 
-def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None, how: str = "rules", *, atlas_dir: str = BUILTIN, trim_tongue: bool = False) -> dict:
+def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None, how: str = "rules", *, atlas_dir: str = BUILTIN, trim_tongue: bool = False, adaptive: bool = False) -> dict:
     """Контуры на уменьшенном снимке. Радиусы заданы для ширины 1047 px.
 
     gray — край серого вещества, обведённый человеком, center — указанный им канал,
@@ -150,13 +159,13 @@ def myelin(img: np.ndarray, width: int = 1047, gray=None, center=None, edge=None
         try:
             if gray is not None:
                 # Нужен только наружный контур среза — быстрые пороги без 12 проходов U-Net.
-                own = _automatic(small, cord, atlas_dir, trim_tongue=trim_tongue)
+                own = _automatic(small, cord, atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive)
             else:
-                own = _automatic(small, cord, atlas_dir, trim_tongue=trim_tongue) if how == "rules" else _by_both(small, cord, "net" if how == "net" else "rules", atlas_dir, trim_tongue=trim_tongue)
+                own = _automatic(small, cord, atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive) if how == "rules" else _by_both(small, cord, "net" if how == "net" else "rules", atlas_dir, trim_tongue=trim_tongue, adaptive=adaptive)
         except NotFound:
             if gray is None:
                 raise
-            own = {"cord": outline.tissue(small) if cord is None else cord, "gm": None, "canal": None, "threshold": 0.0}
+            own = {"cord": outline.tissue(small, adaptive=adaptive) if cord is None else cord, "gm": None, "canal": None, "threshold": 0.0}
     out = {"cord": own["cord"], "gm": own["gm"], "canal": own["canal"], "scale": f, "threshold": own["threshold"], "auto": own["gm"],
            "canal_seen": own.get("seen", True), "doubts": own.get("doubts", [])}
     if gray is not None:

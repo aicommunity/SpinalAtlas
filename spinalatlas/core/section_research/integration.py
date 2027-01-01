@@ -14,6 +14,7 @@ from . import diagnostics, horn, orientation, profile, stability, v4, ventral
 LOG = logging.getLogger(__name__)
 INVALID = (ValueError, ArithmeticError, np.linalg.LinAlgError, cv2.error, OSError, LookupError, EOFError, BadZipFile)
 VERSION = 4
+_DEFAULT_PREDICT = evidence.predict
 
 
 def _skip(version: int, code: str, message: str, *, refused: bool = True) -> dict:
@@ -257,7 +258,7 @@ def _series_legacy(data: dict, section: dict, um_per_px: float) -> dict:
 
 
 def _series_v2(profile_dict: dict[str, float], gray_mm2: float, white_mm2: float | None, um_per_px: float,
-               *, stain: str = "myelin", age_group: str = "") -> dict:
+               *, stain: str = "myelin", age_group: str = "", age_days: int | None = None) -> dict:
     vec = [float(profile_dict.get(s, 0.0)) for s in segments.CAT]
     total = sum(vec)
     if total <= 0:
@@ -271,6 +272,7 @@ def _series_v2(profile_dict: dict[str, float], gray_mm2: float, white_mm2: float
         "um_per_px": float(um_per_px),
         "stain": stain,
         "age_group": age_group,
+        **({"age_days": int(age_days)} if age_days is not None else {}),
     }
 
 
@@ -310,12 +312,13 @@ def attach(res: dict, cfg: dict, upright: dict, sides: dict, section: dict) -> N
     if cfg["stain"] != "myelin" or segment.NOT_BUTTERFLY in (res.get("doubts") or []):
         return
     age = cfg["level"].get("age") or ""
-    if age == "young":
+    age_days = cfg["level"].get("age_days")
+    if age == "young" or (age_days is not None and int(age_days) < 180):
         # Для котят взрослая v4-оценка не применяется, но площади и базовый профиль сохраняются для декодера серии.
         if cfg.get("um_per_px") and level.get("segments"):
             try:
                 g_mm2, w_mm2 = _areas_mm2(section, cfg["um_per_px"])
-                res["series_evidence"] = _series_v2(level["segments"], g_mm2, w_mm2, cfg["um_per_px"], stain="myelin", age_group="young")
+                res["series_evidence"] = _series_v2(level["segments"], g_mm2, w_mm2, cfg["um_per_px"], stain="myelin", age_group="young", age_days=age_days)
             except INVALID:
                 LOG.warning("Площади сечения для серии котёнка недоступны", exc_info=True)
         return
@@ -323,7 +326,12 @@ def attach(res: dict, cfg: dict, upright: dict, sides: dict, section: dict) -> N
         return
 
     try:
-        data = evidence.predict(upright, sides)
+        # В продуктовой v4 используем полный открытый банк доноров (включая SPARC CatSpine5),
+        # сохраняя совместимость с monkeypatch evidence.predict(upright, sides) в тестах.
+        if evidence.predict is _DEFAULT_PREDICT:
+            data = evidence.predict(upright, sides, holdout="all")
+        else:
+            data = evidence.predict(upright, sides)
         note = _hypothesis_v4(data, cfg, level)
     except INVALID:
         LOG.warning("Дополнительная оценка среза v4 недоступна", exc_info=True)

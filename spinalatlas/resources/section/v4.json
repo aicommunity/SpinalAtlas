@@ -37,6 +37,7 @@
     "Co2"
   ],
   "donors_sha256": "c7f462de4fea6b1fe5c86482e01d2ead9cd08aad37d2434fbca1bc31cbb31704",
+  "production_evidence_holdout": "all",
   "active_horn_names": [
     "height",
     "width",
@@ -69,17 +70,17 @@
     "temp"
   ],
   "params": [
-    1.125483,
-    0.054312,
-    0.15,
-    0.233328,
-    0.0,
-    0.05,
-    0.371048,
+    1.083261,
+    0.405592,
+    0.230982,
+    0.581865,
+    0.031311,
+    0.102931,
+    0.881663,
     10.0,
-    1.230396,
-    1.030645,
-    0.493964
+    2.5,
+    1.111536,
+    0.9
   ],
   "thoracic_moe": {
     "feature_names": [
@@ -7831,42 +7832,43 @@
     }
   },
   "validation": {
+    "protocol": "nested_loao",
     "loao": {
       "n": 267,
-      "exact": 0.4607,
-      "within_1": 0.8502,
-      "within_2": 0.9738,
-      "mae": 0.7865,
-      "region": 0.9438,
-      "thoracic_within_1": 0.7526,
-      "nll": 1.4604,
-      "ci90_coverage": 0.97,
-      "ci90_width": 7.72
+      "exact": 0.4794,
+      "within_1": 0.839,
+      "within_2": 0.9438,
+      "mae": 0.8202,
+      "region": 0.9326,
+      "thoracic_within_1": 0.732,
+      "nll": 2.1451,
+      "ci90_coverage": 0.8951,
+      "ci90_width": 7.79
     },
     "by_holdout": {
       "1": {
         "n": 152,
-        "exact": 0.3026,
-        "within_1": 0.7829,
-        "within_2": 0.9737,
-        "mae": 1.0263,
-        "region": 0.9342,
-        "thoracic_within_1": 0.7671,
-        "nll": 1.8148,
-        "ci90_coverage": 0.9474,
-        "ci90_width": 7.57
+        "exact": 0.3289,
+        "within_1": 0.7632,
+        "within_2": 0.9211,
+        "mae": 1.0921,
+        "region": 0.9079,
+        "thoracic_within_1": 0.7397,
+        "nll": 3.0064,
+        "ci90_coverage": 0.8158,
+        "ci90_width": 5.9
       },
       "3": {
         "n": 68,
-        "exact": 0.7794,
+        "exact": 0.7941,
         "within_1": 1.0,
         "within_2": 1.0,
-        "mae": 0.2206,
-        "region": 0.9559,
+        "mae": 0.2059,
+        "region": 0.9706,
         "thoracic_within_1": null,
-        "nll": 0.6168,
+        "nll": 0.6215,
         "ci90_coverage": 1.0,
-        "ci90_width": 6.34
+        "ci90_width": 8.82
       },
       "5": {
         "n": 47,
@@ -7876,22 +7878,22 @@
         "mae": 0.8298,
         "region": 0.9574,
         "thoracic_within_1": 0.7083,
-        "nll": 1.5346,
+        "nll": 1.5638,
         "ci90_coverage": 1.0,
-        "ci90_width": 10.23
+        "ci90_width": 12.4
       }
     },
     "stress_20pct": {
       "n": 267,
-      "exact": 0.4345,
-      "within_1": 0.8052,
-      "within_2": 0.9213,
-      "mae": 1.0562,
-      "region": 0.9513,
-      "thoracic_within_1": 0.6186,
-      "nll": 1.5788,
-      "ci90_coverage": 0.9476,
-      "ci90_width": 7.78
+      "exact": 0.4157,
+      "within_1": 0.8127,
+      "within_2": 0.9363,
+      "mae": 1.0112,
+      "region": 0.9401,
+      "thoracic_within_1": 0.6392,
+      "nll": 2.1697,
+      "ci90_coverage": 0.8914,
+      "ci90_width": 7.95
     }
   }
 }

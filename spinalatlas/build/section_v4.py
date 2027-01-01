@@ -210,6 +210,27 @@ def _metrics(probs: np.ndarray, truth: np.ndarray) -> dict:
     }
 
 
+def _fit_fusion_params(train_folds: list[tuple], tm: dict) -> list[float]:
+    """Регуляризованная калибровка 11 весов слияния с равным весом каждого животного."""
+    x0 = np.array([0.9, 0.2, 0.2, 0.6, 0.2, 0.2, 1.0, 7.0, 1.25, 1.10, 1.0], dtype=float)
+    bounds = [
+        (0.1, 2.0), (0.0, 1.2), (0.15, 1.2), (0.1, 1.5), (0.0, 1.2), (0.05, 1.2), (0.3, 2.5),
+        (2.0, 10.0), (0.9, 2.5), (0.9, 2.5), (0.90, 2.5),
+    ]
+
+    def objective(p: np.ndarray) -> float:
+        losses = []
+        for f in train_folds:
+            pr = fuse_probabilities(f[3]["base"], f[3]["learned"], f[4], f[5], tm, p)
+            y = f[6]
+            losses.append(float(-np.mean(np.log(np.clip(pr[np.arange(len(y)), y], 1e-9, 1.0)))))
+        reg = 0.12 * float(np.sum((p[:7] - x0[:7]) ** 2) + 0.5 * (p[10] - 1.0) ** 2)
+        return float(np.mean(losses)) + reg
+
+    res = minimize(objective, x0, bounds=bounds, method="L-BFGS-B")
+    return [round(float(v), 6) for v in res.x]
+
+
 def build(out: Path | None = OUT) -> dict:
     data, sha = _load_donors()
     subjects, labels = data["subject"], data["label"]
@@ -230,21 +251,23 @@ def build(out: Path | None = OUT) -> dict:
 
     truth = np.concatenate([f[6] for f in folds])
 
-    def objective(p):
-        probs = np.vstack([fuse_probabilities(f[3]["base"], f[3]["learned"], f[4], f[5], tm, p) for f in folds])
-        return float(-np.mean(np.log(np.clip(probs[np.arange(len(truth)), truth], 1e-9, 1.0))) + 0.005 * np.sum(p[:7] ** 2))
+    # Строгая вложенная кросс-валидация (nested LOAO): внешний субъект исключён и из подбора 11 весов слияния.
+    nested_params: dict[int, list[float]] = {}
+    probs_loao = []
+    for i, f in enumerate(folds):
+        ho = f[0]
+        inner = [g for j, g in enumerate(folds) if j != i]
+        p_fold = _fit_fusion_params(inner, tm)
+        nested_params[ho] = p_fold
+        probs_loao.append(fuse_probabilities(f[3]["base"], f[3]["learned"], f[4], f[5], tm, p_fold))
 
-    x0 = [0.9, 0.2, 0.2, 0.6, 0.2, 0.2, 1.0, 7.0, 1.25, 1.10, 1.0]
-    bounds = [(0.1, 2.5), (0.0, 1.5), (0.15, 1.5), (0.1, 2.0), (0.0, 1.5), (0.05, 1.5), (0.3, 3.0),
-              (2.0, 10.0), (0.9, 2.5), (0.9, 2.5), (0.4, 2.5)]
-    res = minimize(objective, x0, bounds=bounds, method="L-BFGS-B")
-    params = [round(float(v), 6) for v in res.x]
-
-    probs_loao = [fuse_probabilities(f[3]["base"], f[3]["learned"], f[4], f[5], tm, params) for f in folds]
     overall = _metrics(np.vstack(probs_loao), truth)
     by_holdout = {str(f[0]): _metrics(p, f[6]) for f, p in zip(folds, probs_loao)}
 
-    # +20% deformation + asymmetry + tilt stress test on LOAO
+    # Финальные продуктовые веса обучаются на всех 3 открытых LOAO-фолдах тем же регуляризованным критерием.
+    params = _fit_fusion_params(folds, tm)
+
+    # +20% deformation + asymmetry + tilt stress test on strict nested LOAO
     probs_stress = []
     for ho, _tr, te, _, _, _, _ in folds:
         dm = _stress_deform(data["masks"][te], seed=100 + ho)
@@ -254,22 +277,23 @@ def build(out: Path | None = OUT) -> dict:
         ev_d = evidence.profiles(data["halves"][te], df, dr, dm, holdout=ho)
         ll_hd = _horn16_ll(morphology.horn_features(dm, active_only=True), holdout_models[str(ho)])
         cd, _ = morphology.canonical_descriptors(dm, fraction=0.15, metric="l1")
-        probs_stress.append(fuse_probabilities(ev_d["base"], ev_d["learned"], ll_hd, cd, tm, params))
+        probs_stress.append(fuse_probabilities(ev_d["base"], ev_d["learned"], ll_hd, cd, tm, nested_params[ho]))
     stress = _metrics(np.vstack(probs_stress), truth)
 
-    # Production model uses subject != 5 (matching evidence/model.json production holdout) or all open animals for horn16
+    # Продуктовая модель использует все открытые субъекты (0, 1, 3, 5 — включая SPARC CatSpine5)
     prod_horn = _fit_horn16(h16_all, subjects, labels)
     artifact = {
         "schema": 1,
         "version": 4,
         "levels": list(CAT),
         "donors_sha256": sha,
+        "production_evidence_holdout": "all",
         "active_horn_names": list(morphology.ACTIVE_NAMES),
         "param_names": ["w_rb", "w_rl", "w_rh", "w_sb", "w_sl", "w_sh", "w_st", "gate_sharp", "sigma_up", "sigma_lo", "temp"],
         "params": params,
         "thoracic_moe": tm,
         "horn16": {"production": prod_horn, "holdout": holdout_models},
-        "validation": {"loao": overall, "by_holdout": by_holdout, "stress_20pct": stress},
+        "validation": {"protocol": "nested_loao", "loao": overall, "by_holdout": by_holdout, "stress_20pct": stress},
     }
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)

@@ -36,6 +36,7 @@ class Observation:
     white_mm2: float | None = None    # площадь белого вещества, мм² (миелин при известном масштабе)
     stain: str = "myelin"
     age_group: str = ""
+    age_days: int | None = None
     from_v4: bool = False
 
 
@@ -145,7 +146,12 @@ def extract_observation(result: dict, current_um_per_px: float | None = None, *,
             if stain == "myelin" and result.get("fraction") and 0 < float(result["fraction"]) < 1:
                 white_mm2 = g * (1.0 - float(result["fraction"])) / float(result["fraction"])
 
-    return Observation(profile=prof, gray_mm2=gray_mm2, white_mm2=white_mm2, stain=stain, age_group=age_group, from_v4=from_v4)
+    age_days_val = None
+    if isinstance(lev.get("age"), dict) and lev["age"].get("age_days") is not None:
+        age_days_val = int(lev["age"]["age_days"])
+    elif isinstance(ev, dict) and ev.get("age_days") is not None:
+        age_days_val = int(ev["age_days"])
+    return Observation(profile=prof, gray_mm2=gray_mm2, white_mm2=white_mm2, stain=stain, age_group=age_group, age_days=age_days_val, from_v4=from_v4)
 
 
 def _forward_backward_viterbi(log_emit: np.ndarray, log_trans_steps: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
@@ -257,7 +263,7 @@ def _regional_warp(q_mm: np.ndarray, total_mm: float, flex: float) -> np.ndarray
     return q_mm + flex * total_mm * 0.045 * np.sin(2.0 * np.pi * u)
 
 
-def decode_distance(distances_mm: list[float], observations: list[Observation], *, age_group: str = "") -> list[dict]:
+def decode_distance(distances_mm: list[float], observations: list[Observation], *, age_group: str = "", age_days: int | None = None) -> list[dict]:
     """Единый байесовский декодер с физическими расстояниями (мм от головы к хвосту).
 
     Маргинализует начало серии, общий продольный масштаб и региональную гибкость утолщений,
@@ -299,7 +305,8 @@ def decode_distance(distances_mm: list[float], observations: list[Observation], 
     has_gray = np.isfinite(gray_vals)
     use_white = int(has_white.sum()) >= 2
     use_gray = int(has_gray.sum()) >= 2
-    is_young = age_group == "young" or any(o.age_group == "young" for o in observations)
+    eff_age_days = age_days if age_days is not None else next((o.age_days for o in observations if o.age_days is not None), None)
+    is_young = (eff_age_days is not None and eff_age_days < 180) or age_group == "young" or any(o.age_group == "young" for o in observations)
     is_neun = any(o.stain == "neun" for o in observations) and not use_white
 
     # Веса интегрирования вдоль расстояния (разрывы > 5 мм ограничиваются, чтобы одинокий далёкий срез не перевешивал)
@@ -369,7 +376,12 @@ def decode_distance(distances_mm: list[float], observations: list[Observation], 
             ev[sl] = score
 
         eff = min(24.0, max(2.0, span / 7.0), n / 1.8)
-        prior_sc = -0.5 * ((np.log(speeds) - (np.log(1.6) if is_young else 0.0)) / (0.55 if is_young else 0.16)) ** 2
+        if eff_age_days is not None and eff_age_days < 180:
+            # Гладкий априор продольного масштаба по возрасту (P0 ≈ 2.45×, P14 ≈ 1.97×, P35 ≈ 1.53×, P90 ≈ 1.11×)
+            sc_center = 1.0 + 1.45 * math.exp(-max(0, int(eff_age_days)) / 35.0)
+            prior_sc = -0.5 * ((np.log(speeds) - math.log(sc_center)) / 0.32) ** 2
+        else:
+            prior_sc = -0.5 * ((np.log(speeds) - (np.log(1.6) if is_young else 0.0)) / (0.55 if is_young else 0.16)) ** 2
         prior_fl = -0.5 * (flexes / 1.2) ** 2
         log_votes = ev * eff + prior_sc + prior_fl
         votes = np.exp(log_votes - logsumexp(log_votes))
@@ -386,13 +398,15 @@ def decode_distance(distances_mm: list[float], observations: list[Observation], 
 
     fused_log -= logsumexp(fused_log, axis=1, keepdims=True)
 
-    # Переходы с учётом физического интервала и продольного масштаба (у котят сегменты короче взрослого атласа)
+    # Переходы с учётом физического интервала и продольного масштаба (у котят сегменты короче взрослого атласа).
+    # Через разрывы > MAX_GAP_MM ослабляем жёсткость перехода, чтобы пропуск не искажал соседние блоки.
     delta = K[None, :] - K[:, None]
     mean_len = float(np.median(m["lengths"])) / max(expected_speed, 0.5)
     trans_steps = []
     for g in gaps:
         exp_jump = max(1.0, g / max(mean_len * 0.55, 1.0))
-        pen = np.where(delta < 0, -np.inf, -1.2 * np.maximum(0.0, delta - exp_jump) ** 2)
+        stiff = 0.25 if g > MAX_GAP_MM else 1.2
+        pen = np.where(delta < 0, -np.inf, -stiff * np.maximum(0.0, delta - exp_jump) ** 2)
         pen -= logsumexp(pen, axis=1, keepdims=True)
         trans_steps.append(pen)
 
